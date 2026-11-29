@@ -92,6 +92,7 @@ export default function HistoryView() {
   const [customSats, setCustomSats] = useState<HistorySat[]>([]);
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const [tleText, setTleText] = useState('');
+  const [satQuery, setSatQuery] = useState('');
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState('');
@@ -401,6 +402,43 @@ export default function HistoryView() {
     setCustomSats((prev) => prev.filter((sat) => sat.id !== id));
   };
 
+  const choices = useMemo(() => {
+    const query = satQuery.trim().toLowerCase();
+    if (query.length < 2 || !catalog) return [];
+    const enlisted = new Set(fleet.map((sat) => noradKey(sat.line1)));
+    return catalog.filter((sat) => sat.name.toLowerCase().includes(query) && !enlisted.has(noradKey(sat.line1))).slice(0, 8);
+  }, [catalog, fleet, satQuery]);
+
+  const addChosen = (sat: ActiveSat) => {
+    const key = noradKey(sat.line1);
+    const hidden = [...catalogFleet, ...customSats].find((item) => noradKey(item.line1) === key);
+    if (hidden && fleet.every((item) => noradKey(item.line1) !== key)) {
+      setHiddenIds((prev) => prev.filter((id) => id !== hidden.id));
+      setSatQuery('');
+      setError('');
+      return;
+    }
+    try {
+      const satrec = parseTle(sat.line1, sat.line2);
+      setCustomSats((prev) => [
+        ...prev,
+        {
+          id: `custom:${key}:${Date.now().toString(36)}:${prev.length}`,
+          name: sat.name,
+          color: enlistedColor(sat.name, prev.length),
+          swathKm: knownSensor(sat.name, sat.noradId)?.swathKm ?? 40,
+          line1: sat.line1,
+          line2: sat.line2,
+          satrec,
+        },
+      ]);
+      setSatQuery('');
+      setError('');
+    } catch {
+      setError(`${sat.name} could not be added.`);
+    }
+  };
+
   const addFeature = (feature: GeoJSON.Feature, source: AreaSource, fallback: string) => {
     if (!feature.geometry) {
       setError('That boundary has no polygon to place.');
@@ -690,7 +728,32 @@ export default function HistoryView() {
 
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Satellites</h3>
-            <p className="text-[11px] text-gray-500">Paste one or more TLEs. A name line can sit above the two element lines. Remove any satellite from the day.</p>
+            <p className="text-[11px] text-gray-500">
+              Remove any satellite below. Add another by name from the catalog, or paste its TLE.
+            </p>
+            <input
+              value={satQuery}
+              onChange={(event) => setSatQuery(event.target.value)}
+              placeholder="Search by name, for example HST or Landsat"
+              className="w-full rounded bg-gray-900 px-2 py-1.5 text-[12px] outline-none ring-1 ring-white/10"
+            />
+            {satQuery.trim().length >= 2 && (
+              <div className="space-y-1 rounded bg-black/30 p-1">
+                {choices.map((sat) => (
+                  <div key={`${sat.noradId ?? sat.name}-${sat.line1.slice(2, 7)}`} className="flex items-center gap-2 px-1 py-0.5">
+                    <span className="min-w-0 flex-1 truncate text-[12px] text-gray-100">{sat.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => addChosen(sat)}
+                      className="shrink-0 rounded bg-cyan-700 px-2 py-0.5 text-[11px] text-white"
+                    >
+                      Add
+                    </button>
+                  </div>
+                ))}
+                {!choices.length && <p className="px-1 py-1 text-[11px] text-gray-500">No match in the catalog. Paste its TLE below.</p>}
+              </div>
+            )}
             <textarea
               value={tleText}
               onChange={(event) => setTleText(event.target.value)}
@@ -732,7 +795,7 @@ export default function HistoryView() {
               </button>
             </div>
             <p className="text-[11px] text-gray-500">
-              Every placed area, and the time each enlisted satellite crosses it on {dayStamp}.
+              Every watched area on {dayStamp}. Remove drops that satellite from the globe and from this report.
             </p>
             {scanning && (
               <p className="inline-flex items-center gap-1 text-[11px] text-cyan-200">
@@ -743,24 +806,44 @@ export default function HistoryView() {
             {!areas.length && <p className="text-[11px] text-gray-500">Draw or add areas and the report lists each one.</p>}
             {areas.map((area) => {
               const rows = crossings.filter((crossing) => crossing.areaId === area.id);
+              const groups: { satId: string; rows: Crossing[] }[] = [];
+              for (const crossing of rows) {
+                const group = groups.find((item) => item.satId === crossing.satId);
+                if (group) group.rows.push(crossing);
+                else groups.push({ satId: crossing.satId, rows: [crossing] });
+              }
               return (
                 <div key={area.id} className="rounded bg-black/30 px-2 py-1">
                   <div className="text-[12px] font-medium text-gray-100">{area.name}</div>
                   {!scanning && !rows.length && <p className="text-[11px] text-gray-500">No crossing on this day.</p>}
-                  {rows.map((crossing) => {
-                    const on = instant >= crossing.startMs && instant <= crossing.endMs;
-                    return (
-                      <button
-                        key={crossing.id}
-                        type="button"
-                        onClick={() => scrubTo(secondIndex(day, crossing.startMs))}
-                        className={`mt-1 block w-full rounded px-1 py-0.5 text-left text-[11px] leading-snug ${on ? 'bg-cyan-500/20 text-cyan-50' : 'text-gray-200 hover:bg-white/5'}`}
-                      >
-                        <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ background: crossing.color }} />
-                        {crossingText(crossing)}
-                      </button>
-                    );
-                  })}
+                  {groups.map((group) => (
+                    <div key={group.satId} className="mt-1">
+                      <div className="flex items-center gap-1">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: group.rows[0].color }} />
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-gray-100">{group.rows[0].satName}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeSatellite(group.satId)}
+                          className="shrink-0 rounded bg-red-500/20 px-2 py-0.5 text-[11px] text-red-200"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {group.rows.map((crossing) => {
+                        const on = instant >= crossing.startMs && instant <= crossing.endMs;
+                        return (
+                          <button
+                            key={crossing.id}
+                            type="button"
+                            onClick={() => scrubTo(secondIndex(day, crossing.startMs))}
+                            className={`mt-0.5 block w-full rounded px-1 py-0.5 text-left text-[11px] leading-snug ${on ? 'bg-cyan-500/20 text-cyan-50' : 'text-gray-300 hover:bg-white/5'}`}
+                          >
+                            {crossingText(crossing)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
               );
             })}
