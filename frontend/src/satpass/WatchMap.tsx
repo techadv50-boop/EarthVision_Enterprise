@@ -5,7 +5,7 @@ import { addBaseMap, createSatPassMap } from './baseMap';
 import { compassPoint } from './orbit';
 import { destinationPoint } from './predict/footprint';
 import type { WatchHit } from './watch/scan';
-import { COUNTRY_MARKER, countryMarkerColor, originOf } from './watch/details';
+import { COUNTRY_MARKER, countryMarkerColor, markerGroup, originOf, type MarkerGroup } from './watch/details';
 
 export type WatchLayerRole = 'select' | 'guide-country' | 'guide-province';
 
@@ -44,6 +44,9 @@ interface Props {
   trackedKeys: string[];
   trackLines: WatchTrackLine[];
   trackMotion: WatchTrackMotion[];
+  counts: Record<MarkerGroup, number>;
+  highlight: MarkerGroup | null;
+  onHighlight: (group: MarkerGroup) => void;
 }
 
 function featureName(feature: GeoJSON.Feature | undefined): string {
@@ -87,6 +90,9 @@ export default function WatchMap({
   trackedKeys,
   trackLines,
   trackMotion,
+  counts,
+  highlight,
+  onHighlight,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -104,6 +110,9 @@ export default function WatchMap({
   selectedRef.current = selectedName;
   const guideRef = useRef(guideName);
   guideRef.current = guideName;
+  const legendRef = useRef<HTMLDivElement | null>(null);
+  const onHighlightRef = useRef(onHighlight);
+  onHighlightRef.current = onHighlight;
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -119,10 +128,10 @@ export default function WatchMap({
     legend.onAdd = () => {
       const box = L.DomUtil.create('div');
       box.style.cssText =
-        'background:rgba(11,22,34,.92);color:#e5e7eb;padding:8px 10px;border-radius:8px;font:12px/1.6 sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.35)';
-      const row = (color: string, label: string) =>
-        `<div style="display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:50%;background:${color};display:inline-block"></span>${label}</div>`;
-      box.innerHTML = `${row(COUNTRY_MARKER.pakistan, 'Pakistan · PRSS, PakTES')}${row(COUNTRY_MARKER.india, 'India · SAR, Cartosat')}${row(COUNTRY_MARKER.other, 'Other satellites')}`;
+        'background:rgba(11,22,34,.92);color:#e5e7eb;padding:6px;border-radius:8px;font:12px/1.4 sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.35)';
+      L.DomEvent.disableClickPropagation(box);
+      L.DomEvent.disableScrollPropagation(box);
+      legendRef.current = box;
       return box;
     };
     legend.addTo(map);
@@ -146,6 +155,36 @@ export default function WatchMap({
       setReady(false);
     };
   }, []);
+
+  useEffect(() => {
+    const box = legendRef.current;
+    if (!box || !ready) return;
+    const rows: [MarkerGroup, string, string][] = [
+      ['pakistan', 'Pakistan', COUNTRY_MARKER.pakistan],
+      ['india', 'India', COUNTRY_MARKER.india],
+      ['other', 'Other', COUNTRY_MARKER.other],
+    ];
+    box.replaceChildren();
+    for (const [group, label, color] of rows) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      const active = highlight === group;
+      button.style.cssText = `display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:6px;padding:3px 6px;cursor:pointer;color:#e5e7eb;background:${active ? 'rgba(255,255,255,.14)' : 'transparent'};font:inherit;text-align:left`;
+      const dot = document.createElement('span');
+      dot.style.cssText = `width:10px;height:10px;border-radius:50%;background:${color};display:inline-block;flex:none`;
+      const name = document.createElement('span');
+      name.textContent = label;
+      const count = document.createElement('span');
+      count.textContent = String(counts[group]);
+      count.style.cssText = 'margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600';
+      button.append(dot, name, count);
+      button.onclick = (event) => {
+        L.DomEvent.stopPropagation(event);
+        onHighlightRef.current(group);
+      };
+      box.append(button);
+    }
+  }, [counts, highlight, ready]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -262,29 +301,30 @@ export default function WatchMap({
     const marks = marksRef.current;
     if (!marks || !ready) return;
     marks.clearLayers();
-    const plotted = hits.filter((hit) => hit.relation === 'overhead');
+    const plotted = hits
+      .filter((hit) => hit.relation === 'overhead')
+      .sort((a, b) => {
+        const aOn = highlight != null && markerGroup(a.name) === highlight ? 1 : 0;
+        const bOn = highlight != null && markerGroup(b.name) === highlight ? 1 : 0;
+        return aOn - bOn;
+      });
     const tracked = new Set(trackedKeys);
     for (const hit of plotted) {
       const key = hit.noradId != null ? `n${hit.noradId}` : hit.line1;
       const on = tracked.has(key);
       const color = countryMarkerColor(hit.name);
-      const national = color !== COUNTRY_MARKER.other;
-      const where =
-        hit.relation === 'overhead'
-          ? 'Over the area'
-          : hit.relation === 'watching'
-            ? 'Swath covers the area'
-            : 'Above the horizon';
+      const group = markerGroup(hit.name);
+      const lit = highlight == null || highlight === group;
       const marker = L.circleMarker([hit.lat, hit.lon], {
         pane: 'markerPane',
-        radius: national ? 8 : hit.relation === 'overhead' ? 6 : 4,
-        color: on ? '#fff' : '#0b1622',
-        weight: national ? 2 : 1,
+        radius: highlight === group ? 9 : 6,
+        color: lit ? '#fff' : '#0b1622',
+        weight: highlight === group || on ? 2.5 : 1,
         fillColor: color,
-        fillOpacity: 1,
+        fillOpacity: lit ? 1 : 0.15,
       });
       marker.bindTooltip(
-        `<b>${hit.name}</b><br>${originOf(hit.name)?.country ?? 'Other country'} · ${hit.constellation}<br>${where}<br>Click for details`,
+        `<b>${hit.name}</b><br>${originOf(hit.name)?.country ?? 'Other country'} · ${hit.constellation}<br>Over the area<br>Click for details`,
         { direction: 'top', offset: [0, -4] },
       );
       marker.on('click', (ev) => {
@@ -295,7 +335,7 @@ export default function WatchMap({
       const el = marker.getElement() as SVGElement | undefined;
       if (el) el.style.cursor = 'pointer';
     }
-  }, [hits, trackedKeys, ready]);
+  }, [hits, trackedKeys, highlight, ready]);
 
   return <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />;
 }

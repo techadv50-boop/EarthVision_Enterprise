@@ -5,7 +5,7 @@ import { compassPoint, getState, groundTrack, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { bearingDeg, corridorPolygon } from './predict/footprint';
 import { catalogSourceNote, constellationOf, loadActiveCatalog, satelliteType, subscribeCatalog, type ActiveSat } from './watch/catalog';
-import { COUNTRY_MARKER, countryMarkerColor, formatPeriod, isIndianSatellite, orbitFacts, originOf, yearsInOrbit } from './watch/details';
+import { COUNTRY_MARKER, countryMarkerColor, formatPeriod, markerGroup, orbitFacts, originOf, yearsInOrbit, type MarkerGroup } from './watch/details';
 import { exportOverheadCsv } from './watch/export';
 import { compareHits, scanActive, type WatchHit, type WatchRelation } from './watch/scan';
 
@@ -112,6 +112,10 @@ export default function WatchView() {
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [hits, setHits] = useState<WatchHit[]>([]);
+  const [highlight, setHighlight] = useState<MarkerGroup | null>(null);
+  useEffect(() => {
+    setHighlight(null);
+  }, [areaName]);
   const [areaError, setAreaError] = useState('');
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [scanFeature, setScanFeature] = useState<GeoJSON.Feature | null>(null);
@@ -285,7 +289,7 @@ export default function WatchView() {
               name: hit.name,
               line1: hit.line1,
               line2: hit.line2,
-              swathKm: isIndianSatellite(hit.name) ? (knownSensor(hit.name, hit.noradId)?.swathKm ?? null) : null,
+              swathKm: knownSensor(hit.name, hit.noradId)?.swathKm ?? null,
             },
           ],
     );
@@ -486,7 +490,13 @@ export default function WatchView() {
   const ordered = [...matched].sort((a, b) => countryRank(a) - countryRank(b) || compareHits(a, b));
   const nationalCount = ordered.filter((hit) => countryRank(hit) < 2).length;
   const visible = ordered.slice(0, Math.max(250, nationalCount));
-  const overhead = hits.filter((hit) => hit.relation === 'overhead').length;
+  const overhead = matched.length;
+  const counts = {
+    pakistan: matched.filter((hit) => markerGroup(hit.name) === 'pakistan').length,
+    india: matched.filter((hit) => markerGroup(hit.name) === 'india').length,
+    other: matched.filter((hit) => markerGroup(hit.name) === 'other').length,
+  };
+  const chooseHighlight = (group: MarkerGroup) => setHighlight((current) => (current === group ? null : group));
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -643,7 +653,7 @@ export default function WatchView() {
                 Export list{matched.length > 0 ? ` (${matched.length.toLocaleString()})` : ''}
               </button>
               <p className="mt-1 text-[10px] text-gray-500">
-                Only satellites inside the selected boundary are shown. PRSS and PakTES are green. Indian SAR and Cartosat are red. Every other satellite inside the boundary is yellow. Click one for its details. Track draws its path, and an Indian SAR or Cartosat track includes a swath width.
+                Only satellites inside the selected boundary are shown. The numbers are how many of each group are over it right now. Choose Pakistan or India to highlight that group. Click a satellite for its live details, turn Track on, then set a swath width.
               </p>
               <p className="mt-1 text-[10px] text-gray-500">
                 CSV with name, location, swath, and type (optical, SAR, communication, and others).
@@ -652,16 +662,29 @@ export default function WatchView() {
             </div>
           )}
 
-          <div className="flex flex-wrap gap-3 text-[10px] text-gray-400">
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.pakistan }} /> Pakistan · PRSS, PakTES
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.india }} /> India · SAR, Cartosat
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.other }} /> Other satellites
-            </span>
+          <div className="grid grid-cols-3 gap-1 text-[10px] text-gray-300">
+            {(
+              [
+                ['pakistan', 'Pakistan'],
+                ['india', 'India'],
+                ['other', 'Other'],
+              ] as const
+            ).map(([group, label]) => (
+              <button
+                key={group}
+                type="button"
+                onClick={() => chooseHighlight(group)}
+                className={`flex items-center justify-between gap-1 rounded px-1.5 py-1 ring-1 ${
+                  highlight === group ? 'bg-white/15 ring-white/40' : 'bg-white/5 ring-white/10 hover:bg-white/10'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER[group] }} />
+                  {label}
+                </span>
+                <span className="font-semibold tabular-nums">{counts[group]}</span>
+              </button>
+            ))}
           </div>
 
           <div className="space-y-1.5">
@@ -673,7 +696,13 @@ export default function WatchView() {
               <div
                 key={`${hit.noradId ?? hit.name}-${hit.line1.slice(2, 7)}`}
                 className={`rounded bg-gray-900/70 p-2 ring-1 ${
-                  selected && satKey(selected) === satKey(hit) ? 'ring-cyan-400' : 'ring-white/10'
+                  highlight != null && markerGroup(hit.name) !== highlight ? 'opacity-40' : ''
+                } ${
+                  selected && satKey(selected) === satKey(hit)
+                    ? 'ring-cyan-400'
+                    : highlight === markerGroup(hit.name)
+                      ? 'ring-white/50'
+                      : 'ring-white/10'
                 }`}
               >
                 <div className="flex items-start gap-2">
@@ -716,9 +745,7 @@ export default function WatchView() {
                     {track ? 'Track off' : 'Track'}
                   </button>
                 </div>
-                {track && isIndianSatellite(hit.name) && (
-                  <SwathField km={track.swathKm} onChange={(km) => setTrackSwath(track.key, km)} />
-                )}
+                {track && <SwathField km={track.swathKm} onChange={(km) => setTrackSwath(track.key, km)} />}
               </div>
               );
             })}
@@ -793,6 +820,9 @@ export default function WatchView() {
           trackedKeys={tracks.map((item) => item.key)}
           trackLines={trackLines}
           trackMotion={Object.values(trackMotion)}
+          counts={counts}
+          highlight={highlight}
+          onHighlight={chooseHighlight}
         />
       </div>
     </div>
@@ -839,12 +869,16 @@ function SatDetail({
   onClose: () => void;
   onTrack: () => void;
 }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
   const facts = orbitFacts(sat.line1, sat.line2);
   const origin = originOf(sat.name);
   let live: { lat: number; lon: number; altKm: number; speedKmS: number } | null = null;
   let headingDeg: number | null = null;
   try {
-    const now = new Date();
     const state = getState(parseTle(sat.line1, sat.line2), now);
     if (state) {
       live = state;
@@ -905,7 +939,7 @@ function SatDetail({
         ))}
       </div>
       <div className="border-t border-white/10 px-3 py-2">
-        {tracked && isIndianSatellite(sat.name) && <SwathField km={swathKm} onChange={onSwath} />}
+        {tracked && <SwathField km={swathKm} onChange={onSwath} />}
         <button
           type="button"
           onClick={onTrack}
