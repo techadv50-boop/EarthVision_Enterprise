@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import WatchMap, { type WatchLayer, type WatchTrackLine, type WatchTrackMotion } from './WatchMap';
-import { compassPoint, getState, groundTrack, parseTle } from './orbit';
+import { getState, groundTrack, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { bearingDeg, corridorPolygon } from './predict/footprint';
 import { catalogSourceNote, constellationOf, loadActiveCatalog, satelliteType, subscribeCatalog, type ActiveSat } from './watch/catalog';
@@ -350,6 +350,7 @@ export default function WatchView() {
             name: track.name,
             color: TRACK_COLORS[index % TRACK_COLORS.length],
             showPath: track.showPath,
+            swathKm: track.swathKm,
             segments,
             swath,
           },
@@ -715,7 +716,6 @@ export default function WatchView() {
           <div className="space-y-1.5">
             {visible.map((hit) => {
               const motion = trackMotion[satKey(hit)];
-              const heading = motion?.headingDeg;
               const track = tracks.find((item) => item.key === satKey(hit));
               return (
               <div
@@ -757,10 +757,7 @@ export default function WatchView() {
                       {hit.distanceKm < 1 ? 'over the shape' : `${hit.distanceKm.toFixed(0)} km from the area`}
                     </div>
                     {motion && (
-                      <div className="mt-0.5 text-[10px] text-cyan-200">
-                        {motion.speedKmS.toFixed(2)} km/s · heading{' '}
-                        {heading == null ? '—' : `${Math.round(heading)}° ${compassPoint(heading)}`}
-                      </div>
+                      <div className="mt-0.5 text-[10px] text-cyan-200">{motion.speedKmS.toFixed(2)} km/s</div>
                     )}
                   </button>
                   <div className="flex shrink-0 flex-col gap-1">
@@ -938,7 +935,6 @@ function SatDetail({
   }
   const rows: [string, string][] = [
     ['Type', satelliteType(sat.name)],
-    ['Classification', facts.classification],
     ['Country', origin?.country ?? 'Not published'],
     ['Operator', origin?.operator ?? 'Not published'],
     ['Launched', facts.launchYear == null ? '—' : String(facts.launchYear)],

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
-import { compassPoint } from './orbit';
 import { destinationPoint } from './predict/footprint';
+import { haversineKm } from './predict/geometry';
 import type { WatchHit } from './watch/scan';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging, markerGroup, originOf, type MarkerGroup } from './watch/details';
 
@@ -19,6 +19,7 @@ export interface WatchTrackLine {
   name: string;
   color: string;
   showPath: boolean;
+  swathKm: number | null;
   segments: { lat: number; lon: number }[][];
   swath: GeoJSON.Polygon[];
 }
@@ -129,6 +130,70 @@ export default function WatchMap({
     tracksRef.current = L.layerGroup().addTo(map);
     motionRef.current = L.layerGroup().addTo(map);
     marksRef.current = L.layerGroup().addTo(map);
+    const measureLayer = L.layerGroup().addTo(map);
+    const measuring = { on: false, points: [] as L.LatLng[] };
+    const measure = new L.Control({ position: 'bottomleft' });
+    measure.onAdd = () => {
+      const wrap = L.DomUtil.create('div');
+      wrap.style.cssText =
+        'background:rgba(11,22,34,.92);color:#e5e7eb;padding:6px;border-radius:8px;font:12px/1.35 sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.35)';
+      L.DomEvent.disableClickPropagation(wrap);
+      L.DomEvent.disableScrollPropagation(wrap);
+      const button = L.DomUtil.create('button', '', wrap) as HTMLButtonElement;
+      button.type = 'button';
+      button.textContent = 'Measure';
+      button.style.cssText =
+        'border:0;border-radius:6px;background:#155e75;color:#fff;padding:4px 8px;cursor:pointer;font:inherit';
+      const hint = L.DomUtil.create('div', '', wrap);
+      hint.style.cssText = 'margin-top:4px;max-width:190px';
+      hint.textContent = 'Click two points. Along the track is the length. Across it is the width.';
+      const result = L.DomUtil.create('div', '', wrap);
+      result.style.cssText = 'margin-top:4px;font-weight:600';
+      const drop = (latlng: L.LatLng) => {
+        measuring.points.push(latlng);
+        measureLayer.addLayer(
+          L.circleMarker(latlng, { radius: 4, color: '#fff', weight: 2, fillColor: '#22d3ee', fillOpacity: 1 }),
+        );
+        if (measuring.points.length < 2) return;
+        const start = measuring.points[measuring.points.length - 2];
+        const end = measuring.points[measuring.points.length - 1];
+        const km = haversineKm(start.lat, start.lng, end.lat, end.lng);
+        measureLayer.addLayer(L.polyline([start, end], { color: '#22d3ee', weight: 2, dashArray: '5 4' }));
+        const shown = km < 10 ? `${km.toFixed(2)} km` : `${km.toLocaleString(undefined, { maximumFractionDigits: 1 })} km`;
+        result.textContent = shown;
+        measureLayer.addLayer(
+          L.marker(L.latLng((start.lat + end.lat) / 2, (start.lng + end.lng) / 2), {
+            interactive: false,
+            icon: L.divIcon({
+              className: '',
+              html: `<div style="background:#0b1622;color:#e5e7eb;border:1px solid #22d3ee;border-radius:4px;padding:1px 4px;font:11px/1.3 sans-serif;white-space:nowrap">${shown}</div>`,
+              iconSize: [80, 18],
+              iconAnchor: [40, 9],
+            }),
+          }),
+        );
+      };
+      (map as L.Map & { satpassMeasure?: (latlng: L.LatLng) => void }).satpassMeasure = (latlng) => {
+        if (measuring.on) drop(latlng);
+      };
+      button.onclick = (event) => {
+        L.DomEvent.stopPropagation(event);
+        measuring.on = !measuring.on;
+        (map as L.Map & { satpassMeasuring?: boolean }).satpassMeasuring = measuring.on;
+        button.textContent = measuring.on ? 'Measuring' : 'Measure';
+        button.style.background = measuring.on ? '#0891b2' : '#155e75';
+        if (!measuring.on) {
+          measuring.points = [];
+          measureLayer.clearLayers();
+          result.textContent = '';
+        }
+      };
+      map.on('click', (event) => {
+        if (measuring.on) drop(event.latlng);
+      });
+      return wrap;
+    };
+    measure.addTo(map);
     const legend = new L.Control({ position: 'topright' });
     legend.onAdd = () => {
       const box = L.DomUtil.create('div');
@@ -212,6 +277,11 @@ export default function WatchMap({
           (shape as L.Path & { watchRole?: WatchLayerRole }).watchRole = entry.role;
           shape.on('click', (ev) => {
             L.DomEvent.stopPropagation(ev);
+            const live = map as L.Map & { satpassMeasuring?: boolean; satpassMeasure?: (latlng: L.LatLng) => void };
+            if (live.satpassMeasuring) {
+              live.satpassMeasure?.(ev.latlng);
+              return;
+            }
             onAreaRef.current(feature);
           });
         },
@@ -269,6 +339,37 @@ export default function WatchMap({
         );
       }
       const swathColor = countryMarkerColor(line.name);
+      let lengthKm = 0;
+      let labelAt: { lat: number; lon: number } | null = null;
+      let longest = 0;
+      for (const segment of line.segments) {
+        for (let i = 1; i < segment.length; i += 1) {
+          lengthKm += haversineKm(segment[i - 1].lat, segment[i - 1].lon, segment[i].lat, segment[i].lon);
+        }
+        if (segment.length > longest) {
+          longest = segment.length;
+          labelAt = segment[Math.floor(segment.length / 2)];
+        }
+      }
+      if (labelAt && (line.showPath || line.swath.length)) {
+        const lengthText =
+          lengthKm < 10
+            ? `${lengthKm.toFixed(2)} km`
+            : `${lengthKm.toLocaleString(undefined, { maximumFractionDigits: 0 })} km`;
+        const bits = [`Length ${lengthText}`];
+        if (line.swathKm != null && line.swathKm > 0) bits.push(`Width ${line.swathKm} km`);
+        tracks.addLayer(
+          L.marker([labelAt.lat, labelAt.lon], {
+            interactive: false,
+            icon: L.divIcon({
+              className: '',
+              html: `<div style="background:rgba(11,22,34,.92);color:#e5e7eb;border-radius:4px;padding:2px 6px;font:11px/1.3 sans-serif;white-space:nowrap">${bits.join(' · ')}</div>`,
+              iconSize: [180, 18],
+              iconAnchor: [90, 24],
+            }),
+          }),
+        );
+      }
       for (const poly of line.swath) {
         tracks.addLayer(
           L.geoJSON(poly, {
@@ -286,10 +387,6 @@ export default function WatchMap({
     motionLayer.clearLayers();
     for (const motion of trackMotion) {
       const here = L.latLng(motion.lat, motion.lon);
-      const heading =
-        motion.headingDeg == null
-          ? ''
-          : `<br>${motion.speedKmS.toFixed(2)} km/s · heading ${motion.headingDeg.toFixed(0)}° ${compassPoint(motion.headingDeg)}`;
       const satMarker = L.circleMarker(here, {
         pane: 'markerPane',
         radius: 7,
@@ -298,7 +395,7 @@ export default function WatchMap({
         fillColor: motion.color,
         fillOpacity: 1,
       }).bindTooltip(
-        `<b>${motion.name}</b><br>${motion.lat.toFixed(2)}, ${motion.lon.toFixed(2)} · ${motion.altKm.toFixed(0)} km${heading}<br>Click for details`,
+        `<b>${motion.name}</b><br>${motion.lat.toFixed(2)}, ${motion.lon.toFixed(2)} · ${motion.altKm.toFixed(0)} km<br>${motion.speedKmS.toFixed(2)} km/s<br>Click for details`,
         { permanent: true, direction: 'top', offset: [0, -8] },
       );
       satMarker.on('click', (ev) => {
