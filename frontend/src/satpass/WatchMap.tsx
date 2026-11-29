@@ -18,6 +18,7 @@ export interface WatchTrackLine {
   key: string;
   name: string;
   color: string;
+  showPath: boolean;
   segments: { lat: number; lon: number }[][];
   swath: GeoJSON.Polygon[];
 }
@@ -243,15 +244,14 @@ export default function WatchMap({
       return;
     }
     if (!map || !areas || !ready || scanning) return;
-    const away = hits.filter((hit) => hit.relation !== 'overhead' && isNationalImaging(hit.name));
-    if (!away.length) return;
-    const key = `${selectedName ?? ''}:${away.map((hit) => hit.noradId ?? hit.name).join(',')}`;
+    const nationals = hits.filter((hit) => isNationalImaging(hit.name));
+    if (!nationals.length) return;
+    const key = nationals.map((hit) => hit.noradId ?? hit.name).join(',');
     if (framedKey.current === key) return;
-    let bounds = areas.getBounds();
+    const bounds = L.latLngBounds(nationals.map((hit) => [hit.lat, hit.lon] as [number, number]));
     if (!bounds.isValid()) return;
-    for (const hit of away) bounds = bounds.extend([hit.lat, hit.lon]);
     framedKey.current = key;
-    map.fitBounds(bounds, { padding: [36, 36], maxZoom: 4, animate: false });
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 3, animate: false });
   }, [showNational, scanning, hits, ready, selectedName]);
 
   useEffect(() => {
@@ -259,7 +259,7 @@ export default function WatchMap({
     if (!tracks || !ready) return;
     tracks.clearLayers();
     for (const line of trackLines) {
-      for (const segment of line.segments) {
+      if (line.showPath) for (const segment of line.segments) {
         if (segment.length < 2) continue;
         tracks.addLayer(
           L.polyline(
@@ -268,11 +268,12 @@ export default function WatchMap({
           ),
         );
       }
+      const swathColor = countryMarkerColor(line.name);
       for (const poly of line.swath) {
         tracks.addLayer(
           L.geoJSON(poly, {
             pane: 'overlayPane',
-            style: { color: '#ef4444', weight: 1, opacity: 0.9, fillColor: '#ef4444', fillOpacity: 0.28 },
+            style: { color: swathColor, weight: 1, opacity: 0.9, fillColor: swathColor, fillOpacity: 0.28 },
           }),
         );
       }

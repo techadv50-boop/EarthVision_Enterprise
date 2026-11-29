@@ -72,6 +72,7 @@ interface TrackPick {
   name: string;
   line1: string;
   line2: string;
+  showPath: boolean;
   swathKm: number | null;
 }
 
@@ -280,20 +281,31 @@ export default function WatchView() {
 
   const toggleTrack = (hit: { name: string; noradId: number | null; line1: string; line2: string }) => {
     const key = satKey(hit);
-    setTracks((prev) =>
-      prev.some((item) => item.key === key)
-        ? prev.filter((item) => item.key !== key)
-        : [
-            ...prev,
-            {
-              key,
-              name: hit.name,
-              line1: hit.line1,
-              line2: hit.line2,
-              swathKm: knownSensor(hit.name, hit.noradId)?.swathKm ?? null,
-            },
-          ],
-    );
+    setTracks((prev) => {
+      const existing = prev.find((item) => item.key === key);
+      if (!existing) {
+        return [...prev, { key, name: hit.name, line1: hit.line1, line2: hit.line2, showPath: true, swathKm: null }];
+      }
+      if (!existing.showPath) return prev.map((item) => (item.key === key ? { ...item, showPath: true } : item));
+      if (existing.swathKm != null) return prev.map((item) => (item.key === key ? { ...item, showPath: false } : item));
+      return prev.filter((item) => item.key !== key);
+    });
+  };
+
+  const toggleSwath = (hit: { name: string; noradId: number | null; line1: string; line2: string; swathKm?: number | null }) => {
+    const key = satKey(hit);
+    const published = knownSensor(hit.name, hit.noradId)?.swathKm ?? hit.swathKm ?? 50;
+    setTracks((prev) => {
+      const existing = prev.find((item) => item.key === key);
+      if (existing?.swathKm != null) {
+        if (!existing.showPath) return prev.filter((item) => item.key !== key);
+        return prev.map((item) => (item.key === key ? { ...item, swathKm: null } : item));
+      }
+      if (!existing) {
+        return [...prev, { key, name: hit.name, line1: hit.line1, line2: hit.line2, showPath: false, swathKm: published }];
+      }
+      return prev.map((item) => (item.key === key ? { ...item, swathKm: published } : item));
+    });
   };
 
   const setTrackSwath = (key: string, swathKm: number | null) => {
@@ -337,6 +349,7 @@ export default function WatchView() {
             key: track.key,
             name: track.name,
             color: TRACK_COLORS[index % TRACK_COLORS.length],
+            showPath: track.showPath,
             segments,
             swath,
           },
@@ -482,7 +495,6 @@ export default function WatchView() {
   }, [scanFeature, catalog]);
 
   const matched = hits.filter((hit) => hit.relation === 'overhead');
-  const nationalAway = hits.filter((hit) => hit.relation !== 'overhead' && isNationalImaging(hit.name));
   const countryRank = (hit: WatchHit) => {
     const color = countryMarkerColor(hit.name);
     if (color === COUNTRY_MARKER.pakistan) return 0;
@@ -492,7 +504,8 @@ export default function WatchView() {
   const ordered = [...matched].sort((a, b) => countryRank(a) - countryRank(b) || compareHits(a, b));
   const nationalCount = ordered.filter((hit) => countryRank(hit) < 2).length;
   const inside = ordered.slice(0, Math.max(250, nationalCount));
-  const visible = showNational ? [...nationalAway, ...inside] : inside;
+  const globe = hits.filter((hit) => isNationalImaging(hit.name));
+  const visible = showNational ? globe : inside;
   const overhead = matched.length;
   const counts = {
     pakistan: matched.filter((hit) => markerGroup(hit.name) === 'pakistan').length,
@@ -656,7 +669,7 @@ export default function WatchView() {
                 Export list{matched.length > 0 ? ` (${matched.length.toLocaleString()})` : ''}
               </button>
               <p className="mt-1 text-[10px] text-gray-500">
-                The numbers are how many of each group are inside the boundary right now. Choose Pakistan or India to highlight that group. Show imaging satellites to see Pakistani optical, SAR, and hyperspectral satellites, and Indian Cartosat and SAR satellites, even when they are outside the boundary.
+                The numbers are how many of each group are inside the boundary right now. Choose Pakistan or India to highlight that group. Track and Swath sit together on each satellite. Pakistani and Indian only shows those imaging satellites over the globe.
               </p>
               <p className="mt-1 text-[10px] text-gray-500">
                 CSV with name, location, swath, and type (optical, SAR, communication, and others).
@@ -696,7 +709,7 @@ export default function WatchView() {
               onChange={() => setShowNational((value) => !value)}
               className="mt-0.5 accent-cyan-500"
             />
-            <span>Show Pakistani and Indian imaging satellites wherever they are</span>
+            <span>Pakistani and Indian only, over the globe</span>
           </label>
 
           <div className="space-y-1.5">
@@ -750,19 +763,32 @@ export default function WatchView() {
                       </div>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleTrack(hit)}
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ring-1 ${
-                      tracks.some((item) => item.key === satKey(hit))
-                        ? 'bg-cyan-600 text-white ring-cyan-500'
-                        : 'bg-white/5 text-cyan-300 ring-cyan-500/40 hover:bg-white/10'
-                    }`}
-                  >
-                    {track ? 'Track off' : 'Track'}
-                  </button>
+                  <div className="flex shrink-0 flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleTrack(hit)}
+                      className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ${
+                        track?.showPath
+                          ? 'bg-cyan-600 text-white ring-cyan-500'
+                          : 'bg-white/5 text-cyan-300 ring-cyan-500/40 hover:bg-white/10'
+                      }`}
+                    >
+                      {track?.showPath ? 'Track off' : 'Track'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSwath(hit)}
+                      className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ${
+                        track?.swathKm != null
+                          ? 'bg-red-600 text-white ring-red-500'
+                          : 'bg-white/5 text-red-300 ring-red-500/40 hover:bg-white/10'
+                      }`}
+                    >
+                      {track?.swathKm != null ? 'Swath off' : 'Swath'}
+                    </button>
+                  </div>
                 </div>
-                {track && <SwathField km={track.swathKm} onChange={(km) => setTrackSwath(track.key, km)} />}
+                {track?.swathKm != null && <SwathField km={track.swathKm} onChange={(km) => setTrackSwath(track.key, km)} />}
               </div>
               );
             })}
@@ -776,7 +802,10 @@ export default function WatchView() {
                 This list is {matched.length.toLocaleString()} satellite{matched.length === 1 ? '' : 's'} over {areaName}.
               </p>
             )}
-            {!scanning && areaName && visible.length === 0 && (
+            {!scanning && showNational && visible.length === 0 && (
+              <p className="text-[11px] text-gray-500">No Pakistani or Indian imaging satellites are in the catalog right now.</p>
+            )}
+            {!scanning && !showNational && areaName && visible.length === 0 && (
               <p className="text-[11px] text-gray-500">
                 None of the {catalog ? catalog.length.toLocaleString() : 'active'} satellites are over {areaName} right now.
               </p>
@@ -819,11 +848,13 @@ export default function WatchView() {
         {selected && (
           <SatDetail
             sat={selected}
-            tracked={tracks.some((item) => item.key === satKey(selected))}
+            tracked={tracks.some((item) => item.key === satKey(selected) && item.showPath)}
+            swathOn={tracks.some((item) => item.key === satKey(selected) && item.swathKm != null)}
             swathKm={tracks.find((item) => item.key === satKey(selected))?.swathKm ?? null}
             onSwath={(km) => setTrackSwath(satKey(selected), km)}
             onClose={() => setSelected(null)}
             onTrack={() => toggleTrack(selected)}
+            onSwathToggle={() => toggleSwath(selected)}
           />
         )}
         <WatchMap
@@ -876,17 +907,21 @@ function SwathField({ km, onChange }: { km: number | null; onChange: (km: number
 function SatDetail({
   sat,
   tracked,
+  swathOn,
   swathKm,
   onSwath,
   onClose,
   onTrack,
+  onSwathToggle,
 }: {
   sat: PickedSat;
   tracked: boolean;
+  swathOn: boolean;
   swathKm: number | null;
   onSwath: (km: number | null) => void;
   onClose: () => void;
   onTrack: () => void;
+  onSwathToggle: () => void;
 }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -896,14 +931,8 @@ function SatDetail({
   const facts = orbitFacts(sat.line1, sat.line2);
   const origin = originOf(sat.name);
   let live: { lat: number; lon: number; altKm: number; speedKmS: number } | null = null;
-  let headingDeg: number | null = null;
   try {
-    const state = getState(parseTle(sat.line1, sat.line2), now);
-    if (state) {
-      live = state;
-      const ahead = getState(parseTle(sat.line1, sat.line2), new Date(now.getTime() + 20_000));
-      if (ahead) headingDeg = bearingDeg(state.lat, state.lon, ahead.lat, ahead.lon);
-    }
+    live = getState(parseTle(sat.line1, sat.line2), now);
   } catch {
     live = null;
   }
@@ -912,27 +941,17 @@ function SatDetail({
     ['Classification', facts.classification],
     ['Country', origin?.country ?? 'Not published'],
     ['Operator', origin?.operator ?? 'Not published'],
-    ['NORAD', sat.noradId == null ? '—' : String(sat.noradId)],
-    ['Designator', facts.designator || '—'],
     ['Launched', facts.launchYear == null ? '—' : String(facts.launchYear)],
     ['Life', yearsInOrbit(facts.launchYear)],
     ['Orbit', facts.regime],
     ['Altitude', live ? `${live.altKm.toFixed(0)} km` : '—'],
     ['Speed', live ? `${live.speedKmS.toFixed(2)} km/s` : '—'],
-    ['Heading', headingDeg == null ? '—' : `${Math.round(headingDeg)}° ${compassPoint(headingDeg)}`],
     ['Position', live ? `${live.lat.toFixed(2)}°, ${live.lon.toFixed(2)}°` : '—'],
     ['Perigee', facts.perigeeKm == null ? '—' : `${facts.perigeeKm.toFixed(0)} km`],
     ['Apogee', facts.apogeeKm == null ? '—' : `${facts.apogeeKm.toFixed(0)} km`],
     ['Period', facts.periodMin == null ? '—' : formatPeriod(facts.periodMin)],
     ['Inclination', facts.inclinationDeg == null ? '—' : `${facts.inclinationDeg.toFixed(2)}°`],
-    ['Eccentricity', facts.eccentricity == null ? '—' : facts.eccentricity.toFixed(6)],
   ];
-  if (sat.swathKm != null) rows.push(['Swath', `${sat.swathKm} km`]);
-  if (sat.relation) rows.push(['Relative to area', RELATION_LABEL[sat.relation]]);
-  if (sat.elevationDeg != null) rows.push(['Elevation', `${sat.elevationDeg.toFixed(0)}°`]);
-  if (sat.distanceKm != null) {
-    rows.push(['Distance', sat.distanceKm < 1 ? 'Over the shape' : `${sat.distanceKm.toFixed(0)} km from the area`]);
-  }
 
   return (
     <aside className="absolute right-3 top-14 z-[1000] flex max-h-[calc(100%-4.5rem)] w-[300px] flex-col overflow-hidden rounded-md bg-gray-950/95 text-gray-100 shadow-lg ring-1 ring-white/15">
@@ -958,14 +977,23 @@ function SatDetail({
         ))}
       </div>
       <div className="border-t border-white/10 px-3 py-2">
-        {tracked && <SwathField km={swathKm} onChange={onSwath} />}
-        <button
-          type="button"
-          onClick={onTrack}
-          className="mt-2 w-full rounded bg-cyan-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-cyan-500"
-        >
-          {tracked ? 'Track off' : 'Track on'}
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={onTrack}
+            className="flex-1 rounded bg-cyan-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-cyan-500"
+          >
+            {tracked ? 'Track off' : 'Track on'}
+          </button>
+          <button
+            type="button"
+            onClick={onSwathToggle}
+            className="flex-1 rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-500"
+          >
+            {swathOn ? 'Swath off' : 'Swath on'}
+          </button>
+        </div>
+        {swathOn && <SwathField km={swathKm} onChange={onSwath} />}
       </div>
     </aside>
   );
