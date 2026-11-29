@@ -319,7 +319,7 @@ export default function SatPassPage() {
       ) : mode === 'watch' ? (
         <WatchView />
       ) : mode === 'history' ? (
-        <HistoryView />
+        <HistoryView trackedSats={sats} />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Control panel (sidebar) */}

@@ -377,18 +377,19 @@ export default function HistoryMap({
           fillColor: motion.color,
           fillOpacity: 1,
         });
-        marker.bindTooltip(`<b>${escapeHtml(motion.name)}</b>`, { direction: 'top', offset: [0, -6] });
+        marker.bindTooltip(escapeHtml(motion.name), {
+          permanent: true,
+          direction: 'right',
+          offset: [8, 0],
+          opacity: 1,
+          className: 'satpass-history-label',
+        });
         group.addLayer(marker);
         markersRef.current.set(motion.id, marker);
       }
       marker.setLatLng([motion.lat, motion.lon]);
       marker.setStyle({ radius: motion.active ? 8 : 5, fillColor: motion.color });
-      const flagged = marker as L.CircleMarker & { satpassActive?: boolean };
-      if (flagged.satpassActive !== motion.active) {
-        flagged.satpassActive = motion.active;
-        if (motion.active) marker.openTooltip();
-        else if (marker.isTooltipOpen()) marker.closeTooltip();
-      }
+      marker.setTooltipContent(escapeHtml(motion.name));
     }
     for (const [id, marker] of markersRef.current) {
       if (seen.has(id)) continue;

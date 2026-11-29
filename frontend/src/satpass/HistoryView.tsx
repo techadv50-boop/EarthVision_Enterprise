@@ -22,6 +22,7 @@ import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
+import type { TrackedSat } from './SatPassMap';
 
 const EXTRA_COLORS = ['#22d3ee', '#c084fc', '#a3e635', '#fb7185', '#60a5fa', '#f472b6'];
 
@@ -67,7 +68,7 @@ function BoundaryRow({
   );
 }
 
-export default function HistoryView() {
+export default function HistoryView({ trackedSats = [] }: { trackedSats?: TrackedSat[] }) {
   const [catalog, setCatalog] = useState<ActiveSat[] | null>(null);
   const [catalogNote, setCatalogNote] = useState('');
   const [catalogError, setCatalogError] = useState('');
@@ -439,6 +440,35 @@ export default function HistoryView() {
     }
   };
 
+  const addTracked = (sat: TrackedSat) => {
+    const key = noradKey(sat.line1);
+    if (fleet.some((item) => noradKey(item.line1) === key)) return;
+    const hidden = [...catalogFleet, ...customSats].find((item) => noradKey(item.line1) === key);
+    if (hidden) {
+      setHiddenIds((prev) => prev.filter((id) => id !== hidden.id));
+      setError('');
+      return;
+    }
+    try {
+      const satrec = parseTle(sat.line1, sat.line2);
+      setCustomSats((prev) => [
+        ...prev,
+        {
+          id: `track:${key}:${Date.now().toString(36)}:${prev.length}`,
+          name: sat.name,
+          color: isNationalImaging(sat.name) ? countryMarkerColor(sat.name) : sat.color || enlistedColor(sat.name, prev.length),
+          swathKm: sat.swathKm || knownSensor(sat.name, sat.noradId ?? null)?.swathKm || 40,
+          line1: sat.line1,
+          line2: sat.line2,
+          satrec,
+        },
+      ]);
+      setError('');
+    } catch {
+      setError(`${sat.name} could not be added from Track.`);
+    }
+  };
+
   const addFeature = (feature: GeoJSON.Feature, source: AreaSource, fallback: string) => {
     if (!feature.geometry) {
       setError('That boundary has no polygon to place.');
@@ -729,8 +759,39 @@ export default function HistoryView() {
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Satellites</h3>
             <p className="text-[11px] text-gray-500">
-              Remove any satellite below. Add another by name from the catalog, or paste its TLE.
+              Names sit on the globe next to each satellite. Remove any of them below, add one from the Track tab, search the catalog, or paste a TLE.
             </p>
+            <div className="rounded bg-black/30 p-2">
+              <p className="text-[11px] font-medium text-gray-300">On the Track tab</p>
+              {!trackedSats.length && (
+                <p className="mt-1 text-[11px] text-gray-500">Nothing is on the Track tab yet. Add satellites there, then they can be added here.</p>
+              )}
+              {trackedSats.length > 0 && (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {trackedSats.map((sat) => {
+                    const already = fleet.some((item) => noradKey(item.line1) === noradKey(sat.line1));
+                    return (
+                      <button
+                        key={sat.id}
+                        type="button"
+                        disabled={already}
+                        onClick={() => addTracked(sat)}
+                        className="rounded-full bg-white/5 px-2 py-0.5 text-[11px] text-cyan-100 ring-1 ring-white/10 hover:bg-white/10 disabled:text-gray-500 disabled:hover:bg-white/5"
+                      >
+                        {already ? sat.name : `Add ${sat.name}`}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => trackedSats.forEach((sat) => addTracked(sat))}
+                    className="rounded-full bg-cyan-700 px-2 py-0.5 text-[11px] text-white"
+                  >
+                    Add all
+                  </button>
+                </div>
+              )}
+            </div>
             <input
               value={satQuery}
               onChange={(event) => setSatQuery(event.target.value)}
