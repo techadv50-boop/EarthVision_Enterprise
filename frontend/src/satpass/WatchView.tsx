@@ -7,7 +7,7 @@ import { bearingDeg, corridorPolygon } from './predict/footprint';
 import { catalogSourceNote, constellationOf, loadActiveCatalog, satelliteType, subscribeCatalog, type ActiveSat } from './watch/catalog';
 import { COUNTRY_MARKER, countryMarkerColor, formatPeriod, isIndianSatellite, orbitFacts, originOf, yearsInOrbit } from './watch/details';
 import { exportOverheadCsv } from './watch/export';
-import { scanActive, type WatchHit, type WatchRelation } from './watch/scan';
+import { compareHits, scanActive, type WatchHit, type WatchRelation } from './watch/scan';
 
 type BoundaryLevel = 1 | 2 | 3;
 
@@ -478,7 +478,15 @@ export default function WatchView() {
   }, [scanFeature, catalog]);
 
   const matched = showInView ? hits : hits.filter((hit) => hit.relation !== 'in-view');
-  const visible = matched.slice(0, 250);
+  const countryRank = (hit: WatchHit) => {
+    const color = countryMarkerColor(hit.name);
+    if (color === COUNTRY_MARKER.pakistan) return 0;
+    if (color === COUNTRY_MARKER.india) return 1;
+    return 2;
+  };
+  const ordered = [...matched].sort((a, b) => countryRank(a) - countryRank(b) || compareHits(a, b));
+  const nationalCount = ordered.filter((hit) => countryRank(hit) < 2).length;
+  const visible = ordered.slice(0, Math.max(250, nationalCount));
   const overhead = hits.filter((hit) => hit.relation === 'overhead').length;
   const watching = hits.filter((hit) => hit.relation === 'watching').length;
   const inView = hits.filter((hit) => hit.relation === 'in-view').length;
@@ -647,7 +655,7 @@ export default function WatchView() {
                 Export list{matched.length > 0 ? ` (${matched.length.toLocaleString()})` : ''}
               </button>
               <p className="mt-1 text-[10px] text-gray-500">
-                Pakistani satellites are green, Indian satellites are red, and every other country is yellow. Click a satellite for its details. Track draws its path. An Indian track includes a swath width.
+                Pakistani satellites are green and Indian satellites are red, including those only above the horizon. Every other country is yellow. Click a satellite for its details. Track draws its path. An Indian track includes a swath width.
               </p>
               <p className="mt-1 text-[10px] text-gray-500">
                 CSV with name, location, swath, and type (optical, SAR, communication, and others).
@@ -797,6 +805,7 @@ export default function WatchView() {
           trackedKeys={tracks.map((item) => item.key)}
           trackLines={trackLines}
           trackMotion={Object.values(trackMotion)}
+          scanning={scanning}
         />
       </div>
     </div>
