@@ -1,19 +1,18 @@
-import { formatSpan } from './time';
+import { enterLeaveLine } from './time';
 import type { Crossing, HistoryArea } from './types';
 
 function line(crossing: Crossing): string {
-  const when = formatSpan(crossing.startMs, crossing.endMs);
-  const verb = crossing.kind === 'swath' ? 'swath covers' : 'crosses';
-  return `${crossing.satName} ${verb} ${crossing.areaName} ${when}`;
+  return `${crossing.satName} ${enterLeaveLine(crossing.startMs, crossing.endMs)}`;
 }
 
-/** One day's crossings, grouped by area, for every area on the globe. */
+/** One day's boundary crossings: when each enlisted satellite enters and leaves each area. */
 export function buildDayReport(dayStamp: string, areas: HistoryArea[], crossings: Crossing[]): string {
+  const entries = crossings.filter((crossing) => crossing.kind === 'cross');
   const lines = [`Day report ${dayStamp}`, `${areas.length} area${areas.length === 1 ? '' : 's'}`, ''];
   for (const area of areas) {
     lines.push(area.name);
-    const rows = crossings.filter((crossing) => crossing.areaId === area.id);
-    if (!rows.length) lines.push('  No enlisted satellite crosses this area on this day.');
+    const rows = entries.filter((crossing) => crossing.areaId === area.id);
+    if (!rows.length) lines.push('  No enlisted satellite enters or leaves this area on this day.');
     else for (const crossing of rows) lines.push(`  ${line(crossing)}`);
     lines.push('');
   }

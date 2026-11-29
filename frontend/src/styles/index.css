@@ -40,6 +40,21 @@
   .satpass-history-label::before {
     display: none !important;
   }
+  .satpass-history-globe .cesium-viewer-toolbar,
+  .satpass-history-globe .cesium-viewer-animationContainer,
+  .satpass-history-globe .cesium-viewer-timelineContainer {
+    display: none !important;
+  }
+  .satpass-history-globe .cesium-viewer-bottom {
+    bottom: 2px;
+    left: 4px;
+    max-width: 62%;
+  }
+  .satpass-history-globe .cesium-widget,
+  .satpass-history-globe .cesium-widget canvas {
+    width: 100%;
+    height: 100%;
+  }
 }
 
 .cesium-viewer-bottom,

@@ -66,6 +66,20 @@ export function formatClock(ms: number): string {
   return formatMinute(date.getHours() * 60 + date.getMinutes());
 }
 
+/** Local clock with seconds, for an enter or leave time. */
+export function formatInstant(ms: number): string {
+  const date = new Date(ms);
+  return formatSecond(date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds());
+}
+
+/** The two times a satellite crosses a boundary. */
+export function enterLeaveLine(startMs: number, endMs: number): string {
+  const start = formatInstant(startMs);
+  const end = formatInstant(endMs);
+  if (start === end) return `enters and leaves at ${start}`;
+  return `enters at ${start}, leaves at ${end}`;
+}
+
 export function formatSpan(startMs: number, endMs: number): string {
   const start = formatClock(startMs);
   const end = formatClock(endMs);

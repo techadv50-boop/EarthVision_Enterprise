@@ -13,7 +13,7 @@ import {
 import { findCrossings } from './history/crossings';
 import { buildDayReport, downloadReport } from './history/report';
 import { parseTleSets } from './history/tle';
-import { dateAtSecond, formatMinute, formatSecond, formatSpan, hourTick, nowSecond, parseDay, secondIndex, todayStamp } from './history/time';
+import { dateAtSecond, enterLeaveLine, formatInstant, formatMinute, formatSecond, hourTick, nowSecond, parseDay, secondIndex, todayStamp } from './history/time';
 import { trackWindow } from './history/tracks';
 import type { AreaSource, Crossing, DrawTool, HistoryArea, HistoryMotion, HistoryPath, HistorySat } from './history/types';
 import { getState, parseTle } from './orbit';
@@ -36,9 +36,10 @@ function noradKey(line1: string): string {
 }
 
 function crossingText(crossing: Crossing): string {
-  const when = formatSpan(crossing.startMs, crossing.endMs);
-  const verb = crossing.kind === 'swath' ? 'swath covers' : 'crosses';
-  return `${crossing.satName} ${verb} ${crossing.areaName} ${when}`;
+  const start = formatInstant(crossing.startMs);
+  const end = formatInstant(crossing.endMs);
+  if (start === end) return `${crossing.satName} enters and leaves ${crossing.areaName} at ${start}`;
+  return `${crossing.satName} enters ${crossing.areaName} at ${start} and leaves at ${end}`;
 }
 
 function BoundaryRow({
@@ -269,17 +270,16 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
     };
   }, [fleet, geometryKey, day]);
 
-  // Recentering every half-minute keeps the short arc with the slider without redrawing it on every tick.
-  const pathAnchor = Math.round(second / 30) * 30;
+  // One minute behind and ahead of the satellite, so the line stays with the dot instead of drawing the whole orbit.
   const paths = useMemo((): HistoryPath[] => {
-    const center = dateAtSecond(day, pathAnchor);
+    const center = dateAtSecond(day, second);
     return fleet.map((sat) => ({
       id: sat.id,
       name: sat.name,
       color: sat.color,
-      segments: trackWindow(sat.satrec, center, 4, 10),
+      segments: trackWindow(sat.satrec, center, 1, 5),
     }));
-  }, [fleet, day, pathAnchor]);
+  }, [fleet, day, second]);
 
   const motions = useMemo((): HistoryMotion[] => {
     const when = dateAtSecond(day, second);
@@ -294,7 +294,9 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
         color: sat.color,
         lat: state.lat,
         lon: state.lon,
-        active: crossings.some((crossing) => crossing.satId === sat.id && instant >= crossing.startMs && instant <= crossing.endMs),
+        active: crossings.some(
+          (crossing) => crossing.kind === 'cross' && crossing.satId === sat.id && instant >= crossing.startMs && instant <= crossing.endMs,
+        ),
       });
     }
     return rows;
@@ -304,8 +306,9 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
   const india = fleet.filter((sat) => sat.color === COUNTRY_MARKER.india).length;
   const addedCount = fleet.length - pakistan - india;
   const instant = dateAtSecond(day, second).getTime();
-  const activeNow = crossings.filter((crossing) => instant >= crossing.startMs && instant <= crossing.endMs);
-  const upcoming = crossings.find((crossing) => crossing.startMs > instant);
+  const entries = useMemo(() => crossings.filter((crossing) => crossing.kind === 'cross'), [crossings]);
+  const activeNow = entries.filter((crossing) => instant >= crossing.startMs && instant <= crossing.endMs);
+  const upcoming = entries.find((crossing) => crossing.startMs > instant);
   const hotKey = activeNow
     .map((crossing) => crossing.areaId)
     .sort()
@@ -546,8 +549,8 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
           : areas.length
           ? crossings.length
             ? 'Nothing is crossing at this time.'
-            : 'No enlisted satellite crosses these areas on this day.'
-          : 'Watch, draw, or upload an area to see when it is crossed.';
+            : 'No enlisted satellite enters or leaves these areas on this day.'
+          : 'Watch, draw, or upload an area to see when a satellite enters and leaves it.';
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -556,7 +559,7 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-400">History</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-gray-400">
-              Pakistani and Indian imaging satellites start on the globe. Move the day from 12:00 AM to 11:59 PM and each satellite follows the slider, with only a short stretch of its path shown. Watch a country, province, district, or a shape you draw, and the day report lists when the satellites cross it.
+              Pakistani and Indian imaging satellites start on the globe. Move the day from 12:00 AM to 11:59 PM and each satellite follows the slider, with a short track only where it is moving now. Watch a country, province, district, or a shape you draw, and the day report lists when each satellite enters and leaves it.
             </p>
             <p className="mt-1 text-[11px] text-gray-500">
               {catalogLoading
@@ -856,7 +859,7 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
               </button>
             </div>
             <p className="text-[11px] text-gray-500">
-              Every watched area on {dayStamp}. Remove drops that satellite from the globe and from this report.
+              When each enlisted satellite enters and leaves a watched area on {dayStamp}. Remove drops that satellite from the globe and from this report.
             </p>
             {scanning && (
               <p className="inline-flex items-center gap-1 text-[11px] text-cyan-200">
@@ -866,7 +869,7 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
             )}
             {!areas.length && <p className="text-[11px] text-gray-500">Draw or add areas and the report lists each one.</p>}
             {areas.map((area) => {
-              const rows = crossings.filter((crossing) => crossing.areaId === area.id);
+              const rows = entries.filter((crossing) => crossing.areaId === area.id);
               const groups: { satId: string; rows: Crossing[] }[] = [];
               for (const crossing of rows) {
                 const group = groups.find((item) => item.satId === crossing.satId);
@@ -876,7 +879,7 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
               return (
                 <div key={area.id} className="rounded bg-black/30 px-2 py-1">
                   <div className="text-[12px] font-medium text-gray-100">{area.name}</div>
-                  {!scanning && !rows.length && <p className="text-[11px] text-gray-500">No crossing on this day.</p>}
+                  {!scanning && !rows.length && <p className="text-[11px] text-gray-500">No entry or exit on this day.</p>}
                   {groups.map((group) => (
                     <div key={group.satId} className="mt-1">
                       <div className="flex items-center gap-1">
@@ -899,7 +902,7 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
                             onClick={() => scrubTo(secondIndex(day, crossing.startMs))}
                             className={`mt-0.5 block w-full rounded px-1 py-0.5 text-left text-[11px] leading-snug ${on ? 'bg-cyan-500/20 text-cyan-50' : 'text-gray-300 hover:bg-white/5'}`}
                           >
-                            {crossingText(crossing)}
+                            {enterLeaveLine(crossing.startMs, crossing.endMs)}
                           </button>
                         );
                       })}
@@ -919,6 +922,7 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
             hotIds={hotIds}
             paths={paths}
             motions={motions}
+            when={dateAtSecond(day, second)}
             drawTool={drawTool}
             focusId={focusId}
             pakistan={pakistan}

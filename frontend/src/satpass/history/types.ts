@@ -35,7 +35,7 @@ export interface Crossing {
   kind: 'cross' | 'swath';
 }
 
-/** A short ground track around the slider time, not the whole day. */
+/** The short stretch of ground track the satellite is on at the slider time. */
 export interface HistoryPath {
   id: string;
   name: string;

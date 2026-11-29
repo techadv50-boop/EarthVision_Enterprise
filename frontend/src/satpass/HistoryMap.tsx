@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { addBaseMap, createSatPassMap } from './baseMap';
+import * as Cesium from 'cesium';
+import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { readBoundaryPayload, shiftGeometry } from './history/areas';
 import type { DrawTool, HistoryArea, HistoryMotion, HistoryPath } from './history/types';
 import { centroidOfGeometry, geodesicCirclePolygon, haversineKm } from './predict/geometry';
@@ -12,6 +11,7 @@ interface Props {
   hotIds: string[];
   paths: HistoryPath[];
   motions: HistoryMotion[];
+  when: Date;
   drawTool: DrawTool | null;
   focusId: string | null;
   pakistan: number;
@@ -23,15 +23,99 @@ interface Props {
   onDropFiles: (files: FileList) => void;
 }
 
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] || ch);
+const IMAGERY =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const PLACES =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+
+function frameEarth(viewer: Cesium.Viewer, duration: number) {
+  const sphere = new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(72, 20, 0), 4_000_000);
+  const offset = new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-48), 16_000_000);
+  const unlock = () => viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  if (duration <= 0) {
+    viewer.camera.viewBoundingSphere(sphere, offset);
+    unlock();
+    return;
+  }
+  viewer.camera.flyToBoundingSphere(sphere, { duration, offset, complete: unlock, cancel: unlock });
 }
 
-function rectangleGeometry(bounds: L.LatLngBounds): GeoJSON.Polygon {
-  const west = bounds.getWest();
-  const east = bounds.getEast();
-  const south = bounds.getSouth();
-  const north = bounds.getNorth();
+function pickLonLat(viewer: Cesium.Viewer, position: Cesium.Cartesian2): { lon: number; lat: number } | null {
+  const cartesian = viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
+  if (!cartesian) return null;
+  const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
+  return {
+    lon: Cesium.Math.toDegrees(cartographic.longitude),
+    lat: Cesium.Math.toDegrees(cartographic.latitude),
+  };
+}
+
+function ringPositions(ring: number[][]): Cesium.Cartesian3[] {
+  const closed =
+    ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1];
+  const coords = closed ? ring.slice(0, -1) : ring;
+  return coords
+    .filter((coord) => Number.isFinite(coord[0]) && Number.isFinite(coord[1]))
+    .map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat));
+}
+
+function hierarchies(geom: GeoJSON.Geometry): Cesium.PolygonHierarchy[] {
+  if (geom.type === 'Polygon') {
+    const [outer, ...holes] = geom.coordinates;
+    if (!outer?.length) return [];
+    return [
+      new Cesium.PolygonHierarchy(
+        ringPositions(outer),
+        holes.map((hole) => new Cesium.PolygonHierarchy(ringPositions(hole))),
+      ),
+    ];
+  }
+  if (geom.type === 'MultiPolygon') {
+    return geom.coordinates.flatMap((poly) => hierarchies({ type: 'Polygon', coordinates: poly }));
+  }
+  if (geom.type === 'GeometryCollection') return geom.geometries.flatMap(hierarchies);
+  return [];
+}
+
+function extentOf(geom: GeoJSON.Geometry): { west: number; south: number; east: number; north: number } | null {
+  let west = Infinity;
+  let south = Infinity;
+  let east = -Infinity;
+  let north = -Infinity;
+  let count = 0;
+  const visit = (lon: number, lat: number) => {
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
+    count += 1;
+    west = Math.min(west, lon);
+    east = Math.max(east, lon);
+    south = Math.min(south, lat);
+    north = Math.max(north, lat);
+  };
+  const walk = (item: GeoJSON.Geometry) => {
+    if (item.type === 'Point') visit(item.coordinates[0], item.coordinates[1]);
+    else if (item.type === 'MultiPoint' || item.type === 'LineString') item.coordinates.forEach((c) => visit(c[0], c[1]));
+    else if (item.type === 'MultiLineString' || item.type === 'Polygon') item.coordinates.forEach((ring) => ring.forEach((c) => visit(c[0], c[1])));
+    else if (item.type === 'MultiPolygon') item.coordinates.forEach((poly) => poly.forEach((ring) => ring.forEach((c) => visit(c[0], c[1]))));
+    else if (item.type === 'GeometryCollection') item.geometries.forEach(walk);
+  };
+  walk(geom);
+  if (!count || east - west > 180) return null;
+  const padLon = Math.max(0.4, (east - west) * 0.25);
+  const padLat = Math.max(0.4, (north - south) * 0.25);
+  return {
+    west: Math.max(-180, west - padLon),
+    south: Math.max(-85, south - padLat),
+    east: Math.min(180, east + padLon),
+    north: Math.min(85, north + padLat),
+  };
+}
+
+function rectangleGeometry(a: { lon: number; lat: number }, b: { lon: number; lat: number }): GeoJSON.Polygon | null {
+  const west = Math.min(a.lon, b.lon);
+  const east = Math.max(a.lon, b.lon);
+  const south = Math.min(a.lat, b.lat);
+  const north = Math.max(a.lat, b.lat);
+  if (east - west < 0.02 && north - south < 0.02) return null;
   return {
     type: 'Polygon',
     coordinates: [
@@ -46,11 +130,25 @@ function rectangleGeometry(bounds: L.LatLngBounds): GeoJSON.Polygon {
   };
 }
 
+function areaColor(active: boolean, fixed: boolean): Cesium.Color {
+  const hex = active ? '#ffffff' : fixed ? '#fbbf24' : '#38bdf8';
+  return Cesium.Color.fromCssColorString(hex).withAlpha(active ? 0.38 : 0.22);
+}
+
+function removeByPrefix(viewer: Cesium.Viewer, prefix: string) {
+  const drop: Cesium.Entity[] = [];
+  for (const entity of viewer.entities.values) {
+    if (String(entity.id).startsWith(prefix)) drop.push(entity);
+  }
+  for (const entity of drop) viewer.entities.remove(entity);
+}
+
 export default function HistoryMap({
   areas,
   hotIds,
   paths,
   motions,
+  when,
   drawTool,
   focusId,
   pakistan,
@@ -62,348 +160,407 @@ export default function HistoryMap({
   onDropFiles,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const areasRef = useRef<L.LayerGroup | null>(null);
-  const tracksRef = useRef<L.LayerGroup | null>(null);
-  const motionRef = useRef<L.LayerGroup | null>(null);
-  const markersRef = useRef<Map<string, L.CircleMarker>>(new Map());
-  const legendRef = useRef<HTMLDivElement | null>(null);
-  const finishDrawRef = useRef<(() => void) | null>(null);
+  const viewerRef = useRef<Cesium.Viewer | null>(null);
+  const areasRef = useRef(areas);
+  const hotRef = useRef(hotIds);
+  const drawToolRef = useRef(drawTool);
   const onDrawnRef = useRef(onDrawn);
   const onAreaMovedRef = useRef(onAreaMoved);
-  const drawToolRef = useRef(drawTool);
+  const polyPointsRef = useRef<{ lon: number; lat: number }[]>([]);
+  const finishDrawRef = useRef<(() => void) | null>(null);
+  areasRef.current = areas;
+  hotRef.current = hotIds;
+  drawToolRef.current = drawTool;
   onDrawnRef.current = onDrawn;
   onAreaMovedRef.current = onAreaMoved;
-  drawToolRef.current = drawTool;
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState('');
 
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
-    const map = createSatPassMap(containerRef.current);
-    map.setView([20, 0], 1);
-    mapRef.current = map;
-    areasRef.current = L.layerGroup().addTo(map);
-    tracksRef.current = L.layerGroup().addTo(map);
-    motionRef.current = L.layerGroup().addTo(map);
-    const legend = new L.Control({ position: 'topright' });
-    legend.onAdd = () => {
-      const box = L.DomUtil.create('div');
-      box.style.cssText =
-        'background:rgba(11,22,34,.92);color:#e5e7eb;padding:6px 8px;border-radius:8px;font:12px/1.5 sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.35)';
-      L.DomEvent.disableClickPropagation(box);
-      legendRef.current = box;
-      return box;
-    };
-    legend.addTo(map);
-    addBaseMap(map);
+    if (!containerRef.current || viewerRef.current) return;
+    let viewer: Cesium.Viewer;
+    try {
+      viewer = new Cesium.Viewer(containerRef.current, {
+        animation: false,
+        timeline: false,
+        baseLayerPicker: false,
+        geocoder: false,
+        homeButton: false,
+        sceneModePicker: false,
+        navigationHelpButton: false,
+        fullscreenButton: false,
+        infoBox: false,
+        selectionIndicator: false,
+        scene3DOnly: true,
+        baseLayer: new Cesium.ImageryLayer(
+          new Cesium.UrlTemplateImageryProvider({
+            url: IMAGERY,
+            maximumLevel: 18,
+            credit: 'Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+          }),
+        ),
+        terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      });
+    } catch (err) {
+      setFailed(err instanceof Error ? err.message : 'The globe could not start.');
+      return;
+    }
+    viewer.imageryLayers.addImageryProvider(
+      new Cesium.UrlTemplateImageryProvider({
+        url: PLACES,
+        maximumLevel: 18,
+        credit: 'Esri',
+      }),
+    );
+    viewer.scene.globe.enableLighting = false;
+    viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#16324a');
+    if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
+    viewer.clock.shouldAnimate = false;
+    viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+    frameEarth(viewer, 0);
+    viewerRef.current = viewer;
     setReady(true);
-    const invalidate = () => map.invalidateSize();
-    const t1 = window.setTimeout(invalidate, 50);
-    const t2 = window.setTimeout(invalidate, 250);
-    const observer = new ResizeObserver(invalidate);
+
+    const controller = viewer.scene.screenSpaceCameraController;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    let mode: 'idle' | 'rect' | 'circle' | 'area' = 'idle';
+    let start: { lon: number; lat: number } | null = null;
+    let originGeom: GeoJSON.Geometry | null = null;
+    let dragAreaId: string | null = null;
+
+    const setPreview = (geometry: GeoJSON.Polygon | null) => {
+      const existing = viewer.entities.getById('draw-preview');
+      if (!geometry) {
+        if (existing) viewer.entities.remove(existing);
+        return;
+      }
+      const hierarchy = hierarchies(geometry)[0];
+      if (!hierarchy) return;
+      if (existing?.polygon) {
+        existing.polygon.hierarchy = new Cesium.ConstantProperty(hierarchy);
+        return;
+      }
+      viewer.entities.add({
+        id: 'draw-preview',
+        polygon: {
+          hierarchy,
+          material: Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.28),
+          outline: true,
+          outlineColor: Cesium.Color.fromCssColorString('#e0f2fe'),
+        },
+      });
+    };
+
+    const paintArea = (area: HistoryArea, active: boolean) => {
+      removeByPrefix(viewer, `area:${area.id}:`);
+      const parts = hierarchies(area.geometry);
+      parts.forEach((hierarchy, index) => {
+        viewer.entities.add({
+          id: `area:${area.id}:${index}`,
+          polygon: {
+            hierarchy,
+            material: areaColor(active, area.fixed),
+            outline: true,
+            outlineColor: Cesium.Color.fromCssColorString(active ? '#ffffff' : area.fixed ? '#fbbf24' : '#38bdf8'),
+          },
+        });
+      });
+      const center = centroidOfGeometry(area.geometry);
+      if (!center) return;
+      viewer.entities.add({
+        id: `area:${area.id}:label`,
+        position: Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 20_000),
+        label: {
+          text: area.fixed ? `${area.name} · fixed` : area.name,
+          font: '12px sans-serif',
+          fillColor: Cesium.Color.WHITE,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          pixelOffset: new Cesium.Cartesian2(0, -12),
+        },
+      });
+    };
+
+    const closePolygon = () => {
+      const points = polyPointsRef.current;
+      if (points.length < 3) return;
+      const ring = points.map((point) => [point.lon, point.lat] as [number, number]);
+      ring.push(ring[0]);
+      polyPointsRef.current = [];
+      setPreview(null);
+      onDrawnRef.current({ type: 'Polygon', coordinates: [ring] }, 'Polygon');
+    };
+    finishDrawRef.current = closePolygon;
+
+    handler.setInputAction((event: { position: Cesium.Cartesian2 }) => {
+      if (drawToolRef.current !== 'polygon') return;
+      const here = pickLonLat(viewer, event.position);
+      if (!here) return;
+      const points = polyPointsRef.current;
+      if (points.length >= 3) {
+        const first = Cesium.SceneTransforms.worldToWindowCoordinates(
+          viewer.scene,
+          Cesium.Cartesian3.fromDegrees(points[0].lon, points[0].lat),
+        );
+        if (first && Cesium.Cartesian2.distance(first, event.position) < 14) {
+          closePolygon();
+          return;
+        }
+      }
+      polyPointsRef.current = [...points, here];
+      const line = polyPointsRef.current.map((point) => [point.lon, point.lat] as [number, number]);
+      if (line.length >= 3) setPreview({ type: 'Polygon', coordinates: [[...line, line[0]]] });
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+    handler.setInputAction((event: { position: Cesium.Cartesian2 }) => {
+      const tool = drawToolRef.current;
+      const here = pickLonLat(viewer, event.position);
+      if (tool === 'polygon') return;
+      if (!here) return;
+      if (tool === 'rectangle' || tool === 'circle') {
+        mode = tool === 'rectangle' ? 'rect' : 'circle';
+        start = here;
+        controller.enableRotate = false;
+        controller.enableTilt = false;
+        controller.enableLook = false;
+        return;
+      }
+      const picked = viewer.scene.pick(event.position) as { id?: Cesium.Entity } | undefined;
+      const id = picked?.id?.id;
+      if (typeof id !== 'string' || !id.startsWith('area:')) return;
+      const areaId = id.split(':')[1];
+      const area = areasRef.current.find((item) => item.id === areaId);
+      if (!area || area.fixed) return;
+      mode = 'area';
+      start = here;
+      originGeom = area.geometry;
+      dragAreaId = areaId;
+      controller.enableRotate = false;
+      controller.enableTilt = false;
+      controller.enableLook = false;
+    }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+
+    handler.setInputAction((event: { endPosition: Cesium.Cartesian2 }) => {
+      if (mode === 'idle' || !start) return;
+      const here = pickLonLat(viewer, event.endPosition);
+      if (!here) return;
+      if (mode === 'rect') {
+        setPreview(rectangleGeometry(start, here));
+        return;
+      }
+      if (mode === 'circle') {
+        const km = haversineKm(start.lat, start.lon, here.lat, here.lon);
+        if (km < 1) return;
+        setPreview(geodesicCirclePolygon(start.lat, start.lon, km));
+        return;
+      }
+      if (mode === 'area' && originGeom && dragAreaId) {
+        const draft = shiftGeometry(originGeom, here.lat - start.lat, here.lon - start.lon);
+        const area = areasRef.current.find((item) => item.id === dragAreaId);
+        if (!area) return;
+        paintArea({ ...area, geometry: draft }, hotRef.current.includes(dragAreaId));
+      }
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+    handler.setInputAction((event: { position: Cesium.Cartesian2 }) => {
+      const here = pickLonLat(viewer, event.position);
+      if (mode === 'rect' && start && here) {
+        const geometry = rectangleGeometry(start, here);
+        if (geometry) onDrawnRef.current(geometry, 'Rectangle');
+      } else if (mode === 'circle' && start && here) {
+        const km = haversineKm(start.lat, start.lon, here.lat, here.lon);
+        if (km >= 1) onDrawnRef.current(geodesicCirclePolygon(start.lat, start.lon, km), 'Circle');
+      } else if (mode === 'area' && start && here && originGeom && dragAreaId) {
+        onAreaMovedRef.current(dragAreaId, shiftGeometry(originGeom, here.lat - start.lat, here.lon - start.lon));
+      }
+      const finished = mode;
+      mode = 'idle';
+      start = null;
+      originGeom = null;
+      dragAreaId = null;
+      if (finished !== 'idle') setPreview(null);
+      const tool = drawToolRef.current;
+      const drawing = tool === 'rectangle' || tool === 'circle';
+      controller.enableRotate = !drawing;
+      controller.enableTilt = !drawing;
+      controller.enableLook = !drawing;
+    }, Cesium.ScreenSpaceEventType.LEFT_UP);
+
+    const resize = () => viewer.resize();
+    const observer = new ResizeObserver(resize);
     observer.observe(containerRef.current);
+    const t1 = window.setTimeout(resize, 50);
+    const t2 = window.setTimeout(resize, 250);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       observer.disconnect();
-      map.remove();
-      mapRef.current = null;
-      areasRef.current = null;
-      tracksRef.current = null;
-      motionRef.current = null;
-      markersRef.current.clear();
-      legendRef.current = null;
+      handler.destroy();
+      finishDrawRef.current = null;
+      viewer.destroy();
+      viewerRef.current = null;
       setReady(false);
     };
   }, []);
 
   useEffect(() => {
-    const box = legendRef.current;
-    if (!box || !ready) return;
-    box.replaceChildren();
-    const rows: [string, string, number][] = [
-      ['Pakistan', COUNTRY_MARKER.pakistan, pakistan],
-      ['India', COUNTRY_MARKER.india, india],
-    ];
-    if (added) rows.push(['Added', '#22d3ee', added]);
-    for (const [label, color, count] of rows) {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:8px';
-      const dot = document.createElement('span');
-      dot.style.cssText = `width:10px;height:10px;border-radius:50%;background:${color};display:inline-block`;
-      const name = document.createElement('span');
-      name.textContent = label;
-      const value = document.createElement('span');
-      value.textContent = String(count);
-      value.style.cssText = 'margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600;padding-left:10px';
-      row.append(dot, name, value);
-      box.append(row);
-    }
-  }, [pakistan, india, added, ready]);
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
+    const controller = viewer.scene.screenSpaceCameraController;
+    const drawing = drawTool === 'rectangle' || drawTool === 'circle';
+    controller.enableRotate = !drawing;
+    controller.enableTilt = !drawing;
+    controller.enableLook = !drawing;
+    if (drawTool !== 'polygon') polyPointsRef.current = [];
+  }, [drawTool, ready]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !ready || !focusId) return;
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
+    viewer.clock.currentTime = Cesium.JulianDate.fromDate(when);
+  }, [when, ready]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || !ready || !focusId) return;
     const area = areas.find((item) => item.id === focusId);
     if (!area) return;
-    const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject);
-    const bounds = layer.getBounds();
-    if (bounds.isValid()) map.fitBounds(bounds.pad(0.35), { maxZoom: 4, animate: false });
+    const extent = extentOf(area.geometry);
+    if (!extent) return;
+    viewer.camera.flyTo({
+      destination: Cesium.Rectangle.fromDegrees(extent.west, extent.south, extent.east, extent.north),
+      duration: 0.8,
+    });
     // Fit only when a new area is chosen. Dragging that area must not pull the globe back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId, ready]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    const group = areasRef.current;
-    if (!map || !group || !ready) return;
-    group.clearLayers();
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
+    const keep = new Set(areas.map((area) => area.id));
+    const drop: Cesium.Entity[] = [];
+    for (const entity of viewer.entities.values) {
+      const id = String(entity.id);
+      if (!id.startsWith('area:')) continue;
+      const areaId = id.split(':')[1];
+      if (!keep.has(areaId)) drop.push(entity);
+    }
+    for (const entity of drop) viewer.entities.remove(entity);
     const hot = new Set(hotIds);
     for (const area of areas) {
+      removeByPrefix(viewer, `area:${area.id}:`);
       const active = hot.has(area.id);
-      const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject, {
-        pane: 'overlayPane',
-        style: {
-          color: active ? '#ffffff' : area.fixed ? '#fbbf24' : '#38bdf8',
-          weight: active ? 3 : area.fixed ? 2.4 : 1.6,
-          fillColor: area.fixed ? '#fbbf24' : '#38bdf8',
-          fillOpacity: active ? 0.34 : 0.16,
-        },
-      });
-      layer.eachLayer((shape) => {
-        const path = shape as L.Path;
-        path.on('mousedown', (event) => {
-          if (area.fixed || drawToolRef.current) return;
-          L.DomEvent.stopPropagation(event);
-          map.dragging.disable();
-          const origin = event.latlng;
-          const base = area.geometry;
-          let draft: GeoJSON.Geometry | null = null;
-          let preview: L.GeoJSON | null = null;
-          const move = (ev: L.LeafletMouseEvent) => {
-            draft = shiftGeometry(base, ev.latlng.lat - origin.lat, ev.latlng.lng - origin.lng);
-            preview?.remove();
-            preview = L.geoJSON(draft as GeoJSON.GeoJsonObject, {
-              pane: 'overlayPane',
-              interactive: false,
-              style: { color: '#e0f2fe', weight: 2, dashArray: '4 3', fillOpacity: 0.12 },
-            }).addTo(map);
-          };
-          const up = () => {
-            map.off('mousemove', move);
-            window.removeEventListener('mouseup', up);
-            preview?.remove();
-            if (!drawToolRef.current) map.dragging.enable();
-            if (draft) onAreaMovedRef.current(area.id, draft);
-          };
-          map.on('mousemove', move);
-          window.addEventListener('mouseup', up);
+      hierarchies(area.geometry).forEach((hierarchy, index) => {
+        viewer.entities.add({
+          id: `area:${area.id}:${index}`,
+          polygon: {
+            hierarchy,
+            material: areaColor(active, area.fixed),
+            outline: true,
+            outlineColor: Cesium.Color.fromCssColorString(active ? '#ffffff' : area.fixed ? '#fbbf24' : '#38bdf8'),
+          },
         });
-      });
-      group.addLayer(layer);
-      layer.eachLayer((shape) => {
-        const el = (shape as L.Path).getElement?.() as SVGElement | undefined;
-        if (el) el.style.cursor = area.fixed || drawTool ? 'default' : 'move';
       });
       const center = centroidOfGeometry(area.geometry);
       if (!center) continue;
-      const label = area.fixed ? `${area.name} · fixed` : area.name;
-      group.addLayer(
-        L.marker([center.lat, center.lon], {
-          interactive: false,
-          pane: 'markerPane',
-          icon: L.divIcon({
-            className: '',
-            html: `<div style="transform:translate(-50%,-120%);background:rgba(11,22,34,.9);color:#e5e7eb;border-radius:4px;padding:1px 5px;font:11px/1.3 sans-serif;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(label)}</div>`,
-            iconSize: [0, 0],
-          }),
-        }),
-      );
+      viewer.entities.add({
+        id: `area:${area.id}:label`,
+        position: Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 20_000),
+        label: {
+          text: area.fixed ? `${area.name} · fixed` : area.name,
+          font: '12px sans-serif',
+          fillColor: Cesium.Color.WHITE,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          pixelOffset: new Cesium.Cartesian2(0, -12),
+        },
+      });
     }
-  }, [areas, hotIds, drawTool, ready]);
+  }, [areas, hotIds, ready]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !ready) return;
-    finishDrawRef.current = null;
-    if (!drawTool) {
-      map.dragging.enable();
-      map.doubleClickZoom.enable();
-      return;
-    }
-    const previewStyle = { color: '#38bdf8', weight: 1.5, dashArray: '4 3', fillOpacity: 0.12 };
-    if (drawTool === 'polygon') {
-      map.dragging.enable();
-      map.doubleClickZoom.disable();
-      const points: L.LatLng[] = [];
-      let preview: L.Polyline | null = null;
-      const redraw = (cursor?: L.LatLng) => {
-        preview?.remove();
-        const line = cursor ? [...points, cursor] : [...points];
-        if (line.length < 2) return;
-        preview = L.polyline(line, previewStyle).addTo(map);
-      };
-      const close = () => {
-        if (points.length < 3) return;
-        const ring = points.map((point) => [point.lng, point.lat] as [number, number]);
-        ring.push(ring[0]);
-        points.length = 0;
-        preview?.remove();
-        preview = null;
-        onDrawnRef.current({ type: 'Polygon', coordinates: [ring] }, 'Polygon');
-      };
-      finishDrawRef.current = close;
-      const addPoint = (event: L.LeafletMouseEvent) => {
-        if (points.length >= 3) {
-          const first = map.latLngToContainerPoint(points[0]);
-          const here = map.latLngToContainerPoint(event.latlng);
-          if (first.distanceTo(here) < 14) {
-            close();
-            return;
-          }
-        }
-        points.push(event.latlng);
-        redraw();
-      };
-      const move = (event: L.LeafletMouseEvent) => redraw(event.latlng);
-      const double = (event: L.LeafletMouseEvent) => {
-        L.DomEvent.stop(event.originalEvent);
-        while (points.length && points[points.length - 1].distanceTo(event.latlng) < 5000) points.pop();
-        close();
-      };
-      map.on('click', addPoint);
-      map.on('mousemove', move);
-      map.on('dblclick', double);
-      return () => {
-        finishDrawRef.current = null;
-        map.off('click', addPoint);
-        map.off('mousemove', move);
-        map.off('dblclick', double);
-        preview?.remove();
-        map.doubleClickZoom.enable();
-      };
-    }
-    map.dragging.disable();
-    let start: L.LatLng | null = null;
-    let rect: L.Rectangle | null = null;
-    let circle: L.Circle | null = null;
-    let listening = false;
-    const clearPreview = () => {
-      rect?.remove();
-      circle?.remove();
-      rect = null;
-      circle = null;
-    };
-    const finish = (end: L.LatLng) => {
-      if (!start) return;
-      const origin = start;
-      start = null;
-      clearPreview();
-      if (listening) {
-        window.removeEventListener('mouseup', onWindowUp);
-        listening = false;
-      }
-      if (drawTool === 'circle') {
-        const km = haversineKm(origin.lat, origin.lng, end.lat, end.lng);
-        if (km < 1) return;
-        onDrawnRef.current(geodesicCirclePolygon(origin.lat, origin.lng, km), 'Circle');
-        return;
-      }
-      const bounds = L.latLngBounds(origin, end);
-      const height = Math.abs(bounds.getNorth() - bounds.getSouth());
-      const width = Math.abs(bounds.getEast() - bounds.getWest());
-      if (height < 0.02 && width < 0.02) return;
-      onDrawnRef.current(rectangleGeometry(bounds), 'Rectangle');
-    };
-    const onWindowUp = (event: MouseEvent) => {
-      if (!start || !mapRef.current) return;
-      finish(mapRef.current.mouseEventToLatLng(event));
-    };
-    const down = (event: L.LeafletMouseEvent) => {
-      start = event.latlng;
-      if (drawTool === 'circle') circle = L.circle(start, { radius: 1, ...previewStyle }).addTo(map);
-      else rect = L.rectangle(L.latLngBounds(start, start), previewStyle).addTo(map);
-      if (!listening) {
-        window.addEventListener('mouseup', onWindowUp);
-        listening = true;
-      }
-    };
-    const move = (event: L.LeafletMouseEvent) => {
-      if (!start) return;
-      if (circle) circle.setRadius(Math.max(1, haversineKm(start.lat, start.lng, event.latlng.lat, event.latlng.lng) * 1000));
-      else rect?.setBounds(L.latLngBounds(start, event.latlng));
-    };
-    map.on('mousedown', down);
-    map.on('mousemove', move);
-    return () => {
-      map.off('mousedown', down);
-      map.off('mousemove', move);
-      if (listening) window.removeEventListener('mouseup', onWindowUp);
-      clearPreview();
-      if (!drawToolRef.current) map.dragging.enable();
-    };
-  }, [drawTool, ready]);
-
-  useEffect(() => {
-    const group = tracksRef.current;
-    if (!group || !ready) return;
-    group.clearLayers();
-    for (const path of paths) {
-      for (const segment of path.segments) {
-        if (segment.length < 2) continue;
-        group.addLayer(
-          L.polyline(
-            segment.map((point) => L.latLng(point.lat, point.lon)),
-            { pane: 'overlayPane', color: path.color, weight: 2, opacity: 0.9 },
-          ),
-        );
-      }
-    }
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
+    removeByPrefix(viewer, 'path:');
+    paths.forEach((path, pathIndex) => {
+      path.segments.forEach((segment, index) => {
+        if (segment.length < 2) return;
+        viewer.entities.add({
+          id: `path:${pathIndex}:${index}`,
+          polyline: {
+            positions: segment.map((point) => Cesium.Cartesian3.fromDegrees(point.lon, point.lat, 30_000)),
+            width: 2,
+            material: Cesium.Color.fromCssColorString(path.color),
+            arcType: Cesium.ArcType.NONE,
+          },
+        });
+      });
+    });
   }, [paths, ready]);
 
   useEffect(() => {
-    const group = motionRef.current;
-    if (!group || !ready) return;
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
     const seen = new Set<string>();
     for (const motion of motions) {
       seen.add(motion.id);
-      let marker = markersRef.current.get(motion.id);
-      if (!marker) {
-        marker = L.circleMarker([motion.lat, motion.lon], {
-          pane: 'markerPane',
-          radius: motion.active ? 8 : 5,
-          color: '#fff',
-          weight: 2,
-          fillColor: motion.color,
-          fillOpacity: 1,
+      const position = Cesium.Cartesian3.fromDegrees(motion.lon, motion.lat, 80_000);
+      const existing = viewer.entities.getById(`sat:${motion.id}`);
+      const pixelSize = motion.active ? 14 : 9;
+      if (!existing) {
+        viewer.entities.add({
+          id: `sat:${motion.id}`,
+          position,
+          point: {
+            pixelSize,
+            color: Cesium.Color.fromCssColorString(motion.color),
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 2,
+          },
+          label: {
+            text: motion.name,
+            font: '12px sans-serif',
+            fillColor: Cesium.Color.WHITE,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            showBackground: true,
+            backgroundColor: Cesium.Color.fromCssColorString('#0b1622').withAlpha(0.82),
+            pixelOffset: new Cesium.Cartesian2(12, 0),
+            horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
+          },
         });
-        marker.bindTooltip(escapeHtml(motion.name), {
-          permanent: true,
-          direction: 'right',
-          offset: [8, 0],
-          opacity: 1,
-          className: 'satpass-history-label',
-        });
-        group.addLayer(marker);
-        markersRef.current.set(motion.id, marker);
+        continue;
       }
-      marker.setLatLng([motion.lat, motion.lon]);
-      marker.setStyle({ radius: motion.active ? 8 : 5, fillColor: motion.color });
-      marker.setTooltipContent(escapeHtml(motion.name));
+      existing.position = new Cesium.ConstantPositionProperty(position);
+      if (existing.point) existing.point.pixelSize = new Cesium.ConstantProperty(pixelSize);
+      if (existing.label) existing.label.text = new Cesium.ConstantProperty(motion.name);
     }
-    for (const [id, marker] of markersRef.current) {
-      if (seen.has(id)) continue;
-      marker.remove();
-      markersRef.current.delete(id);
+    const drop: Cesium.Entity[] = [];
+    for (const entity of viewer.entities.values) {
+      const id = String(entity.id);
+      if (id.startsWith('sat:') && !seen.has(id.slice(4))) drop.push(entity);
     }
+    for (const entity of drop) viewer.entities.remove(entity);
   }, [motions, ready]);
+
+  const legend: [string, string, number][] = [
+    ['Pakistan', COUNTRY_MARKER.pakistan, pakistan],
+    ['India', COUNTRY_MARKER.india, india],
+  ];
+  if (added) legend.push(['Added', '#22d3ee', added]);
 
   return (
     <div
-      className="absolute inset-0"
+      className="satpass-history-globe absolute inset-0"
       onDragOver={(event) => {
         event.preventDefault();
-        event.dataTransfer.dropEffect = event.dataTransfer.files?.length ? 'copy' : 'copy';
+        event.dataTransfer.dropEffect = 'copy';
       }}
       onDrop={(event) => {
         event.preventDefault();
@@ -415,16 +572,33 @@ export default function HistoryMap({
         if (readBoundaryPayload(text)) onDropText(text);
       }}
     >
-      <div ref={containerRef} className="h-full w-full" style={{ background: '#0b1622', cursor: drawTool ? 'crosshair' : undefined }} />
+      <div ref={containerRef} className="h-full w-full" style={{ background: '#071018', cursor: drawTool ? 'crosshair' : undefined }} />
+      {failed && (
+        <div className="absolute inset-0 flex items-center justify-center bg-gray-950/80 p-6 text-center text-[13px] text-red-200">
+          {failed}
+        </div>
+      )}
+      <div className="pointer-events-none absolute right-3 top-3 z-10 rounded-lg bg-gray-950/90 px-2 py-1.5 text-[12px] leading-5 text-gray-100 shadow">
+        {legend.map(([label, color, count]) => (
+          <div key={label} className="flex items-center gap-2">
+            <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: color }} />
+            <span>{label}</span>
+            <span className="ml-auto pl-3 font-semibold tabular-nums">{count}</span>
+          </div>
+        ))}
+      </div>
       <button
         type="button"
-        onClick={() => mapRef.current?.setView([20, 0], 1)}
-        className="absolute bottom-3 right-3 z-[1000] rounded bg-gray-950/90 px-2.5 py-1 text-[12px] text-cyan-100 ring-1 ring-white/15 hover:bg-gray-900"
+        onClick={() => {
+          const viewer = viewerRef.current;
+          if (viewer) frameEarth(viewer, 1.1);
+        }}
+        className="absolute bottom-3 right-3 z-10 rounded bg-gray-950/90 px-2.5 py-1 text-[12px] text-cyan-100 ring-1 ring-white/15 hover:bg-gray-900"
       >
         Globe
       </button>
       {drawTool && (
-        <div className="absolute left-16 top-3 z-[1000] flex items-center gap-2 rounded bg-gray-950/90 px-2 py-1 text-[12px] text-cyan-100 ring-1 ring-cyan-400/40">
+        <div className="absolute left-3 top-3 z-10 flex items-center gap-2 rounded bg-gray-950/90 px-2 py-1 text-[12px] text-cyan-100 ring-1 ring-cyan-400/40">
           <span>
             {drawTool === 'circle'
               ? 'Drag from the center out to the edge.'
