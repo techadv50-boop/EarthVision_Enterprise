@@ -19,6 +19,7 @@ import SatPassUsersModal from './SatPassUsersModal';
 import SatPassLayersModal from './SatPassLayersModal';
 import PredictView from './PredictView';
 import WatchView from './WatchView';
+import HistoryView from './HistoryView';
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
@@ -89,7 +90,7 @@ function parseTleBlock(text: string): { name: string | null; line1: string; line
 }
 
 export default function SatPassPage() {
-  const [mode, setMode] = useState<'track' | 'predict' | 'watch'>('predict');
+  const [mode, setMode] = useState<'track' | 'predict' | 'watch' | 'history'>('predict');
   const [sats, setSats] = useState<TrackedSat[]>([]);
   const [states, setStates] = useState<Record<number, SatState>>({});
   const [focusId, setFocusId] = useState<number | null>(null);
@@ -248,7 +249,7 @@ export default function SatPassPage() {
     }
   };
 
-  const tabBtn = (id: 'track' | 'predict' | 'watch', label: string) => (
+  const tabBtn = (id: 'track' | 'predict' | 'watch' | 'history', label: string) => (
     <button
       onClick={() => setMode(id)}
       className={`whitespace-nowrap rounded px-2.5 py-1.5 text-[13px] font-medium ${
@@ -270,13 +271,16 @@ export default function SatPassPage() {
           {tabBtn('track', 'Track')}
           {tabBtn('predict', 'Predict')}
           {tabBtn('watch', 'Who is overhead')}
+          {tabBtn('history', 'History')}
         </nav>
         <p className="hidden truncate text-[11px] text-gray-500 lg:block">
           {mode === 'predict'
             ? 'When will this satellite pass over a location or area?'
             : mode === 'watch'
               ? 'Which active satellites are overhead a selected country right now?'
-              : 'satpass.xdgen.com · live satellite tracker'}
+              : mode === 'history'
+                ? 'When do Pakistani and Indian satellites cross an area through the day?'
+                : 'satpass.xdgen.com · live satellite tracker'}
         </p>
         <div className="ml-auto flex items-center gap-1">
           {admin && (
@@ -314,6 +318,8 @@ export default function SatPassPage() {
         <PredictView key={user?.id ?? 'predict'} trackedSats={sats} layersEpoch={layersEpoch} />
       ) : mode === 'watch' ? (
         <WatchView />
+      ) : mode === 'history' ? (
+        <HistoryView />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Control panel (sidebar) */}

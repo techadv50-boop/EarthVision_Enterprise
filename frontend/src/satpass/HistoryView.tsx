@@ -1,0 +1,681 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import HistoryMap from './HistoryMap';
+import {
+  countryFeatures,
+  dragBoundaryPayload,
+  featureName,
+  featuresFromJson,
+  geometryForArea,
+  readBoundaryPayload,
+  uniqueName,
+} from './history/areas';
+import { findCrossings } from './history/crossings';
+import { dateAtMinute, formatMinute, formatSpan, hourTick, minuteIndex, nowMinute, overlapsMinute, parseDay, todayStamp } from './history/time';
+import { trackWindow } from './history/tracks';
+import type { AreaSource, Crossing, HistoryArea, HistorySat, HistoryTrack } from './history/types';
+import { getState, parseTle } from './orbit';
+import { knownSensor } from './predict/catalog';
+import { parseKmlToGeoJSON } from './predict/kml';
+import { uploadGeometryFiles } from './predict/export';
+import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
+import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
+
+function crossingText(crossing: Crossing): string {
+  const when = formatSpan(crossing.startMs, crossing.endMs);
+  const verb = crossing.kind === 'swath' ? 'swath covers' : 'crosses';
+  return `${crossing.satName} ${verb} ${crossing.areaName} ${when}`;
+}
+
+function BoundaryRow({
+  name,
+  geometry,
+  onAdd,
+}: {
+  name: string;
+  geometry: GeoJSON.Geometry;
+  onAdd: () => void;
+}) {
+  return (
+    <div
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.setData('text/plain', dragBoundaryPayload(name, geometry));
+        event.dataTransfer.effectAllowed = 'copy';
+      }}
+      className="flex items-center gap-2 rounded px-1 py-0.5 text-[12px] hover:bg-white/5"
+      title="Drag onto the globe, or click Add"
+    >
+      <span className="min-w-0 flex-1 cursor-grab truncate">{name}</span>
+      <button type="button" onClick={onAdd} className="shrink-0 text-cyan-300 hover:text-cyan-100">
+        Add
+      </button>
+    </div>
+  );
+}
+
+export default function HistoryView() {
+  const [catalog, setCatalog] = useState<ActiveSat[] | null>(null);
+  const [catalogNote, setCatalogNote] = useState('');
+  const [catalogError, setCatalogError] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [countries, setCountries] = useState<GeoJSON.Feature[]>([]);
+  const [countryQuery, setCountryQuery] = useState('');
+  const [boundaryCountry, setBoundaryCountry] = useState('');
+  const [provinces, setProvinces] = useState<GeoJSON.Feature[]>([]);
+  const [provinceName, setProvinceName] = useState('');
+  const [districts, setDistricts] = useState<GeoJSON.Feature[] | null>(null);
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [areas, setAreas] = useState<HistoryArea[]>([]);
+  const areasRef = useRef(areas);
+  areasRef.current = areas;
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [drawMode, setDrawMode] = useState(false);
+  const [dayStamp, setDayStamp] = useState(todayStamp);
+  const [minute, setMinute] = useState(nowMinute);
+  const [trackMinute, setTrackMinute] = useState(minute);
+  const [crossings, setCrossings] = useState<Crossing[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setTrackMinute(minute), 120);
+    return () => window.clearTimeout(timer);
+  }, [minute]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogLoading(true);
+    const unsubscribe = subscribeCatalog((sats) => {
+      if (cancelled) return;
+      setCatalog(sats);
+      setCatalogNote(catalogSourceNote());
+      setCatalogError('');
+      setCatalogLoading(false);
+    });
+    loadActiveCatalog()
+      .then((sats) => {
+        if (cancelled) return;
+        setCatalog(sats);
+        setCatalogNote(catalogSourceNote());
+        setCatalogError('');
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogError('Could not load the live catalog of active satellites.');
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/world-countries-110m.txt')
+      .then((resp) => {
+        if (!resp.ok) throw new Error('missing');
+        return resp.json() as Promise<GeoJSON.FeatureCollection>;
+      })
+      .then((data) => {
+        if (!cancelled) setCountries(countryFeatures(data));
+      })
+      .catch(() => {
+        if (!cancelled) setError('Could not load country boundaries.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!boundaryCountry) {
+      setProvinces([]);
+      setDistricts(null);
+      return;
+    }
+    let cancelled = false;
+    setProvinceName('');
+    setDistricts(null);
+    void fetch(`/boundaries/provinces/${encodeURIComponent(boundaryCountry)}.txt`)
+      .then(async (resp) => {
+        if (!resp.ok) return [] as GeoJSON.Feature[];
+        const data = (await resp.json()) as GeoJSON.Feature[];
+        return Array.isArray(data) ? data : [];
+      })
+      .then((rows) => {
+        if (!cancelled) setProvinces(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setProvinces([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [boundaryCountry]);
+
+  useEffect(() => {
+    if (!boundaryCountry || !provinceName) return;
+    if (districts) return;
+    let cancelled = false;
+    void fetch(`/boundaries/districts/${encodeURIComponent(boundaryCountry)}.txt`)
+      .then(async (resp) => {
+        if (!resp.ok) return [] as GeoJSON.Feature[];
+        const data = (await resp.json()) as GeoJSON.Feature[];
+        return Array.isArray(data) ? data : [];
+      })
+      .then((rows) => {
+        if (!cancelled) setDistricts(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setDistricts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [boundaryCountry, provinceName, districts]);
+
+  const fleet = useMemo((): HistorySat[] => {
+    if (!catalog) return [];
+    const rows: HistorySat[] = [];
+    for (const sat of catalog) {
+      if (!isNationalImaging(sat.name)) continue;
+      try {
+        rows.push({
+          name: sat.name,
+          color: countryMarkerColor(sat.name),
+          swathKm: knownSensor(sat.name, sat.noradId)?.swathKm ?? 40,
+          line1: sat.line1,
+          line2: sat.line2,
+          satrec: parseTle(sat.line1, sat.line2),
+        });
+      } catch {
+        // A catalog row with a broken TLE is left off the globe.
+      }
+    }
+    return rows;
+  }, [catalog]);
+
+  const day = useMemo(() => parseDay(dayStamp), [dayStamp]);
+  const geometryKey = useMemo(
+    () => areas.map((area) => `${area.id}|${area.name}|${JSON.stringify(area.geometry)}`).join('\n'),
+    [areas],
+  );
+
+  useEffect(() => {
+    const currentAreas = areasRef.current;
+    const sats = fleet.filter((sat) => sat.line1 && sat.line2);
+    if (!sats.length || !currentAreas.length) {
+      setCrossings([]);
+      setScanning(false);
+      return;
+    }
+    let cancelled = false;
+    setScanning(true);
+    setProgress({ done: 0, total: sats.length });
+    void findCrossings(
+      sats,
+      currentAreas,
+      day,
+      (done, total) => {
+        if (!cancelled) setProgress({ done, total });
+      },
+      () => cancelled,
+    ).then((rows) => {
+      if (cancelled) return;
+      setCrossings(rows);
+      setScanning(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fleet, geometryKey, day]);
+
+  const tracks = useMemo((): HistoryTrack[] => {
+    const minuteStart = dateAtMinute(day, trackMinute).getTime();
+    const covered = crossings.find((crossing) => overlapsMinute(crossing.startMs, crossing.endMs, minuteStart));
+    const when = new Date(covered ? Math.min(Math.max(covered.startMs, minuteStart), covered.endMs) : minuteStart);
+    const rows: HistoryTrack[] = [];
+    for (const sat of fleet) {
+      const state = getState(sat.satrec, when);
+      if (!state) continue;
+      const active = crossings.some(
+        (crossing) => crossing.satName === sat.name && overlapsMinute(crossing.startMs, crossing.endMs, minuteStart),
+      );
+      rows.push({
+        name: sat.name,
+        color: sat.color,
+        lat: state.lat,
+        lon: state.lon,
+        segments: trackWindow(sat.satrec, when),
+        active,
+      });
+    }
+    return rows;
+  }, [fleet, day, trackMinute, crossings]);
+
+  const pakistan = fleet.filter((sat) => sat.color === COUNTRY_MARKER.pakistan).length;
+  const india = fleet.filter((sat) => sat.color === COUNTRY_MARKER.india).length;
+  const instant = dateAtMinute(day, minute).getTime();
+  const activeNow = crossings.filter((crossing) => overlapsMinute(crossing.startMs, crossing.endMs, instant));
+  const upcoming = crossings.find((crossing) => crossing.startMs > instant);
+  const hotKey = activeNow
+    .map((crossing) => crossing.areaId)
+    .sort()
+    .join('|');
+  const hotIds = useMemo(() => (hotKey ? hotKey.split('|') : []), [hotKey]);
+
+  const countryNames = countries.map((feature) => featureName(feature, ''));
+  const shownCountries = useMemo(() => {
+    const query = countryQuery.trim().toLowerCase();
+    if (query) return countries.filter((feature) => featureName(feature, '').toLowerCase().includes(query)).slice(0, 12);
+    const pinned = ['Pakistan', 'India']
+      .map((name) => countries.find((feature) => featureName(feature, '') === name))
+      .filter((feature): feature is GeoJSON.Feature => !!feature);
+    const rest = countries.filter((feature) => !pinned.includes(feature)).slice(0, 8);
+    return [...pinned, ...rest];
+  }, [countries, countryQuery]);
+
+  const shownProvinces = provinces
+    .filter((feature) => featureName(feature, '').toLowerCase().includes(placeQuery.trim().toLowerCase()))
+    .slice(0, 20);
+  const shownDistricts = (districts || [])
+    .filter((feature) => String((feature.properties as { province?: string } | null)?.province || '') === provinceName)
+    .filter((feature) => featureName(feature, '').toLowerCase().includes(placeQuery.trim().toLowerCase()))
+    .slice(0, 30);
+
+  const addPieces = (pieces: { name: string; geometry: GeoJSON.Geometry; source: AreaSource }[]) => {
+    const prev = areasRef.current;
+    const names = prev.map((area) => area.name);
+    const added: HistoryArea[] = [];
+    for (const piece of pieces) {
+      const geometry = geometryForArea(piece.geometry);
+      if (!geometry) continue;
+      const name = uniqueName(piece.name, names);
+      names.push(name);
+      added.push({
+        id: `area-${Date.now().toString(36)}-${names.length}-${Math.floor(Math.random() * 1000)}`,
+        name,
+        geometry,
+        fixed: false,
+        source: piece.source,
+      });
+    }
+    if (!added.length) {
+      setError('That boundary has no polygon to place.');
+      return;
+    }
+    const next = [...prev, ...added];
+    areasRef.current = next;
+    setAreas(next);
+    setFocusId(added[added.length - 1].id);
+    setDrawMode(false);
+    setError('');
+  };
+
+  const addFeature = (feature: GeoJSON.Feature, source: AreaSource, fallback: string) => {
+    if (!feature.geometry) {
+      setError('That boundary has no polygon to place.');
+      return;
+    }
+    addPieces([{ name: featureName(feature, fallback), geometry: feature.geometry, source }]);
+  };
+
+  const onFiles = async (list: FileList | File[]) => {
+    const files = [...list];
+    if (!files.length) return;
+    setBusy(true);
+    setError('');
+    try {
+      const pieces: { name: string; geometry: GeoJSON.Geometry; source: AreaSource }[] = [];
+      const kml = files.filter((file) => /\.kml$/i.test(file.name));
+      const json = files.filter((file) => /\.(geojson|json)$/i.test(file.name));
+      const rest = files.filter((file) => !kml.includes(file) && !json.includes(file));
+      for (const file of kml) {
+        const collection = parseKmlToGeoJSON(await file.text());
+        for (const feature of collection.features) {
+          if (!feature.geometry) continue;
+          pieces.push({
+            name: featureName(feature, file.name.replace(/\.kml$/i, '')),
+            geometry: feature.geometry,
+            source: 'upload',
+          });
+        }
+      }
+      for (const file of json) {
+        const parsed = featuresFromJson(JSON.parse(await file.text()));
+        for (const feature of parsed) {
+          if (!feature.geometry) continue;
+          pieces.push({
+            name: featureName(feature, file.name.replace(/\.(geo)?json$/i, '')),
+            geometry: feature.geometry,
+            source: 'upload',
+          });
+        }
+      }
+      if (rest.length) {
+        const collection = await uploadGeometryFiles(rest);
+        for (const feature of collection.features) {
+          if (!feature.geometry) continue;
+          pieces.push({
+            name: featureName(feature, rest[0].name.replace(/\.[^.]+$/, '')),
+            geometry: feature.geometry,
+            source: 'upload',
+          });
+        }
+      }
+      addPieces(pieces);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read that file.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleFixed = (id: string) => {
+    setAreas((prev) => prev.map((area) => (area.id === id ? { ...area, fixed: !area.fixed } : area)));
+  };
+
+  const removeArea = (id: string) => {
+    setAreas((prev) => prev.filter((area) => area.id !== id));
+    setFocusId((current) => (current === id ? null : current));
+  };
+
+  const clockNote = scanning
+    ? `Checking the day… ${progress.done} of ${progress.total}`
+    : activeNow.length
+      ? activeNow.map(crossingText).join(' · ')
+      : upcoming
+        ? `Next: ${crossingText(upcoming)}`
+        : areas.length
+          ? 'No Pakistani or Indian satellite crosses these areas on this day.'
+          : 'Add, draw, or upload an area to see when it is crossed.';
+
+  return (
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      <aside className="flex h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950">
+        <div className="space-y-3 overflow-y-auto px-4 py-4">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-400">History</h2>
+            <p className="mt-1 text-[11px] leading-relaxed text-gray-400">
+              The globe shows Pakistani and Indian imaging satellites. Place an area, then move the day from 12:00 AM to 11:59 PM to see each track and when that area is crossed.
+            </p>
+            <p className="mt-1 text-[11px] text-gray-500">
+              {catalogLoading
+                ? 'Loading the active catalog…'
+                : fleet.length
+                  ? `${pakistan} Pakistani and ${india} Indian imaging satellites.`
+                  : 'No Pakistani or Indian imaging satellites are in the catalog.'}
+            </p>
+            {catalogNote && <p className="mt-1 text-[11px] text-gray-500">{catalogNote}</p>}
+            {catalogError && <p className="mt-1 text-[11px] text-red-400">{catalogError}</p>}
+          </div>
+
+          <label className="block text-[11px] text-gray-400">
+            Day
+            <input
+              type="date"
+              value={dayStamp}
+              onChange={(event) => {
+                const next = event.target.value || todayStamp();
+                setDayStamp(next);
+                setMinute(next === todayStamp() ? nowMinute() : 0);
+              }}
+              className="mt-1 w-full rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10"
+            />
+          </label>
+
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Permanent boundaries</h3>
+            <p className="text-[11px] text-gray-500">Drag a boundary onto the globe, or click Add.</p>
+            <input
+              value={countryQuery}
+              onChange={(event) => setCountryQuery(event.target.value)}
+              placeholder="Search countries"
+              className="w-full rounded bg-gray-900 px-2 py-1.5 text-[12px] outline-none ring-1 ring-white/10"
+            />
+            <div className="max-h-36 overflow-y-auto rounded bg-black/30 p-1">
+              {shownCountries.map((feature) => {
+                const name = featureName(feature, 'Area');
+                return (
+                  <BoundaryRow
+                    key={name}
+                    name={name}
+                    geometry={feature.geometry as GeoJSON.Geometry}
+                    onAdd={() => addFeature(feature, 'boundary', name)}
+                  />
+                );
+              })}
+              {!shownCountries.length && <p className="px-1 py-1 text-[11px] text-gray-500">No matching country.</p>}
+            </div>
+            <label className="block text-[11px] text-gray-400">
+              Provinces
+              <select
+                value={boundaryCountry}
+                onChange={(event) => setBoundaryCountry(event.target.value)}
+                className="mt-1 w-full rounded bg-gray-900 px-2 py-1.5 text-[12px] outline-none ring-1 ring-white/10"
+              >
+                <option value="">Choose a country</option>
+                {countryNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {boundaryCountry && (
+              <label className="block text-[11px] text-gray-400">
+                Districts in
+                <select
+                  value={provinceName}
+                  onChange={(event) => setProvinceName(event.target.value)}
+                  className="mt-1 w-full rounded bg-gray-900 px-2 py-1.5 text-[12px] outline-none ring-1 ring-white/10"
+                >
+                  <option value="">Choose a province</option>
+                  {provinces.map((feature) => {
+                    const name = featureName(feature, 'Province');
+                    return (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            )}
+            {boundaryCountry && (
+              <input
+                value={placeQuery}
+                onChange={(event) => setPlaceQuery(event.target.value)}
+                placeholder="Filter provinces or districts"
+                className="w-full rounded bg-gray-900 px-2 py-1.5 text-[12px] outline-none ring-1 ring-white/10"
+              />
+            )}
+            {boundaryCountry && !provinceName && (
+              <div className="max-h-32 overflow-y-auto rounded bg-black/30 p-1">
+                {shownProvinces.map((feature) => {
+                  const name = featureName(feature, 'Province');
+                  return (
+                    <BoundaryRow
+                      key={name}
+                      name={name}
+                      geometry={feature.geometry as GeoJSON.Geometry}
+                      onAdd={() => addFeature(feature, 'boundary', name)}
+                    />
+                  );
+                })}
+                {!shownProvinces.length && (
+                  <p className="px-1 py-1 text-[11px] text-gray-500">No province boundaries for that country.</p>
+                )}
+              </div>
+            )}
+            {provinceName && (
+              <div className="max-h-32 overflow-y-auto rounded bg-black/30 p-1">
+                {districts == null && <p className="px-1 py-1 text-[11px] text-gray-500">Loading districts…</p>}
+                {shownDistricts.map((feature) => {
+                  const name = featureName(feature, 'District');
+                  return (
+                    <BoundaryRow
+                      key={name}
+                      name={name}
+                      geometry={feature.geometry as GeoJSON.Geometry}
+                      onAdd={() => addFeature(feature, 'boundary', name)}
+                    />
+                  );
+                })}
+                {districts != null && !shownDistricts.length && (
+                  <p className="px-1 py-1 text-[11px] text-gray-500">No districts match.</p>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Upload or draw</h3>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              accept=".kml,.kmz,.zip,.shp,.shx,.dbf,.prj,.cpg,.geojson,.json"
+              className="block w-full text-[11px] text-gray-400 file:mr-2 file:rounded file:border-0 file:bg-cyan-700 file:px-2 file:py-1 file:text-[11px] file:text-white"
+              onChange={(event) => {
+                const list = event.target.files;
+                if (list) void onFiles(list);
+                event.target.value = '';
+              }}
+            />
+            <p className="text-[11px] text-gray-500">KML, GeoJSON, or a zipped shapefile. You can also drop a file on the globe.</p>
+            <button
+              type="button"
+              onClick={() => setDrawMode((on) => !on)}
+              className={`w-full rounded px-2 py-1.5 text-[12px] font-medium ${drawMode ? 'bg-cyan-500 text-gray-950' : 'bg-cyan-700 text-white'}`}
+            >
+              {drawMode ? 'Drawing a boundary…' : 'Draw a boundary'}
+            </button>
+            {busy && <p className="text-[11px] text-cyan-200">Reading the file…</p>}
+            {error && <p className="text-[11px] text-red-400">{error}</p>}
+          </section>
+
+          <section className="space-y-1">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Areas on the globe</h3>
+            <p className="text-[11px] text-gray-500">Drag an area until it sits where you want it, then fix it. Delete removes it.</p>
+            {!areas.length && <p className="text-[11px] text-gray-500">None yet.</p>}
+            {areas.map((area) => (
+              <div key={area.id} className="flex items-center gap-1 rounded bg-black/30 px-2 py-1">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] text-gray-100">{area.name}</div>
+                  <div className="text-[10px] text-gray-500">
+                    {area.source === 'upload' ? 'Uploaded' : area.source === 'draw' ? 'Drawn' : 'Boundary'}
+                    {area.fixed ? ' · fixed' : ' · drag to move'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleFixed(area.id)}
+                  className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] text-amber-100"
+                >
+                  {area.fixed ? 'Unfix' : 'Fix'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeArea(area.id)}
+                  className="rounded bg-red-500/20 px-2 py-0.5 text-[11px] text-red-200"
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+          </section>
+
+          <section className="space-y-1">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">When an area is crossed</h3>
+            {scanning && (
+              <p className="inline-flex items-center gap-1 text-[11px] text-cyan-200">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Checking {progress.done} of {progress.total}
+              </p>
+            )}
+            {!scanning && !crossings.length && (
+              <p className="text-[11px] text-gray-500">
+                {areas.length
+                  ? 'Nothing crosses the areas on this day.'
+                  : 'Fix or draw an area and the crossing times appear here.'}
+              </p>
+            )}
+            {crossings.map((crossing) => {
+              const on = overlapsMinute(crossing.startMs, crossing.endMs, instant);
+              return (
+                <button
+                  key={crossing.id}
+                  type="button"
+                  onClick={() => setMinute(minuteIndex(day, crossing.startMs))}
+                  className={`block w-full rounded px-2 py-1 text-left text-[11px] leading-snug ${on ? 'bg-cyan-500/20 text-cyan-50' : 'bg-black/30 text-gray-200 hover:bg-white/5'}`}
+                >
+                  <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ background: crossing.color }} />
+                  {crossingText(crossing)}
+                </button>
+              );
+            })}
+          </section>
+        </div>
+      </aside>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative min-h-0 flex-1">
+          <HistoryMap
+            areas={areas}
+            hotIds={hotIds}
+            tracks={tracks}
+            drawMode={drawMode}
+            focusId={focusId}
+            pakistan={pakistan}
+            india={india}
+            onDrawn={(geometry) => addPieces([{ name: 'Drawn area', geometry, source: 'draw' }])}
+            onAreaMoved={(id, geometry) => {
+              setAreas((prev) => prev.map((area) => (area.id === id && !area.fixed ? { ...area, geometry } : area)));
+            }}
+            onDropText={(text) => {
+              const payload = readBoundaryPayload(text);
+              if (payload) addPieces([{ name: payload.name, geometry: payload.geometry, source: 'boundary' }]);
+            }}
+            onDropFiles={(files) => void onFiles(files)}
+          />
+        </div>
+        <div className="shrink-0 border-t border-white/10 bg-gray-950 px-4 py-3">
+          <div className="mb-1 flex items-baseline justify-between gap-3">
+            <div className="text-lg font-semibold tabular-nums text-cyan-100">{formatMinute(minute)}</div>
+            <div className="text-[11px] text-gray-500">12:00 AM to 11:59 PM · times follow this computer</div>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1439}
+            value={minute}
+            onChange={(event) => setMinute(Number(event.target.value))}
+            aria-label="Time of day"
+            className="w-full accent-cyan-400"
+          />
+          <div className="mt-1 grid" style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}>
+            {Array.from({ length: 24 }, (_, hour) => (
+              <button
+                key={hour}
+                type="button"
+                title={formatMinute(hour * 60)}
+                onClick={() => setMinute(hour * 60)}
+                className={`text-center text-[9px] leading-none ${Math.floor(minute / 60) === hour ? 'text-cyan-200' : 'text-gray-500'}`}
+              >
+                {hourTick(hour)}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-[12px] leading-snug text-gray-200">{clockNote}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
