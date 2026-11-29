@@ -112,7 +112,6 @@ export default function WatchView() {
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [hits, setHits] = useState<WatchHit[]>([]);
-  const [showInView, setShowInView] = useState(true);
   const [areaError, setAreaError] = useState('');
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [scanFeature, setScanFeature] = useState<GeoJSON.Feature | null>(null);
@@ -477,7 +476,7 @@ export default function WatchView() {
     };
   }, [scanFeature, catalog]);
 
-  const matched = showInView ? hits : hits.filter((hit) => hit.relation !== 'in-view');
+  const matched = hits.filter((hit) => hit.relation === 'overhead');
   const countryRank = (hit: WatchHit) => {
     const color = countryMarkerColor(hit.name);
     if (color === COUNTRY_MARKER.pakistan) return 0;
@@ -488,8 +487,6 @@ export default function WatchView() {
   const nationalCount = ordered.filter((hit) => countryRank(hit) < 2).length;
   const visible = ordered.slice(0, Math.max(250, nationalCount));
   const overhead = hits.filter((hit) => hit.relation === 'overhead').length;
-  const watching = hits.filter((hit) => hit.relation === 'watching').length;
-  const inView = hits.filter((hit) => hit.relation === 'in-view').length;
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -634,18 +631,9 @@ export default function WatchView() {
                 {scanning
                   ? `Checking the catalog… ${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}`
                   : catalog
-                    ? `${overhead.toLocaleString()} of ${catalog.length.toLocaleString()} are over this shape · ${watching.toLocaleString()} with swath on it · ${inView.toLocaleString()} above the horizon`
-                    : `${overhead.toLocaleString()} over this shape · ${watching.toLocaleString()} with swath on it · ${inView.toLocaleString()} above the horizon`}
+                    ? `${overhead.toLocaleString()} of ${catalog.length.toLocaleString()} are inside this shape`
+                    : `${overhead.toLocaleString()} inside this shape`}
               </p>
-              <label className="mt-1 flex items-center gap-1.5 text-[11px] text-gray-400">
-                <input
-                  type="checkbox"
-                  checked={showInView}
-                  onChange={() => setShowInView((v) => !v)}
-                  className="accent-cyan-500"
-                />
-                Include satellites that are only above the horizon
-              </label>
               <button
                 type="button"
                 disabled={scanning || matched.length === 0}
@@ -655,7 +643,7 @@ export default function WatchView() {
                 Export list{matched.length > 0 ? ` (${matched.length.toLocaleString()})` : ''}
               </button>
               <p className="mt-1 text-[10px] text-gray-500">
-                Pakistani satellites are green and Indian satellites are red, including those only above the horizon. Every other country is yellow. Click a satellite for its details. Track draws its path. An Indian track includes a swath width.
+                Only satellites inside the selected boundary are shown. PRSS and PakTES are green. Indian SAR and Cartosat are red. Every other satellite inside the boundary is yellow. Click one for its details. Track draws its path, and an Indian SAR or Cartosat track includes a swath width.
               </p>
               <p className="mt-1 text-[10px] text-gray-500">
                 CSV with name, location, swath, and type (optical, SAR, communication, and others).
@@ -666,13 +654,13 @@ export default function WatchView() {
 
           <div className="flex flex-wrap gap-3 text-[10px] text-gray-400">
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.pakistan }} /> Pakistan
+              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.pakistan }} /> Pakistan · PRSS, PakTES
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.india }} /> India
+              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.india }} /> India · SAR, Cartosat
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.other }} /> Other countries
+              <span className="h-2 w-2 rounded-full" style={{ background: COUNTRY_MARKER.other }} /> Other satellites
             </span>
           </div>
 
@@ -805,7 +793,6 @@ export default function WatchView() {
           trackedKeys={tracks.map((item) => item.key)}
           trackLines={trackLines}
           trackMotion={Object.values(trackMotion)}
-          scanning={scanning}
         />
       </div>
     </div>

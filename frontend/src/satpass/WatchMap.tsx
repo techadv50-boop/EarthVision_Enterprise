@@ -44,7 +44,6 @@ interface Props {
   trackedKeys: string[];
   trackLines: WatchTrackLine[];
   trackMotion: WatchTrackMotion[];
-  scanning: boolean;
 }
 
 function featureName(feature: GeoJSON.Feature | undefined): string {
@@ -88,7 +87,6 @@ export default function WatchMap({
   trackedKeys,
   trackLines,
   trackMotion,
-  scanning,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -104,8 +102,6 @@ export default function WatchMap({
   onTrackKeyRef.current = onTrackKey;
   const selectedRef = useRef(selectedName);
   selectedRef.current = selectedName;
-  const nationalRef = useRef<WatchHit[]>([]);
-  nationalRef.current = hits.filter((hit) => countryMarkerColor(hit.name) !== COUNTRY_MARKER.other);
   const guideRef = useRef(guideName);
   guideRef.current = guideName;
   const [ready, setReady] = useState(false);
@@ -126,7 +122,7 @@ export default function WatchMap({
         'background:rgba(11,22,34,.92);color:#e5e7eb;padding:8px 10px;border-radius:8px;font:12px/1.6 sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.35)';
       const row = (color: string, label: string) =>
         `<div style="display:flex;align-items:center;gap:6px"><span style="width:10px;height:10px;border-radius:50%;background:${color};display:inline-block"></span>${label}</div>`;
-      box.innerHTML = `${row(COUNTRY_MARKER.pakistan, 'Pakistan')}${row(COUNTRY_MARKER.india, 'India')}${row(COUNTRY_MARKER.other, 'Other countries')}`;
+      box.innerHTML = `${row(COUNTRY_MARKER.pakistan, 'Pakistan · PRSS, PakTES')}${row(COUNTRY_MARKER.india, 'India · SAR, Cartosat')}${row(COUNTRY_MARKER.other, 'Other satellites')}`;
       return box;
     };
     legend.addTo(map);
@@ -180,9 +176,8 @@ export default function WatchMap({
       if (entry.data.features.length) focus = layer;
     }
     if (focus) {
-      let bounds = focus.getBounds();
-      for (const hit of nationalRef.current) bounds = bounds.extend([hit.lat, hit.lon]);
-      if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: nationalRef.current.length ? 5 : 6, animate: false });
+      const bounds = focus.getBounds();
+      if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
     }
   }, [layers, ready]);
 
@@ -195,20 +190,6 @@ export default function WatchMap({
       path.setStyle(layerStyle(path.watchRole, featureName(path.feature), selectedName, guideName));
     });
   }, [selectedName, guideName, ready, layers]);
-
-  const framedArea = useRef('');
-  useEffect(() => {
-    const map = mapRef.current;
-    const areas = areasRef.current;
-    if (!map || !areas || !ready || scanning || !selectedName) return;
-    const national = hits.filter((hit) => countryMarkerColor(hit.name) !== COUNTRY_MARKER.other);
-    if (!national.length || framedArea.current === selectedName) return;
-    let bounds = areas.getBounds();
-    if (!bounds.isValid()) return;
-    for (const hit of national) bounds = bounds.extend([hit.lat, hit.lon]);
-    framedArea.current = selectedName;
-    map.fitBounds(bounds, { padding: [28, 28], maxZoom: 5, animate: false });
-  }, [scanning, hits, ready, selectedName]);
 
   useEffect(() => {
     const tracks = tracksRef.current;
@@ -281,15 +262,7 @@ export default function WatchMap({
     const marks = marksRef.current;
     if (!marks || !ready) return;
     marks.clearLayers();
-    const plotted = hits
-      .filter((hit) => {
-        if (hit.relation === 'overhead' || hit.relation === 'watching') return true;
-        return countryMarkerColor(hit.name) !== COUNTRY_MARKER.other;
-      })
-      .sort((a, b) => {
-        const rank = (name: string) => (countryMarkerColor(name) === COUNTRY_MARKER.other ? 0 : 1);
-        return rank(a.name) - rank(b.name);
-      });
+    const plotted = hits.filter((hit) => hit.relation === 'overhead');
     const tracked = new Set(trackedKeys);
     for (const hit of plotted) {
       const key = hit.noradId != null ? `n${hit.noradId}` : hit.line1;

@@ -102,17 +102,21 @@ export const COUNTRY_MARKER = {
   other: '#fbbf24',
 } as const;
 
-/** Pakistan green, India red, every other country yellow. */
+/** PRSS and PakTES. PAKSAT stays with the other satellites. */
+const PAKISTAN_MARKER = /\bprss\b|paktes/i;
+/** Cartosat, RISAT, EOS-4 (RISAT-1A), and NISAR. */
+const INDIAN_MARKER = /cartosat|\brisat\b|\beos-0?4\b|\bnisar\b/i;
+
+/** Pakistan green, India red, every other satellite yellow. */
 export function countryMarkerColor(name: string): string {
-  const country = originOf(name)?.country ?? '';
-  if (country === 'Pakistan' || country.startsWith('Pakistan')) return COUNTRY_MARKER.pakistan;
-  if (country === 'India' || country.startsWith('India')) return COUNTRY_MARKER.india;
+  if (PAKISTAN_MARKER.test(name)) return COUNTRY_MARKER.pakistan;
+  if (INDIAN_MARKER.test(name)) return COUNTRY_MARKER.india;
   return COUNTRY_MARKER.other;
 }
 
+/** Indian SAR and Cartosat series, the satellites that take a swath width. */
 export function isIndianSatellite(name: string): boolean {
-  const country = originOf(name)?.country ?? '';
-  return country === 'India' || country.startsWith('India');
+  return INDIAN_MARKER.test(name);
 }
 
 /** Country and operator when the satellite name belongs to a known program. */
