@@ -16,6 +16,29 @@ export function nowMinute(): number {
   return date.getHours() * 60 + date.getMinutes();
 }
 
+export function nowSecond(): number {
+  const date = new Date();
+  return date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds();
+}
+
+export function dateAtSecond(day: Date, second: number): Date {
+  return new Date(day.getTime() + second * 1000);
+}
+
+export function secondIndex(day: Date, ms: number): number {
+  return Math.max(0, Math.min(86_399, Math.floor((ms - day.getTime()) / 1000)));
+}
+
+export function formatSecond(total: number): string {
+  const clamped = Math.max(0, Math.min(86_399, total));
+  const hour24 = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = clamped % 60;
+  const suffix = hour24 >= 12 ? 'PM' : 'AM';
+  const hour = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} ${suffix}`;
+}
+
 export function dateAtMinute(day: Date, minute: number): Date {
   return new Date(day.getTime() + minute * 60_000);
 }

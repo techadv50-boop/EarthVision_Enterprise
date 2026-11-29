@@ -10,7 +10,10 @@ export interface HistoryArea {
   source: AreaSource;
 }
 
+export type DrawTool = 'rectangle' | 'circle' | 'polygon';
+
 export interface HistorySat {
+  id: string;
   name: string;
   color: string;
   swathKm: number;
@@ -21,6 +24,7 @@ export interface HistorySat {
 
 export interface Crossing {
   id: string;
+  satId: string;
   satName: string;
   color: string;
   areaId: string;
@@ -31,11 +35,20 @@ export interface Crossing {
   kind: 'cross' | 'swath';
 }
 
-export interface HistoryTrack {
+/** Ground track for the selected day. It stays put while the slider moves. */
+export interface HistoryPath {
+  id: string;
+  name: string;
+  color: string;
+  segments: { lat: number; lon: number }[][];
+}
+
+/** Where that satellite is at the slider time. */
+export interface HistoryMotion {
+  id: string;
   name: string;
   color: string;
   lat: number;
   lon: number;
-  segments: { lat: number; lon: number }[][];
   active: boolean;
 }

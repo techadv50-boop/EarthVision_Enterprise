@@ -112,7 +112,8 @@ function groupHits(hits: Hit[], areas: Map<string, HistoryArea>, sat: HistorySat
     let inside = list[0].inside;
     const flush = () => {
       rows.push({
-        id: `${sat.name}-${areaId}-${start.t}`,
+        id: `${sat.id}-${areaId}-${start.t}`,
+        satId: sat.id,
         satName: sat.name,
         color: sat.color,
         areaId,

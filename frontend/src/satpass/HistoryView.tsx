@@ -11,15 +11,28 @@ import {
   uniqueName,
 } from './history/areas';
 import { findCrossings } from './history/crossings';
-import { dateAtMinute, formatMinute, formatSpan, hourTick, minuteIndex, nowMinute, overlapsMinute, parseDay, todayStamp } from './history/time';
-import { trackWindow } from './history/tracks';
-import type { AreaSource, Crossing, HistoryArea, HistorySat, HistoryTrack } from './history/types';
+import { buildDayReport, downloadReport } from './history/report';
+import { parseTleSets } from './history/tle';
+import { dateAtSecond, formatMinute, formatSecond, formatSpan, hourTick, nowSecond, parseDay, secondIndex, todayStamp } from './history/time';
+import { dayTrack } from './history/tracks';
+import type { AreaSource, Crossing, DrawTool, HistoryArea, HistoryMotion, HistoryPath, HistorySat } from './history/types';
 import { getState, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
+
+const EXTRA_COLORS = ['#22d3ee', '#c084fc', '#a3e635', '#fb7185', '#60a5fa', '#f472b6'];
+
+function enlistedColor(name: string, index: number): string {
+  if (isNationalImaging(name)) return countryMarkerColor(name);
+  return EXTRA_COLORS[index % EXTRA_COLORS.length];
+}
+
+function noradKey(line1: string): string {
+  return line1.slice(2, 7).trim();
+}
 
 function crossingText(crossing: Crossing): string {
   const when = formatSpan(crossing.startMs, crossing.endMs);
@@ -70,11 +83,15 @@ export default function HistoryView() {
   const areasRef = useRef(areas);
   areasRef.current = areas;
   const [focusId, setFocusId] = useState<string | null>(null);
-  const [drawMode, setDrawMode] = useState(false);
+  const [drawTool, setDrawTool] = useState<DrawTool | null>(null);
   const [dayStamp, setDayStamp] = useState(todayStamp);
-  const [minute, setMinute] = useState(nowMinute);
-  const [trackMinute, setTrackMinute] = useState(minute);
+  const [second, setSecond] = useState(nowSecond);
+  const secondRef = useRef(second);
+  const scrubRef = useRef(0);
   const [crossings, setCrossings] = useState<Crossing[]>([]);
+  const [customSats, setCustomSats] = useState<HistorySat[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  const [tleText, setTleText] = useState('');
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState('');
@@ -82,9 +99,17 @@ export default function HistoryView() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setTrackMinute(minute), 120);
-    return () => window.clearTimeout(timer);
-  }, [minute]);
+    return () => window.cancelAnimationFrame(scrubRef.current);
+  }, []);
+
+  const scrubTo = (value: number) => {
+    secondRef.current = value;
+    if (scrubRef.current) return;
+    scrubRef.current = window.requestAnimationFrame(() => {
+      scrubRef.current = 0;
+      setSecond(secondRef.current);
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -180,13 +205,14 @@ export default function HistoryView() {
     };
   }, [boundaryCountry, provinceName, districts]);
 
-  const fleet = useMemo((): HistorySat[] => {
+  const catalogFleet = useMemo((): HistorySat[] => {
     if (!catalog) return [];
     const rows: HistorySat[] = [];
     for (const sat of catalog) {
       if (!isNationalImaging(sat.name)) continue;
       try {
         rows.push({
+          id: `cat:${sat.noradId ?? noradKey(sat.line1)}`,
           name: sat.name,
           color: countryMarkerColor(sat.name),
           swathKm: knownSensor(sat.name, sat.noradId)?.swathKm ?? 40,
@@ -200,6 +226,11 @@ export default function HistoryView() {
     }
     return rows;
   }, [catalog]);
+
+  const fleet = useMemo(() => {
+    const hidden = new Set(hiddenIds);
+    return [...catalogFleet, ...customSats].filter((sat) => !hidden.has(sat.id));
+  }, [catalogFleet, customSats, hiddenIds]);
 
   const day = useMemo(() => parseDay(dayStamp), [dayStamp]);
   const geometryKey = useMemo(
@@ -236,33 +267,39 @@ export default function HistoryView() {
     };
   }, [fleet, geometryKey, day]);
 
-  const tracks = useMemo((): HistoryTrack[] => {
-    const minuteStart = dateAtMinute(day, trackMinute).getTime();
-    const covered = crossings.find((crossing) => overlapsMinute(crossing.startMs, crossing.endMs, minuteStart));
-    const when = new Date(covered ? Math.min(Math.max(covered.startMs, minuteStart), covered.endMs) : minuteStart);
-    const rows: HistoryTrack[] = [];
+  const paths = useMemo((): HistoryPath[] => {
+    return fleet.map((sat) => ({
+      id: sat.id,
+      name: sat.name,
+      color: sat.color,
+      segments: dayTrack(sat.satrec, day),
+    }));
+  }, [fleet, day]);
+
+  const motions = useMemo((): HistoryMotion[] => {
+    const when = dateAtSecond(day, second);
+    const instant = when.getTime();
+    const rows: HistoryMotion[] = [];
     for (const sat of fleet) {
       const state = getState(sat.satrec, when);
       if (!state) continue;
-      const active = crossings.some(
-        (crossing) => crossing.satName === sat.name && overlapsMinute(crossing.startMs, crossing.endMs, minuteStart),
-      );
       rows.push({
+        id: sat.id,
         name: sat.name,
         color: sat.color,
         lat: state.lat,
         lon: state.lon,
-        segments: trackWindow(sat.satrec, when),
-        active,
+        active: crossings.some((crossing) => crossing.satId === sat.id && instant >= crossing.startMs && instant <= crossing.endMs),
       });
     }
     return rows;
-  }, [fleet, day, trackMinute, crossings]);
+  }, [fleet, day, second, crossings]);
 
   const pakistan = fleet.filter((sat) => sat.color === COUNTRY_MARKER.pakistan).length;
   const india = fleet.filter((sat) => sat.color === COUNTRY_MARKER.india).length;
-  const instant = dateAtMinute(day, minute).getTime();
-  const activeNow = crossings.filter((crossing) => overlapsMinute(crossing.startMs, crossing.endMs, instant));
+  const addedCount = fleet.length - pakistan - india;
+  const instant = dateAtSecond(day, second).getTime();
+  const activeNow = crossings.filter((crossing) => instant >= crossing.startMs && instant <= crossing.endMs);
   const upcoming = crossings.find((crossing) => crossing.startMs > instant);
   const hotKey = activeNow
     .map((crossing) => crossing.areaId)
@@ -313,9 +350,54 @@ export default function HistoryView() {
     const next = [...prev, ...added];
     areasRef.current = next;
     setAreas(next);
-    setFocusId(added[added.length - 1].id);
-    setDrawMode(false);
+    const last = added[added.length - 1];
+    if (last.source !== 'draw') setFocusId(last.id);
     setError('');
+  };
+
+  const addFromTle = () => {
+    const sets = parseTleSets(tleText);
+    if (!sets.length) {
+      setError('Paste a satellite name and its two TLE lines.');
+      return;
+    }
+    const existing = new Set(fleet.map((sat) => noradKey(sat.line1)));
+    const next: HistorySat[] = [];
+    const skipped: string[] = [];
+    for (const set of sets) {
+      const key = noradKey(set.line1);
+      if (existing.has(key)) {
+        skipped.push(set.name);
+        continue;
+      }
+      try {
+        const satrec = parseTle(set.line1, set.line2);
+        existing.add(key);
+        next.push({
+          id: `custom:${key}:${Date.now().toString(36)}:${next.length}`,
+          name: set.name,
+          color: enlistedColor(set.name, customSats.length + next.length),
+          swathKm: knownSensor(set.name, Number(key) || null)?.swathKm ?? 40,
+          line1: set.line1,
+          line2: set.line2,
+          satrec,
+        });
+      } catch {
+        skipped.push(set.name);
+      }
+    }
+    if (!next.length) {
+      setError(skipped.length ? `${skipped.join(', ')} could not be added.` : 'Those TLE lines could not be read.');
+      return;
+    }
+    setCustomSats((prev) => [...prev, ...next]);
+    setTleText('');
+    setError(skipped.length ? `Skipped ${skipped.join(', ')}.` : '');
+  };
+
+  const removeSatellite = (id: string) => {
+    setHiddenIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setCustomSats((prev) => prev.filter((sat) => sat.id !== id));
   };
 
   const addFeature = (feature: GeoJSON.Feature, source: AreaSource, fallback: string) => {
@@ -392,8 +474,10 @@ export default function HistoryView() {
       ? activeNow.map(crossingText).join(' · ')
       : upcoming
         ? `Next: ${crossingText(upcoming)}`
-        : areas.length
-          ? 'No Pakistani or Indian satellite crosses these areas on this day.'
+          : areas.length
+          ? crossings.length
+            ? 'Nothing is crossing at this time.'
+            : 'No enlisted satellite crosses these areas on this day.'
           : 'Add, draw, or upload an area to see when it is crossed.';
 
   return (
@@ -403,14 +487,12 @@ export default function HistoryView() {
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-400">History</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-gray-400">
-              The globe shows Pakistani and Indian imaging satellites. Place an area, then move the day from 12:00 AM to 11:59 PM to see each track and when that area is crossed.
+              Pakistani and Indian imaging satellites start on the globe. Add more from a TLE, place any number of areas, and move the day from 12:00 AM to 11:59 PM. The satellites follow the slider, and the day report lists when each area is crossed.
             </p>
             <p className="mt-1 text-[11px] text-gray-500">
               {catalogLoading
                 ? 'Loading the active catalog…'
-                : fleet.length
-                  ? `${pakistan} Pakistani and ${india} Indian imaging satellites.`
-                  : 'No Pakistani or Indian imaging satellites are in the catalog.'}
+                : `${fleet.length} enlisted. ${pakistan} Pakistani, ${india} Indian${addedCount ? `, ${addedCount} added` : ''}.`}
             </p>
             {catalogNote && <p className="mt-1 text-[11px] text-gray-500">{catalogNote}</p>}
             {catalogError && <p className="mt-1 text-[11px] text-red-400">{catalogError}</p>}
@@ -424,7 +506,9 @@ export default function HistoryView() {
               onChange={(event) => {
                 const next = event.target.value || todayStamp();
                 setDayStamp(next);
-                setMinute(next === todayStamp() ? nowMinute() : 0);
+                const value = next === todayStamp() ? nowSecond() : 0;
+                secondRef.current = value;
+                setSecond(value);
               }}
               className="mt-1 w-full rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10"
             />
@@ -550,13 +634,22 @@ export default function HistoryView() {
               }}
             />
             <p className="text-[11px] text-gray-500">KML, GeoJSON, or a zipped shapefile. You can also drop a file on the globe.</p>
-            <button
-              type="button"
-              onClick={() => setDrawMode((on) => !on)}
-              className={`w-full rounded px-2 py-1.5 text-[12px] font-medium ${drawMode ? 'bg-cyan-500 text-gray-950' : 'bg-cyan-700 text-white'}`}
-            >
-              {drawMode ? 'Drawing a boundary…' : 'Draw a boundary'}
-            </button>
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ['rectangle', 'Rectangle'],
+                ['circle', 'Circle'],
+                ['polygon', 'Polygon'],
+              ] as [DrawTool, string][]).map(([tool, label]) => (
+                <button
+                  key={tool}
+                  type="button"
+                  onClick={() => setDrawTool((current) => (current === tool ? null : tool))}
+                  className={`rounded px-2 py-1.5 text-[12px] font-medium ${drawTool === tool ? 'bg-cyan-400 text-gray-950' : 'bg-cyan-700 text-white'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {busy && <p className="text-[11px] text-cyan-200">Reading the file…</p>}
             {error && <p className="text-[11px] text-red-400">{error}</p>}
           </section>
@@ -592,33 +685,80 @@ export default function HistoryView() {
             ))}
           </section>
 
+          <section className="space-y-2">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Satellites</h3>
+            <p className="text-[11px] text-gray-500">Paste one or more TLEs. A name line can sit above the two element lines. Remove any satellite from the day.</p>
+            <textarea
+              value={tleText}
+              onChange={(event) => setTleText(event.target.value)}
+              rows={4}
+              placeholder={'NAME\n1 25544U ...\n2 25544 ...'}
+              className="w-full rounded bg-gray-900 px-2 py-1.5 font-mono text-[10px] text-gray-100 outline-none ring-1 ring-white/10"
+            />
+            <button type="button" onClick={addFromTle} className="w-full rounded bg-cyan-700 px-2 py-1.5 text-[12px] font-medium text-white">
+              Add from TLE
+            </button>
+            <div className="max-h-36 space-y-1 overflow-y-auto">
+              {fleet.map((sat) => (
+                <div key={sat.id} className="flex items-center gap-2 rounded bg-black/30 px-2 py-1">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: sat.color }} />
+                  <span className="min-w-0 flex-1 truncate text-[12px]">{sat.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeSatellite(sat.id)}
+                    className="rounded bg-red-500/20 px-2 py-0.5 text-[11px] text-red-200"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              {!fleet.length && <p className="text-[11px] text-gray-500">No satellites enlisted.</p>}
+            </div>
+          </section>
+
           <section className="space-y-1">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">When an area is crossed</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Day report</h3>
+              <button
+                type="button"
+                disabled={!areas.length}
+                onClick={() => downloadReport(buildDayReport(dayStamp, areas, crossings), dayStamp)}
+                className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-cyan-100 disabled:opacity-40"
+              >
+                Download
+              </button>
+            </div>
+            <p className="text-[11px] text-gray-500">
+              Every placed area, and the time each enlisted satellite crosses it on {dayStamp}.
+            </p>
             {scanning && (
               <p className="inline-flex items-center gap-1 text-[11px] text-cyan-200">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 Checking {progress.done} of {progress.total}
               </p>
             )}
-            {!scanning && !crossings.length && (
-              <p className="text-[11px] text-gray-500">
-                {areas.length
-                  ? 'Nothing crosses the areas on this day.'
-                  : 'Fix or draw an area and the crossing times appear here.'}
-              </p>
-            )}
-            {crossings.map((crossing) => {
-              const on = overlapsMinute(crossing.startMs, crossing.endMs, instant);
+            {!areas.length && <p className="text-[11px] text-gray-500">Draw or add areas and the report lists each one.</p>}
+            {areas.map((area) => {
+              const rows = crossings.filter((crossing) => crossing.areaId === area.id);
               return (
-                <button
-                  key={crossing.id}
-                  type="button"
-                  onClick={() => setMinute(minuteIndex(day, crossing.startMs))}
-                  className={`block w-full rounded px-2 py-1 text-left text-[11px] leading-snug ${on ? 'bg-cyan-500/20 text-cyan-50' : 'bg-black/30 text-gray-200 hover:bg-white/5'}`}
-                >
-                  <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ background: crossing.color }} />
-                  {crossingText(crossing)}
-                </button>
+                <div key={area.id} className="rounded bg-black/30 px-2 py-1">
+                  <div className="text-[12px] font-medium text-gray-100">{area.name}</div>
+                  {!scanning && !rows.length && <p className="text-[11px] text-gray-500">No crossing on this day.</p>}
+                  {rows.map((crossing) => {
+                    const on = instant >= crossing.startMs && instant <= crossing.endMs;
+                    return (
+                      <button
+                        key={crossing.id}
+                        type="button"
+                        onClick={() => scrubTo(secondIndex(day, crossing.startMs))}
+                        className={`mt-1 block w-full rounded px-1 py-0.5 text-left text-[11px] leading-snug ${on ? 'bg-cyan-500/20 text-cyan-50' : 'text-gray-200 hover:bg-white/5'}`}
+                      >
+                        <span className="mr-1 inline-block h-2 w-2 rounded-full" style={{ background: crossing.color }} />
+                        {crossingText(crossing)}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </section>
@@ -630,12 +770,17 @@ export default function HistoryView() {
           <HistoryMap
             areas={areas}
             hotIds={hotIds}
-            tracks={tracks}
-            drawMode={drawMode}
+            paths={paths}
+            motions={motions}
+            drawTool={drawTool}
             focusId={focusId}
             pakistan={pakistan}
             india={india}
-            onDrawn={(geometry) => addPieces([{ name: 'Drawn area', geometry, source: 'draw' }])}
+            added={addedCount}
+            onDrawn={(geometry, label) => {
+              addPieces([{ name: label, geometry, source: 'draw' }]);
+              setDrawTool(null);
+            }}
             onAreaMoved={(id, geometry) => {
               setAreas((prev) => prev.map((area) => (area.id === id && !area.fixed ? { ...area, geometry } : area)));
             }}
@@ -648,15 +793,16 @@ export default function HistoryView() {
         </div>
         <div className="shrink-0 border-t border-white/10 bg-gray-950 px-4 py-3">
           <div className="mb-1 flex items-baseline justify-between gap-3">
-            <div className="text-lg font-semibold tabular-nums text-cyan-100">{formatMinute(minute)}</div>
+            <div className="text-lg font-semibold tabular-nums text-cyan-100">{formatSecond(second)}</div>
             <div className="text-[11px] text-gray-500">12:00 AM to 11:59 PM · times follow this computer</div>
           </div>
           <input
             type="range"
             min={0}
-            max={1439}
-            value={minute}
-            onChange={(event) => setMinute(Number(event.target.value))}
+            max={86399}
+            step={1}
+            value={second}
+            onChange={(event) => scrubTo(Number(event.target.value))}
             aria-label="Time of day"
             className="w-full accent-cyan-400"
           />
@@ -666,8 +812,8 @@ export default function HistoryView() {
                 key={hour}
                 type="button"
                 title={formatMinute(hour * 60)}
-                onClick={() => setMinute(hour * 60)}
-                className={`text-center text-[9px] leading-none ${Math.floor(minute / 60) === hour ? 'text-cyan-200' : 'text-gray-500'}`}
+                onClick={() => scrubTo(hour * 3600)}
+                className={`text-center text-[9px] leading-none ${Math.floor(second / 3600) === hour ? 'text-cyan-200' : 'text-gray-500'}`}
               >
                 {hourTick(hour)}
               </button>

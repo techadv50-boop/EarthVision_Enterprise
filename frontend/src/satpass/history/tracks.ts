@@ -1,6 +1,11 @@
 import type { SatRec } from 'satellite.js';
 import { getState } from '../orbit';
 
+/** One local day's ground track, split where it crosses the date line. */
+export function dayTrack(satrec: SatRec, dayStart: Date, stepSec = 20): { lat: number; lon: number }[][] {
+  return trackWindow(satrec, new Date(dayStart.getTime() + 12 * 60 * 60_000), 12 * 60, stepSec);
+}
+
 /** Ground track centered on `center`, split where it crosses the date line. */
 export function trackWindow(
   satrec: SatRec,
