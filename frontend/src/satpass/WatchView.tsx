@@ -5,7 +5,7 @@ import { compassPoint, getState, groundTrack, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { bearingDeg, corridorPolygon } from './predict/footprint';
 import { catalogSourceNote, constellationOf, loadActiveCatalog, satelliteType, subscribeCatalog, type ActiveSat } from './watch/catalog';
-import { COUNTRY_MARKER, countryMarkerColor, formatPeriod, markerGroup, orbitFacts, originOf, yearsInOrbit, type MarkerGroup } from './watch/details';
+import { COUNTRY_MARKER, countryMarkerColor, formatPeriod, isNationalImaging, markerGroup, orbitFacts, originOf, yearsInOrbit, type MarkerGroup } from './watch/details';
 import { exportOverheadCsv } from './watch/export';
 import { compareHits, scanActive, type WatchHit, type WatchRelation } from './watch/scan';
 
@@ -113,6 +113,7 @@ export default function WatchView() {
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [hits, setHits] = useState<WatchHit[]>([]);
   const [highlight, setHighlight] = useState<MarkerGroup | null>(null);
+  const [showNational, setShowNational] = useState(false);
   useEffect(() => {
     setHighlight(null);
   }, [areaName]);
@@ -481,6 +482,7 @@ export default function WatchView() {
   }, [scanFeature, catalog]);
 
   const matched = hits.filter((hit) => hit.relation === 'overhead');
+  const nationalAway = hits.filter((hit) => hit.relation !== 'overhead' && isNationalImaging(hit.name));
   const countryRank = (hit: WatchHit) => {
     const color = countryMarkerColor(hit.name);
     if (color === COUNTRY_MARKER.pakistan) return 0;
@@ -489,7 +491,8 @@ export default function WatchView() {
   };
   const ordered = [...matched].sort((a, b) => countryRank(a) - countryRank(b) || compareHits(a, b));
   const nationalCount = ordered.filter((hit) => countryRank(hit) < 2).length;
-  const visible = ordered.slice(0, Math.max(250, nationalCount));
+  const inside = ordered.slice(0, Math.max(250, nationalCount));
+  const visible = showNational ? [...nationalAway, ...inside] : inside;
   const overhead = matched.length;
   const counts = {
     pakistan: matched.filter((hit) => markerGroup(hit.name) === 'pakistan').length,
@@ -653,7 +656,7 @@ export default function WatchView() {
                 Export list{matched.length > 0 ? ` (${matched.length.toLocaleString()})` : ''}
               </button>
               <p className="mt-1 text-[10px] text-gray-500">
-                Only satellites inside the selected boundary are shown. The numbers are how many of each group are over it right now. Choose Pakistan or India to highlight that group. Click a satellite for its live details, turn Track on, then set a swath width.
+                The numbers are how many of each group are inside the boundary right now. Choose Pakistan or India to highlight that group. Show imaging satellites to see Pakistani optical, SAR, and hyperspectral satellites, and Indian Cartosat and SAR satellites, even when they are outside the boundary.
               </p>
               <p className="mt-1 text-[10px] text-gray-500">
                 CSV with name, location, swath, and type (optical, SAR, communication, and others).
@@ -686,6 +689,15 @@ export default function WatchView() {
               </button>
             ))}
           </div>
+          <label className="flex items-start gap-2 text-[11px] text-gray-300">
+            <input
+              type="checkbox"
+              checked={showNational}
+              onChange={() => setShowNational((value) => !value)}
+              className="mt-0.5 accent-cyan-500"
+            />
+            <span>Show Pakistani and Indian imaging satellites wherever they are</span>
+          </label>
 
           <div className="space-y-1.5">
             {visible.map((hit) => {
@@ -723,7 +735,12 @@ export default function WatchView() {
                       {hit.swathKm != null ? ` · ${hit.swathKm} km swath` : ''}
                     </div>
                     <div className="mt-0.5 text-[10px] text-gray-400">
-                      {RELATION_LABEL[hit.relation]} · {hit.altKm.toFixed(0)} km · el {hit.elevationDeg.toFixed(0)}° ·{' '}
+                      {hit.relation === 'overhead'
+                        ? RELATION_LABEL[hit.relation]
+                        : isNationalImaging(hit.name)
+                          ? 'Outside the area'
+                          : RELATION_LABEL[hit.relation]}{' '}
+                      · {hit.altKm.toFixed(0)} km · el {hit.elevationDeg.toFixed(0)}° ·{' '}
                       {hit.distanceKm < 1 ? 'over the shape' : `${hit.distanceKm.toFixed(0)} km from the area`}
                     </div>
                     {motion && (
@@ -823,6 +840,8 @@ export default function WatchView() {
           counts={counts}
           highlight={highlight}
           onHighlight={chooseHighlight}
+          showNational={showNational}
+          scanning={scanning}
         />
       </div>
     </div>

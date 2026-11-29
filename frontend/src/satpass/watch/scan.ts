@@ -2,6 +2,7 @@ import { getState, parseTle } from '../orbit';
 import { haversineKm, minDistanceToGeometryKm, pointInPolygon } from '../predict/geometry';
 import { knownSensor } from '../predict/catalog';
 import { constellationOf, imagingSwathKm, type ActiveSat } from './catalog';
+import { isNationalImaging } from './details';
 
 export type WatchRelation = 'overhead' | 'watching' | 'in-view';
 
@@ -95,11 +96,12 @@ export function scanSlice(sats: ActiveSat[], geometry: GeoJSON.Geometry, now: Da
     try {
       const state = getState(parseTle(sat.line1, sat.line2), now);
       if (!state) continue;
-      // Anything outside this window is below the horizon for the area.
-      if (state.lat < box.south - 35 || state.lat > box.north + 35) continue;
-      if (state.lon < box.west - 35 || state.lon > box.east + 35) continue;
-
       const name = typeof sat.name === 'string' ? sat.name : '';
+      const follow = isNationalImaging(name);
+      if (!follow) {
+        if (state.lat < box.south - 35 || state.lat > box.north + 35) continue;
+        if (state.lon < box.west - 35 || state.lon > box.east + 35) continue;
+      }
       const swathKm = imagingSwathKm(name, knownSensor(name, sat.noradId)?.swathKm ?? null);
       const nearLat = Math.min(box.north, Math.max(box.south, state.lat));
       const nearLon = Math.min(box.east, Math.max(box.west, state.lon));
@@ -107,7 +109,7 @@ export function scanSlice(sats: ActiveSat[], geometry: GeoJSON.Geometry, now: Da
       const observerLat = roughKm === 0 ? midLat : nearLat;
       const observerLon = roughKm === 0 ? midLon : nearLon;
       const el = elevationDeg(state.lat, state.lon, state.altKm, observerLat, observerLon);
-      if (el < 0 && roughKm > 0) continue;
+      if (!follow && el < 0 && roughKm > 0) continue;
 
       const nearShape =
         state.lat >= box.south - 3 &&
@@ -124,7 +126,7 @@ export function scanSlice(sats: ActiveSat[], geometry: GeoJSON.Geometry, now: Da
       let relation: WatchRelation | null = null;
       if (inside || distanceKm === 0) relation = 'overhead';
       else if (swathKm != null && distanceKm <= swathKm / 2) relation = 'watching';
-      else if (el >= 0) relation = 'in-view';
+      else if (follow || el >= 0) relation = 'in-view';
       if (!relation) continue;
 
       hits.push({

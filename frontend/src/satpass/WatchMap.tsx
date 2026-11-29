@@ -5,7 +5,7 @@ import { addBaseMap, createSatPassMap } from './baseMap';
 import { compassPoint } from './orbit';
 import { destinationPoint } from './predict/footprint';
 import type { WatchHit } from './watch/scan';
-import { COUNTRY_MARKER, countryMarkerColor, markerGroup, originOf, type MarkerGroup } from './watch/details';
+import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging, markerGroup, originOf, type MarkerGroup } from './watch/details';
 
 export type WatchLayerRole = 'select' | 'guide-country' | 'guide-province';
 
@@ -47,6 +47,8 @@ interface Props {
   counts: Record<MarkerGroup, number>;
   highlight: MarkerGroup | null;
   onHighlight: (group: MarkerGroup) => void;
+  showNational: boolean;
+  scanning: boolean;
 }
 
 function featureName(feature: GeoJSON.Feature | undefined): string {
@@ -93,6 +95,8 @@ export default function WatchMap({
   counts,
   highlight,
   onHighlight,
+  showNational,
+  scanning,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -230,6 +234,26 @@ export default function WatchMap({
     });
   }, [selectedName, guideName, ready, layers]);
 
+  const framedKey = useRef('');
+  useEffect(() => {
+    const map = mapRef.current;
+    const areas = areasRef.current;
+    if (!showNational) {
+      framedKey.current = '';
+      return;
+    }
+    if (!map || !areas || !ready || scanning) return;
+    const away = hits.filter((hit) => hit.relation !== 'overhead' && isNationalImaging(hit.name));
+    if (!away.length) return;
+    const key = `${selectedName ?? ''}:${away.map((hit) => hit.noradId ?? hit.name).join(',')}`;
+    if (framedKey.current === key) return;
+    let bounds = areas.getBounds();
+    if (!bounds.isValid()) return;
+    for (const hit of away) bounds = bounds.extend([hit.lat, hit.lon]);
+    framedKey.current = key;
+    map.fitBounds(bounds, { padding: [36, 36], maxZoom: 4, animate: false });
+  }, [showNational, scanning, hits, ready, selectedName]);
+
   useEffect(() => {
     const tracks = tracksRef.current;
     if (!tracks || !ready) return;
@@ -302,7 +326,7 @@ export default function WatchMap({
     if (!marks || !ready) return;
     marks.clearLayers();
     const plotted = hits
-      .filter((hit) => hit.relation === 'overhead')
+      .filter((hit) => hit.relation === 'overhead' || (showNational && isNationalImaging(hit.name)))
       .sort((a, b) => {
         const aOn = highlight != null && markerGroup(a.name) === highlight ? 1 : 0;
         const bOn = highlight != null && markerGroup(b.name) === highlight ? 1 : 0;
@@ -324,7 +348,7 @@ export default function WatchMap({
         fillOpacity: lit ? 1 : 0.15,
       });
       marker.bindTooltip(
-        `<b>${hit.name}</b><br>${originOf(hit.name)?.country ?? 'Other country'} · ${hit.constellation}<br>Over the area<br>Click for details`,
+        `<b>${hit.name}</b><br>${originOf(hit.name)?.country ?? 'Other country'} · ${hit.constellation}<br>${hit.relation === 'overhead' ? 'Over the area' : 'Outside the area'}<br>Click for details`,
         { direction: 'top', offset: [0, -4] },
       );
       marker.on('click', (ev) => {
@@ -335,7 +359,7 @@ export default function WatchMap({
       const el = marker.getElement() as SVGElement | undefined;
       if (el) el.style.cursor = 'pointer';
     }
-  }, [hits, trackedKeys, highlight, ready]);
+  }, [hits, trackedKeys, highlight, showNational, ready]);
 
   return <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />;
 }

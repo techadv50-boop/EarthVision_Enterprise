@@ -5,6 +5,7 @@ const EARTH_KM = 6378.135;
 
 export type Mission =
   | 'Optical imaging'
+  | 'Hyperspectral'
   | 'SAR imaging'
   | 'Communication'
   | 'Navigation'
@@ -37,8 +38,9 @@ const RECON_NAME =
 const SAR_NAME =
   /risat|iceye|capella|umbra|terrasar|radarsat|\bnisar\b|\bpaz\b|tandem|cosmo-skymed|gaofen-3|\bsar\b|sentinel[- ]?1|alos[- ]?2|\bsaral\b/i;
 const WEATHER_NAME = /noaa|\bgoes\b|metop|fengyun|\bfy-\d|himawari|\bmeteo/i;
+const HYPERSPECTRAL_NAME = /hysis|hyperspec/i;
 const IMAGING_NAME =
-  /sentinel|landsat|cartosat|risat|resourcesat|oceansat|insat|gisat|hysis|nisar|worldview|geoeye|pleiades|\bspot\b|iceye|capella|umbra|terrasar|radarsat|alos|kompsat|gaofen|yaogan|jilin|skysat|planet|flock|noaa|goes|metop|fengyun|modis|prss|saral|\beos-|superview|blacksky|legion|cosmo-skymed|\bpaz\b|tandem/i;
+  /sentinel|landsat|cartosat|risat|resourcesat|oceansat|insat|gisat|hysis|nisar|worldview|geoeye|pleiades|\bspot\b|iceye|capella|umbra|terrasar|radarsat|alos|kompsat|gaofen|yaogan|jilin|skysat|planet|flock|noaa|goes|metop|fengyun|modis|prss|paktes|saral|\beos-|superview|blacksky|legion|cosmo-skymed|\bpaz\b|tandem/i;
 
 const ORIGINS: [RegExp, string, string][] = [
   [/starlink/i, 'United States', 'SpaceX'],
@@ -91,6 +93,7 @@ export function satelliteType(name: string): Mission {
   if (NAVIGATION_NAME.test(n)) return 'Navigation';
   if (RECON_NAME.test(n)) return 'Reconnaissance';
   if (SAR_NAME.test(n)) return 'SAR imaging';
+  if (HYPERSPECTRAL_NAME.test(n)) return 'Hyperspectral';
   if (WEATHER_NAME.test(n)) return 'Weather';
   if (IMAGING_NAME.test(n)) return 'Optical imaging';
   return 'Other';
@@ -126,6 +129,20 @@ export function markerGroup(name: string): MarkerGroup {
 /** Indian SAR and Cartosat series, the satellites that take a swath width. */
 export function isIndianSatellite(name: string): boolean {
   return INDIAN_MARKER.test(name);
+}
+
+/**
+ * Pakistani optical, SAR, and hyperspectral satellites, plus Indian Cartosat and SAR.
+ * Communication satellites such as PAKSAT are not included.
+ */
+export function isNationalImaging(name: string): boolean {
+  if (INDIAN_MARKER.test(name)) return true;
+  if (/\bpaksat\b/i.test(name)) return false;
+  if (PAKISTAN_MARKER.test(name)) return true;
+  const country = originOf(name)?.country ?? '';
+  if (country !== 'Pakistan' && !country.startsWith('Pakistan')) return false;
+  const kind = satelliteType(name);
+  return kind === 'Optical imaging' || kind === 'SAR imaging' || kind === 'Hyperspectral';
 }
 
 /** Country and operator when the satellite name belongs to a known program. */
