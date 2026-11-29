@@ -105,6 +105,9 @@ export default function PredictView({
   const [minEl, setMinEl] = useState(10);
   const [swathKm, setSwathKm] = useState(60);
   const [allowFallback, setAllowFallback] = useState(false);
+  const [agile, setAgile] = useState(false);
+  const [lookLeft, setLookLeft] = useState(30);
+  const [lookRight, setLookRight] = useState(30);
 
   const [computing, setComputing] = useState(false);
   const [error, setError] = useState('');
@@ -126,13 +129,19 @@ export default function PredictView({
 
   const startDate = startLocal.slice(0, 10);
   const endDate = endLocal.slice(0, 10);
+  const startClock = startLocal.slice(11, 16) || '00:00';
+  const endClock = endLocal.slice(11, 16) || '23:59';
+  const publishedAngles = sats
+    .map((sat) => knownSensor(sat.name, sat.noradId ?? null)?.maxOffNadirDeg)
+    .filter((deg): deg is number => deg != null);
+  const publishedLook = publishedAngles.length ? Math.max(...publishedAngles) : null;
 
   const setStartDate = (d: string) => {
     if (!d) {
       setStartLocal('');
       return;
     }
-    setStartLocal(`${d}T00:00`);
+    setStartLocal(`${d}T${startClock}`);
     if (!endLocal) setEndLocal(`${d}T23:59`);
   };
 
@@ -141,7 +150,17 @@ export default function PredictView({
       setEndLocal('');
       return;
     }
-    setEndLocal(`${d}T23:59`);
+    setEndLocal(`${d}T${endLocal ? endClock : '23:59'}`);
+  };
+
+  const setStartClock = (clock: string) => {
+    if (!startDate || !clock) return;
+    setStartLocal(`${startDate}T${clock}`);
+  };
+
+  const setEndClock = (clock: string) => {
+    if (!endDate || !clock) return;
+    setEndLocal(`${endDate}T${clock}`);
   };
 
   const exportMap = async () => {
@@ -620,14 +639,14 @@ export default function PredictView({
       return;
     }
     if (!startLocal || !endLocal) {
-      setError('Select a start date and an end date. Times are 12:00 AM and 11:59 PM.');
+      setError('Select a start date, an end date, and the times.');
       return;
     }
     const usedTarget = t;
     const startUtc = dateFromLocalInput(startLocal, timeZone);
     const endUtc = dateFromLocalInput(endLocal, timeZone);
     if (endUtc.getTime() <= startUtc.getTime()) {
-      setError('End date must be on or after the start date.');
+      setError('The end time must be after the start time.');
       return;
     }
     setComputing(true);
@@ -640,6 +659,13 @@ export default function PredictView({
           labelIntervalMin: labelMin,
           allowFallback,
           fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
+          agility: agile
+            ? {
+                enabled: true,
+                leftDeg: Math.min(70, Math.max(0, lookLeft || 0)),
+                rightDeg: Math.min(70, Math.max(0, lookRight || 0)),
+              }
+            : { enabled: false, leftDeg: 0, rightDeg: 0 },
         });
         setResult(out);
         setHiddenSats(new Set());
@@ -1070,9 +1096,14 @@ export default function PredictView({
                   onChange={(e) => setStartDate(e.target.value)}
                   className="satpass-date w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
                 />
-                <span className="shrink-0 rounded bg-white/5 px-2 py-1.5 text-[11px] text-gray-300 ring-1 ring-white/10">
-                  12:00 AM
-                </span>
+                <input
+                  type="time"
+                  aria-label="Start time"
+                  value={startClock}
+                  disabled={!startDate}
+                  onChange={(e) => setStartClock(e.target.value)}
+                  className="shrink-0 rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10 disabled:opacity-40"
+                />
               </div>
             </label>
             <label className="mt-2 block text-[11px] text-gray-400">
@@ -1084,13 +1115,18 @@ export default function PredictView({
                   onChange={(e) => setEndDate(e.target.value)}
                   className="satpass-date w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
                 />
-                <span className="shrink-0 rounded bg-white/5 px-2 py-1.5 text-[11px] text-gray-300 ring-1 ring-white/10">
-                  11:59 PM
-                </span>
+                <input
+                  type="time"
+                  aria-label="End time"
+                  value={endClock}
+                  disabled={!endDate}
+                  onChange={(e) => setEndClock(e.target.value)}
+                  className="shrink-0 rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10 disabled:opacity-40"
+                />
               </div>
             </label>
             <p className="mt-1 text-[10px] text-gray-500">
-              Choose the date(s). Start is always 12:00 AM and end is always 11:59 PM in the selected time zone.
+              Set the clock as well as the date. Times use the selected time zone. Today fills 12:00 AM through 11:59 PM.
             </p>
             <div className="mt-2 flex flex-wrap gap-1">
               <button
@@ -1111,11 +1147,11 @@ export default function PredictView({
                       setError('Select a start date first, or click Today.');
                       return;
                     }
-                    const s = dateFromLocalInput(`${startDate}T00:00`, timeZone);
+                    const s = dateFromLocalInput(`${startDate}T${startClock}`, timeZone);
                     const endAt = new Date(s.getTime() + d * 86400000);
                     const endDay = calendarDayRange(timeZone, endAt);
-                    setStartLocal(`${startDate}T00:00`);
-                    setEndLocal(endDay.end);
+                    setStartLocal(`${startDate}T${startClock}`);
+                    setEndLocal(`${endDay.end.slice(0, 10)}T${endClock}`);
                     setError('');
                   }}
                   className="rounded bg-white/5 px-2 py-0.5 text-[11px] ring-1 ring-white/10 hover:bg-white/10"
@@ -1148,6 +1184,63 @@ export default function PredictView({
                 'No dates selected yet.'
               )}
             </p>
+            <div className="mt-3 rounded bg-black/30 p-2 ring-1 ring-white/10">
+              <label className="flex items-start gap-2 text-[11px] text-gray-200">
+                <input
+                  type="checkbox"
+                  checked={agile}
+                  onChange={() => setAgile((v) => !v)}
+                  className="mt-0.5 accent-cyan-500"
+                />
+                <span>Sensor can look left or right of nadir</span>
+              </label>
+              <p className="mt-1 text-[10px] leading-relaxed text-gray-500">
+                {agile
+                  ? 'A pass counts when the area is within that roll on its side of the ground track, plus the nadir swath, and still above the minimum elevation. Straight down is 0°.'
+                  : 'Off: the sensor is fixed looking straight down. A pass counts only when the nadir swath covers the area.'}
+              </p>
+              {agile && (
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <label className="text-[11px] text-gray-400">
+                    Left of track °
+                    <input
+                      type="number"
+                      min={0}
+                      max={70}
+                      aria-label="Look left of nadir"
+                      value={lookLeft}
+                      onChange={(e) => setLookLeft(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
+                    />
+                  </label>
+                  <label className="text-[11px] text-gray-400">
+                    Right of track °
+                    <input
+                      type="number"
+                      min={0}
+                      max={70}
+                      aria-label="Look right of nadir"
+                      value={lookRight}
+                      onChange={(e) => setLookRight(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
+                    />
+                  </label>
+                </div>
+              )}
+              {publishedLook != null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgile(true);
+                    setLookLeft(publishedLook);
+                    setLookRight(publishedLook);
+                  }}
+                  className="mt-2 rounded bg-white/5 px-2 py-0.5 text-[11px] text-cyan-200 ring-1 ring-white/10 hover:bg-white/10"
+                >
+                  Use published ±{publishedLook}° for the selected satellites
+                </button>
+              )}
+            </div>
             <label className="mt-2 block text-[11px] text-gray-400">
               Track time-label interval
               <select

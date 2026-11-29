@@ -122,6 +122,15 @@ export interface PredictResult {
   tracks: SatelliteTrack[];
 }
 
+/** How far the sensor may roll off straight-down, in degrees. */
+export interface SensorAgility {
+  enabled: boolean;
+  /** Degrees the sensor can look to the left of the ground track. */
+  leftDeg: number;
+  /** Degrees the sensor can look to the right of the ground track. */
+  rightDeg: number;
+}
+
 export interface ComputeOptions {
   startUtc: Date;
   endUtc: Date;
@@ -130,4 +139,6 @@ export interface ComputeOptions {
   /** Emergency fallback for satellites with no catalog parameters. */
   fallbackSensor?: SensorParams;
   allowFallback?: boolean;
+  /** Off when the sensor is fixed at nadir. On, a pass may use the left or right roll. */
+  agility?: SensorAgility;
 }
