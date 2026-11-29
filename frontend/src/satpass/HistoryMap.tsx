@@ -354,7 +354,7 @@ export default function HistoryMap({
         group.addLayer(
           L.polyline(
             segment.map((point) => L.latLng(point.lat, point.lon)),
-            { pane: 'overlayPane', color: path.color, weight: 1.6, opacity: 0.8 },
+            { pane: 'overlayPane', color: path.color, weight: 2, opacity: 0.9 },
           ),
         );
       }

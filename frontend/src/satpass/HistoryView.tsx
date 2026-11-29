@@ -14,7 +14,7 @@ import { findCrossings } from './history/crossings';
 import { buildDayReport, downloadReport } from './history/report';
 import { parseTleSets } from './history/tle';
 import { dateAtSecond, formatMinute, formatSecond, formatSpan, hourTick, nowSecond, parseDay, secondIndex, todayStamp } from './history/time';
-import { dayTrack } from './history/tracks';
+import { trackWindow } from './history/tracks';
 import type { AreaSource, Crossing, DrawTool, HistoryArea, HistoryMotion, HistoryPath, HistorySat } from './history/types';
 import { getState, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
@@ -57,11 +57,11 @@ function BoundaryRow({
         event.dataTransfer.effectAllowed = 'copy';
       }}
       className="flex items-center gap-2 rounded px-1 py-0.5 text-[12px] hover:bg-white/5"
-      title="Drag onto the globe, or click Add"
+      title="Drag onto the globe, or click Watch"
     >
       <span className="min-w-0 flex-1 cursor-grab truncate">{name}</span>
       <button type="button" onClick={onAdd} className="shrink-0 text-cyan-300 hover:text-cyan-100">
-        Add
+        Watch
       </button>
     </div>
   );
@@ -267,14 +267,17 @@ export default function HistoryView() {
     };
   }, [fleet, geometryKey, day]);
 
+  // Recentering every half-minute keeps the short arc with the slider without redrawing it on every tick.
+  const pathAnchor = Math.round(second / 30) * 30;
   const paths = useMemo((): HistoryPath[] => {
+    const center = dateAtSecond(day, pathAnchor);
     return fleet.map((sat) => ({
       id: sat.id,
       name: sat.name,
       color: sat.color,
-      segments: dayTrack(sat.satrec, day),
+      segments: trackWindow(sat.satrec, center, 4, 10),
     }));
-  }, [fleet, day]);
+  }, [fleet, day, pathAnchor]);
 
   const motions = useMemo((): HistoryMotion[] => {
     const when = dateAtSecond(day, second);
@@ -311,11 +314,9 @@ export default function HistoryView() {
   const shownCountries = useMemo(() => {
     const query = countryQuery.trim().toLowerCase();
     if (query) return countries.filter((feature) => featureName(feature, '').toLowerCase().includes(query)).slice(0, 12);
-    const pinned = ['Pakistan', 'India']
+    return ['Pakistan', 'India']
       .map((name) => countries.find((feature) => featureName(feature, '') === name))
       .filter((feature): feature is GeoJSON.Feature => !!feature);
-    const rest = countries.filter((feature) => !pinned.includes(feature)).slice(0, 8);
-    return [...pinned, ...rest];
   }, [countries, countryQuery]);
 
   const shownProvinces = provinces
@@ -478,7 +479,7 @@ export default function HistoryView() {
           ? crossings.length
             ? 'Nothing is crossing at this time.'
             : 'No enlisted satellite crosses these areas on this day.'
-          : 'Add, draw, or upload an area to see when it is crossed.';
+          : 'Watch, draw, or upload an area to see when it is crossed.';
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -487,7 +488,7 @@ export default function HistoryView() {
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-400">History</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-gray-400">
-              Pakistani and Indian imaging satellites start on the globe. Add more from a TLE, place any number of areas, and move the day from 12:00 AM to 11:59 PM. The satellites follow the slider, and the day report lists when each area is crossed.
+              Pakistani and Indian imaging satellites start on the globe. Move the day from 12:00 AM to 11:59 PM and each satellite follows the slider, with only a short stretch of its path shown. Watch a country, province, district, or a shape you draw, and the day report lists when the satellites cross it.
             </p>
             <p className="mt-1 text-[11px] text-gray-500">
               {catalogLoading
@@ -515,8 +516,10 @@ export default function HistoryView() {
           </label>
 
           <section className="space-y-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Permanent boundaries</h3>
-            <p className="text-[11px] text-gray-500">Drag a boundary onto the globe, or click Add.</p>
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Areas to watch</h3>
+            <p className="text-[11px] text-gray-500">
+              Borders on the map are only the background. Watch a country, province, or district to include it in the day report. Pakistan and India are listed here; search for any other country.
+            </p>
             <input
               value={countryQuery}
               onChange={(event) => setCountryQuery(event.target.value)}
@@ -656,7 +659,7 @@ export default function HistoryView() {
 
           <section className="space-y-1">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Areas on the globe</h3>
-            <p className="text-[11px] text-gray-500">Drag an area until it sits where you want it, then fix it. Delete removes it.</p>
+            <p className="text-[11px] text-gray-500">These are the areas in the day report. Drag one into place, then fix it. Delete removes it from the report.</p>
             {!areas.length && <p className="text-[11px] text-gray-500">None yet.</p>}
             {areas.map((area) => (
               <div key={area.id} className="flex items-center gap-1 rounded bg-black/30 px-2 py-1">

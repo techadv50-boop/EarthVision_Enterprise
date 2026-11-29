@@ -35,7 +35,7 @@ export interface Crossing {
   kind: 'cross' | 'swath';
 }
 
-/** Ground track for the selected day. It stays put while the slider moves. */
+/** A short ground track around the slider time, not the whole day. */
 export interface HistoryPath {
   id: string;
   name: string;
