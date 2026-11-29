@@ -5,6 +5,7 @@ import { addBaseMap, createSatPassMap } from './baseMap';
 import { compassPoint } from './orbit';
 import { destinationPoint } from './predict/footprint';
 import type { WatchHit } from './watch/scan';
+import { countryMarkerColor } from './watch/details';
 
 export type WatchLayerRole = 'select' | 'guide-country' | 'guide-province';
 
@@ -18,6 +19,7 @@ export interface WatchTrackLine {
   name: string;
   color: string;
   segments: { lat: number; lon: number }[][];
+  swath: GeoJSON.Polygon[];
 }
 
 export interface WatchTrackMotion {
@@ -42,12 +44,6 @@ interface Props {
   trackedKeys: string[];
   trackLines: WatchTrackLine[];
   trackMotion: WatchTrackMotion[];
-}
-
-function markerColor(relation: WatchHit['relation']): string {
-  if (relation === 'overhead') return '#fbbf24';
-  if (relation === 'watching') return '#22d3ee';
-  return '#94a3b8';
 }
 
 function featureName(feature: GeoJSON.Feature | undefined): string {
@@ -198,6 +194,14 @@ export default function WatchMap({
           ),
         );
       }
+      for (const poly of line.swath) {
+        tracks.addLayer(
+          L.geoJSON(poly, {
+            pane: 'overlayPane',
+            style: { color: '#ef4444', weight: 1, opacity: 0.9, fillColor: '#ef4444', fillOpacity: 0.28 },
+          }),
+        );
+      }
     }
   }, [trackLines, ready]);
 
@@ -252,7 +256,7 @@ export default function WatchMap({
     for (const hit of plotted) {
       const key = hit.noradId != null ? `n${hit.noradId}` : hit.line1;
       const on = tracked.has(key);
-      const color = markerColor(hit.relation);
+      const color = countryMarkerColor(hit.name);
       const marker = L.circleMarker([hit.lat, hit.lon], {
         pane: 'markerPane',
         radius: hit.relation === 'overhead' ? 6 : 4,

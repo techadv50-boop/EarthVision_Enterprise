@@ -49,7 +49,7 @@ const ORIGINS: [RegExp, string, string][] = [
   [/planet|flock|skysat|\bdove\b/i, 'United States', 'Planet'],
   [/sentinel/i, 'Europe', 'European Space Agency'],
   [/landsat/i, 'United States', 'NASA / USGS'],
-  [/cartosat|risat|resourcesat|oceansat|\binsat\b|gisat|hysis|irnss/i, 'India', 'ISRO'],
+  [/cartosat|risat|resourcesat|oceansat|\binsat\b|gisat|hysis|irnss|\bnvs-\d|\bemisat\b|\bastrosat\b|scatsat|\birs-|\byouthsat\b|\bgsat-\d|\(gsat|saral/i, 'India', 'ISRO'],
   [/nisar/i, 'India and the United States', 'ISRO / NASA'],
   [/noaa|\bgoes\b/i, 'United States', 'NOAA'],
   [/metop/i, 'Europe', 'EUMETSAT'],
@@ -66,7 +66,7 @@ const ORIGINS: [RegExp, string, string][] = [
   [/kompsat/i, 'South Korea', 'South Korea'],
   [/cosmo-skymed/i, 'Italy', 'Italy'],
   [/\bpaz\b/i, 'Spain', 'Spain'],
-  [/prss|paktes/i, 'Pakistan', 'SUPARCO'],
+  [/prss|paktes|paksat/i, 'Pakistan', 'SUPARCO'],
   [/\bgps\b|navstar|\busa[- ]?\d/i, 'United States', 'United States'],
   [/glonass|kosmos|cosmos/i, 'Russia', 'Russia'],
   [/galileo/i, 'Europe', 'European Union'],
@@ -92,6 +92,25 @@ export function satelliteType(name: string): Mission {
   if (WEATHER_NAME.test(n)) return 'Weather';
   if (IMAGING_NAME.test(n)) return 'Optical imaging';
   return 'Other';
+}
+
+export const COUNTRY_MARKER = {
+  pakistan: '#22c55e',
+  india: '#ef4444',
+  other: '#fbbf24',
+} as const;
+
+/** Pakistan green, India red, every other country yellow. */
+export function countryMarkerColor(name: string): string {
+  const country = originOf(name)?.country ?? '';
+  if (country === 'Pakistan' || country.startsWith('Pakistan')) return COUNTRY_MARKER.pakistan;
+  if (country === 'India' || country.startsWith('India')) return COUNTRY_MARKER.india;
+  return COUNTRY_MARKER.other;
+}
+
+export function isIndianSatellite(name: string): boolean {
+  const country = originOf(name)?.country ?? '';
+  return country === 'India' || country.startsWith('India');
 }
 
 /** Country and operator when the satellite name belongs to a known program. */
