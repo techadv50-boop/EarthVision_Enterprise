@@ -296,6 +296,19 @@ function contiguousRanges(flags: Flag[], pred: (f: Flag) => boolean): { a: numbe
   return ranges;
 }
 
+/** One overflight is one pass. A few minutes of dropout is not a second satellite. */
+const SAME_PASS_GAP_MS = 15 * 60_000;
+
+function mergeSameOverflight(flags: Flag[], windows: { a: number; b: number }[]): { a: number; b: number }[] {
+  const merged: { a: number; b: number }[] = [];
+  for (const win of windows) {
+    const prev = merged[merged.length - 1];
+    if (prev && flags[win.a].ms - flags[prev.b].ms <= SAME_PASS_GAP_MS) prev.b = win.b;
+    else merged.push({ a: win.a, b: win.b });
+  }
+  return merged;
+}
+
 function buildTrack(
   satrec: SatRec,
   startMs: number,
@@ -512,7 +525,7 @@ export function computePasses(
     }
 
     // Report only imaging-eligible AOI intersections; draw each as a pole-to-pole pass.
-    const imagingWindows = contiguousRanges(flags, (f) => f.imaging);
+    const imagingWindows = mergeSameOverflight(flags, contiguousRanges(flags, (f) => f.imaging));
     let satPass = 0;
     let skippedNight = 0;
     let skippedGeometry = 0;
