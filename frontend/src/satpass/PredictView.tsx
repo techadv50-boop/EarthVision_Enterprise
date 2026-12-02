@@ -12,6 +12,7 @@ import {
 import { aoiLayerApi, geoApi, satelliteApi, type AoiLayerDetail, type TleResult } from '@/services/api';
 import type { TrackedSat } from './SatPassMap';
 import PredictMap, { type AoiDrawMode } from './PredictMap';
+import type { MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor } from './predict/catalog';
@@ -41,11 +42,25 @@ import {
   formatUtc,
 } from './predict/time';
 import {
+  AOI_COLORS,
   type PredictResult,
   type PredictSatellite,
   type PredictTarget,
   type SatelliteKind,
 } from './predict/types';
+
+function aoiSlug(name: string) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18) || 'aoi';
+}
+
+function tagResult(out: PredictResult, name: string): PredictResult {
+  const slug = aoiSlug(name);
+  return {
+    warnings: out.warnings.map((warning) => `${name}: ${warning}`),
+    passes: out.passes.map((pass) => ({ ...pass, passId: `${slug}-${pass.passId}`, targetName: name })),
+    tracks: out.tracks.map((track) => ({ ...track, passId: `${slug}-${track.passId}` })),
+  };
+}
 
 function parseTleBlock(text: string): { name: string | null; line1: string; line2: string } | null {
   const lines = text
@@ -68,9 +83,13 @@ const DEFAULT_PREDICT_TZ = 'Asia/Karachi';
 export default function PredictView({
   trackedSats,
   layersEpoch = 0,
+  notes = [],
+  onNotes,
 }: {
   trackedSats: TrackedSat[];
   layersEpoch?: number;
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
 }) {
   const tzDefault = DEFAULT_PREDICT_TZ;
 
@@ -80,7 +99,7 @@ export default function PredictView({
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeHits, setPlaceHits] = useState<PlaceHit[]>([]);
   const [bufferKm, setBufferKm] = useState(DEFAULT_TARGET_BUFFER_KM);
-  const [target, setTarget] = useState<PredictTarget | null>(null);
+  const [targets, setTargets] = useState<PredictTarget[]>([]);
   const [fileNote, setFileNote] = useState('');
   const [layerId, setLayerId] = useState<number | null>(null);
   const [layerDetail, setLayerDetail] = useState<AoiLayerDetail | null>(null);
@@ -164,15 +183,24 @@ export default function PredictView({
   };
 
   const exportMap = async () => {
-    if (!target) {
+    if (!targets.length) {
       setError('Set a target AOI before exporting the map.');
       return;
     }
+    const exportTarget: PredictTarget =
+      targets.length === 1
+        ? targets[0]
+        : {
+            ...targets[0],
+            name: targets.map((item) => item.name).join(' · '),
+            kind: 'area',
+            geometry: { type: 'GeometryCollection', geometries: targets.map((item) => item.geometry) },
+          };
     setError('');
     setMapExporting(true);
     try {
       await downloadAoiMapPng({
-        target,
+        target: exportTarget,
         result: result
           ? { ...result, tracks: result.tracks.map((track) => trackAsDisplayed(track, aoiPassesOnly)) }
           : result,
@@ -265,12 +293,33 @@ export default function PredictView({
     setResult(null);
   };
 
-  const applyTarget = (t: PredictTarget) => {
+  const applyTarget = (t: PredictTarget, how: 'upsert' | 'add' = 'upsert') => {
     setError('');
     setLat(t.lat.toFixed(5));
     setLon(t.lon.toFixed(5));
     setPlace(t.name);
-    setTarget(t);
+    setTargets((prev) => {
+      if (how === 'add') {
+        const base = t.name || 'Drawn AOI';
+        let name = base;
+        if (prev.some((item) => item.name === name)) {
+          let n = 2;
+          while (prev.some((item) => item.name === `${base} ${n}`)) n += 1;
+          name = `${base} ${n}`;
+        }
+        return [...prev, { ...t, name }];
+      }
+      const idx = prev.findIndex((item) => item.name === t.name);
+      if (idx === -1) return [...prev, t];
+      const next = prev.slice();
+      next[idx] = t;
+      return next;
+    });
+  };
+
+  const removeTarget = (name: string) => {
+    setTargets((prev) => prev.filter((item) => item.name !== name));
+    setResult(null);
   };
 
   const applyPoint = (la: number, lo: number, name: string) => {
@@ -289,13 +338,8 @@ export default function PredictView({
   const applyPointBufferKm = (raw: number) => {
     const next = Math.max(1, Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TARGET_BUFFER_KM);
     setBufferKm(next);
-    if (!target || !isBufferedPointTarget(target)) return;
-    if (target.bufferKm === next) return;
-    applyTarget(rebufferPointTarget(target, next));
+    setTargets((prev) => prev.map((item) => (isBufferedPointTarget(item) ? rebufferPointTarget(item, next) : item)));
     setResult(null);
-    if (target.source === 'map') {
-      setFileNote(`Point drawn on the map · ${next} km AOI`);
-    }
   };
 
   const featuresForIds = (ids: Set<string>, fc: GeoJSON.FeatureCollection | null = libraryGeojson) => {
@@ -310,11 +354,10 @@ export default function PredictView({
     if (!fc) return;
     const feats = featuresForIds(ids, fc);
     if (!feats.length) {
-      if (target?.source === 'layer') {
-        setTarget(null);
-        setFileNote('');
-        setResult(null);
-      }
+      const layerName = layerDetail?.name || 'Layer AOI';
+      setTargets((prev) => prev.filter((item) => item.name !== layerName));
+      setFileNote('');
+      setResult(null);
       if (ids.size) setError('Select one or more districts or cities from the library layer.');
       return;
     }
@@ -354,11 +397,10 @@ export default function PredictView({
 
   const clearLayerSelection = () => {
     setSelectedFeatureIds(new Set());
-    if (target?.source === 'layer') {
-      setTarget(null);
-      setFileNote('');
-      setResult(null);
-    }
+    const layerName = layerDetail?.name || 'Layer AOI';
+    setTargets((prev) => prev.filter((item) => item.name !== layerName));
+    setFileNote('');
+    setResult(null);
   };
 
   const exportSelectedAoiZip = async () => {
@@ -385,7 +427,7 @@ export default function PredictView({
   };
 
   const applyDrawnAoi = (t: PredictTarget) => {
-    applyTarget({ ...t, source: 'map' });
+    applyTarget({ ...t, source: 'map' }, 'add');
     setPlaceQuery('');
     setFileNote(
       t.kind === 'area' && t.bufferKm == null
@@ -398,7 +440,7 @@ export default function PredictView({
   };
 
   const clearTarget = () => {
-    setTarget(null);
+    setTargets([]);
     setLat('');
     setLon('');
     setPlace('');
@@ -603,36 +645,31 @@ export default function PredictView({
 
   const compute = async () => {
     setError('');
-    let t = target;
-    const q = placeQuery.trim();
-    const keepExactPolygon =
-      t != null &&
-      (t.source === 'layer' ||
-        t.source === 'upload' ||
-        (!isBufferedPointTarget(t) && t.geometry?.type !== 'Point'));
-    if (keepExactPolygon) {
-      /* keep the drawn/uploaded polygon — never replace it with a buffered centroid */
-    } else if (t && isBufferedPointTarget(t)) {
-      t = rebufferPointTarget(t, bufferKm);
-      applyTarget(t);
-    } else if (q) {
-      const hits = await searchPlace(q);
-      if (!hits || !hits.length) return;
-      t = targetFromPlace(hits[0], bufferKm);
-      applyTarget(t);
-    } else {
-      const la = Number(lat);
-      const lo = Number(lon);
-      if (!Number.isFinite(la) || !Number.isFinite(lo) || la < -90 || la > 90 || lo < -180 || lo > 180) {
-        setError('Enter a valid latitude and longitude, or upload KML/shapefile.');
+    let list = targets.map((item) => (isBufferedPointTarget(item) ? rebufferPointTarget(item, bufferKm) : item));
+    if (!list.length) {
+      const q = placeQuery.trim();
+      let created: PredictTarget | null = null;
+      if (q) {
+        const hits = await searchPlace(q);
+        if (!hits || !hits.length) return;
+        created = targetFromPlace(hits[0], bufferKm);
+      } else {
+        const la = Number(lat);
+        const lo = Number(lon);
+        if (!Number.isFinite(la) || !Number.isFinite(lo) || la < -90 || la > 90 || lo < -180 || lo > 180) {
+          setError('Add an area, or enter a valid latitude and longitude.');
+          return;
+        }
+        created = targetFromLatLon(la, lo, place || 'Point', bufferKm);
+      }
+      if (!created) {
+        setError('Set a target location or upload a polygon.');
         return;
       }
-      t = targetFromLatLon(la, lo, place || 'Point', bufferKm);
-      setTarget(t);
-    }
-    if (!t) {
-      setError('Set a target location or upload a polygon.');
-      return;
+      list = [created];
+      applyTarget(created);
+    } else {
+      setTargets(list);
     }
     if (!sats.length) {
       setError('Add at least one satellite TLE.');
@@ -642,32 +679,47 @@ export default function PredictView({
       setError('Select a start date, an end date, and the times.');
       return;
     }
-    const usedTarget = t;
     const startUtc = dateFromLocalInput(startLocal, timeZone);
     const endUtc = dateFromLocalInput(endLocal, timeZone);
     if (endUtc.getTime() <= startUtc.getTime()) {
       setError('The end time must be after the start time.');
       return;
     }
+    const options = {
+      startUtc,
+      endUtc,
+      timeZone,
+      labelIntervalMin: labelMin,
+      allowFallback,
+      fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
+      agility: agile
+        ? {
+            enabled: true,
+            leftDeg: Math.min(70, Math.max(0, lookLeft || 0)),
+            rightDeg: Math.min(70, Math.max(0, lookRight || 0)),
+          }
+        : { enabled: false, leftDeg: 0, rightDeg: 0 },
+    };
+    const areas = list;
     setComputing(true);
     window.setTimeout(() => {
       try {
-        const out = computePasses(sats, usedTarget, {
-          startUtc,
-          endUtc,
-          timeZone,
-          labelIntervalMin: labelMin,
-          allowFallback,
-          fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
-          agility: agile
-            ? {
-                enabled: true,
-                leftDeg: Math.min(70, Math.max(0, lookLeft || 0)),
-                rightDeg: Math.min(70, Math.max(0, lookRight || 0)),
-              }
-            : { enabled: false, leftDeg: 0, rightDeg: 0 },
+        const parts = areas.map((area) => {
+          try {
+            return tagResult(computePasses(sats, area, options), area.name);
+          } catch (err) {
+            return {
+              warnings: [`${area.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`],
+              passes: [],
+              tracks: [],
+            };
+          }
         });
-        setResult(out);
+        setResult({
+          warnings: parts.flatMap((part) => part.warnings),
+          passes: parts.flatMap((part) => part.passes),
+          tracks: parts.flatMap((part) => part.tracks),
+        });
         setHiddenSats(new Set());
         setHiddenPasses(new Set());
         setView('map');
@@ -791,23 +843,22 @@ export default function PredictView({
               >
                 <Pentagon className="h-3.5 w-3.5" /> Draw polygon
               </button>
-              {target ? (
+              {targets.length ? (
                 <button
                   onClick={clearTarget}
                   className="inline-flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-[11px] text-gray-400 ring-1 ring-white/10 hover:bg-white/10 hover:text-red-300"
                 >
-                  Clear AOI
+                  Clear AOIs
                 </button>
               ) : null}
             </div>
             <p className="mt-1 text-[10px] text-gray-500">
-              Place a point or polygon anywhere on the globe. Points use the {bufferKm} km buffer.
-              Polygons stay exactly as drawn.
+              Each point or polygon is added as its own area. Compute runs them separately. Event marks on the map are not areas.
             </p>
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Area levels</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Level 0 is the whole country, level 1 provinces, level 2 districts. Click a shape to use it as the AOI.
+                Level 0 is the whole country, level 1 provinces, level 2 districts. Click a shape to add it as another AOI.
                 Pakistan includes Kashmir.
               </p>
               <div className="mt-1 flex flex-wrap gap-1">
@@ -879,19 +930,32 @@ export default function PredictView({
               </label>
             </div>
             {fileNote && <p className="mt-1 text-[11px] text-emerald-400">{fileNote}</p>}
-            {target && (
-              <p className="mt-1 text-[11px] text-gray-500">
-                Target: {target.name} ({target.kind}
-                {target.bufferKm ? ` · ${target.bufferKm} km buffer` : ''}
-                {target.source === 'upload'
-                  ? ' · uploaded polygon'
-                  : target.source === 'map'
-                    ? ' · drawn on map'
-                    : target.source === 'layer'
-                      ? ' · library district/city'
-                      : ''}
-                ) {target.lat.toFixed(4)}, {target.lon.toFixed(4)}
-              </p>
+            {targets.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {targets.map((item, index) => {
+                  const rows = result?.passes.filter((pass) => pass.targetName === item.name) ?? [];
+                  const satellites = new Set(rows.map((pass) => pass.satelliteName)).size;
+                  return (
+                    <li key={item.name} className="flex items-center gap-2 text-[11px]">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: AOI_COLORS[index % AOI_COLORS.length] }}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-gray-200" title={item.name}>
+                        {item.name}
+                      </span>
+                      {result ? (
+                        <span className="shrink-0 text-gray-500">
+                          {rows.length} passes · {satellites} sat
+                        </span>
+                      ) : null}
+                      <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
+                        Remove
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </section>
 
@@ -1330,7 +1394,7 @@ export default function PredictView({
           </button>
           <button
             onClick={() => void exportMap()}
-            disabled={mapExporting || !target}
+            disabled={mapExporting || !targets.length}
             className="inline-flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-40"
           >
             <ImageDown className="h-3.5 w-3.5" />
@@ -1340,11 +1404,17 @@ export default function PredictView({
         </div>
         <div className="relative z-0 min-h-0 flex-1">
           {view === 'report' ? (
-            <PredictReport passes={result?.passes || []} timeZone={timeZone} />
+            <PredictReport
+              passes={result?.passes || []}
+              timeZone={timeZone}
+              areas={targets.map((item) => item.name)}
+            />
           ) : (
             <>
               <PredictMap
-                target={target}
+                targets={targets}
+                notes={notes}
+                onNotes={onNotes}
                 result={result}
                 hiddenSats={hiddenSats}
                 hiddenPasses={hiddenPasses}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import HistoryMap from './HistoryMap';
+import type { MapNote } from './mapNotes';
 import {
   countryFeatures,
   dragBoundaryPayload,
@@ -69,7 +70,15 @@ function BoundaryRow({
   );
 }
 
-export default function HistoryView({ trackedSats = [] }: { trackedSats?: TrackedSat[] }) {
+export default function HistoryView({
+  trackedSats = [],
+  notes = [],
+  onNotes,
+}: {
+  trackedSats?: TrackedSat[];
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
+}) {
   const [catalog, setCatalog] = useState<ActiveSat[] | null>(null);
   const [catalogNote, setCatalogNote] = useState('');
   const [catalogError, setCatalogError] = useState('');
@@ -940,6 +949,8 @@ export default function HistoryView({ trackedSats = [] }: { trackedSats?: Tracke
               if (payload) addPieces([{ name: payload.name, geometry: payload.geometry, source: 'boundary' }]);
             }}
             onDropFiles={(files) => void onFiles(files)}
+            notes={notes}
+            onNotes={onNotes}
           />
         </div>
         <div className="shrink-0 border-t border-white/10 bg-gray-950 px-4 py-3">

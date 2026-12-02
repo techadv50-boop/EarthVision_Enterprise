@@ -1,0 +1,319 @@
+import { useEffect, useRef, useState } from 'react';
+import L from 'leaflet';
+
+export interface MapNote {
+  id: string;
+  name: string;
+  color: string;
+  weight: number;
+  geometry: GeoJSON.Point | GeoJSON.LineString | GeoJSON.Polygon;
+}
+
+export const NOTE_COLORS = ['#f87171', '#fb923c', '#facc15', '#4ade80', '#38bdf8', '#c084fc', '#ffffff'];
+export const NOTE_WEIGHTS = [1, 2, 4, 8];
+
+export type NoteTool = 'off' | 'point' | 'line' | 'polygon';
+
+function noteId() {
+  return `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function EventToolbar({
+  tool,
+  onTool,
+  color,
+  onColor,
+  weight,
+  onWeight,
+  name,
+  onName,
+  notes,
+  onDelete,
+  onFinish,
+  canFinish = false,
+  suspended = false,
+}: {
+  tool: NoteTool;
+  onTool: (tool: NoteTool) => void;
+  color: string;
+  onColor: (color: string) => void;
+  weight: number;
+  onWeight: (weight: number) => void;
+  name: string;
+  onName: (name: string) => void;
+  notes: MapNote[];
+  onDelete: (id: string) => void;
+  onFinish?: () => void;
+  canFinish?: boolean;
+  suspended?: boolean;
+}) {
+  const active = (id: NoteTool) =>
+    tool === id ? 'bg-amber-400 text-black' : 'bg-white/5 text-gray-200 hover:bg-white/10';
+  return (
+    <div className="pointer-events-auto absolute bottom-3 left-3 z-[1200] w-[280px] max-w-[calc(100%-1.5rem)] rounded-lg bg-gray-950/92 p-2 text-[11px] text-gray-200 shadow-lg ring-1 ring-white/15">
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <span className="font-semibold uppercase tracking-wide text-amber-200">Event</span>
+        <span className="text-[10px] text-gray-500">Not used by Predict</span>
+      </div>
+      <div className="flex flex-wrap gap-1">
+        {(
+          [
+            ['off', 'Pan'],
+            ['point', 'Mark'],
+            ['line', 'Line'],
+            ['polygon', 'Area'],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} type="button" onClick={() => onTool(id)} className={`rounded px-2 py-0.5 ${active(id)}`}>
+            {label}
+          </button>
+        ))}
+        {canFinish ? (
+          <button type="button" onClick={onFinish} className="rounded bg-amber-500 px-2 py-0.5 font-medium text-black">
+            Finish
+          </button>
+        ) : null}
+      </div>
+      <div className="mt-1.5 flex items-center gap-1">
+        {NOTE_COLORS.map((swatch) => (
+          <button
+            key={swatch}
+            type="button"
+            aria-label={swatch}
+            onClick={() => onColor(swatch)}
+            className="h-4 w-4 rounded-full ring-2 ring-offset-1 ring-offset-gray-950"
+            style={{ background: swatch, boxShadow: color === swatch ? '0 0 0 2px #fff' : undefined }}
+          />
+        ))}
+      </div>
+      <div className="mt-1.5 flex items-center gap-1">
+        <span className="text-gray-500">Thickness</span>
+        {NOTE_WEIGHTS.map((value) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => onWeight(value)}
+            className={`rounded px-1.5 py-0.5 ${weight === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
+          >
+            {value}
+          </button>
+        ))}
+      </div>
+      <input
+        value={name}
+        onChange={(event) => onName(event.target.value)}
+        placeholder="Event name"
+        className="mt-1.5 w-full rounded bg-gray-900 px-2 py-1 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
+      />
+      {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
+      {tool !== 'off' && !suspended ? (
+        <p className="mt-1 text-[10px] text-gray-400">
+          {tool === 'point' ? 'Click the map to drop a mark.' : 'Click each point. Double-click or Finish to keep it.'}
+        </p>
+      ) : null}
+      {notes.length > 0 ? (
+        <ul className="mt-1.5 max-h-28 space-y-0.5 overflow-y-auto">
+          {notes.map((note) => (
+            <li key={note.id} className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: note.color }} />
+              <span className="min-w-0 flex-1 truncate">{note.name}</span>
+              <span className="text-[10px] text-gray-500">{note.weight}px</span>
+              <button type="button" onClick={() => onDelete(note.id)} className="text-gray-400 hover:text-red-300">
+                Delete
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function drawNote(note: MapNote): L.Layer {
+  const tip = { permanent: true, direction: 'top' as const, className: 'satpass-note-tip', offset: [0, -6] as [number, number] };
+  if (note.geometry.type === 'Point') {
+    const [lon, lat] = note.geometry.coordinates;
+    return L.circleMarker([lat, lon], {
+      pane: 'markerPane',
+      radius: 4 + note.weight,
+      color: '#ffffff',
+      weight: 1,
+      fillColor: note.color,
+      fillOpacity: 1,
+    }).bindTooltip(note.name, tip);
+  }
+  if (note.geometry.type === 'LineString') {
+    return L.polyline(
+      note.geometry.coordinates.map(([lon, lat]) => [lat, lon] as [number, number]),
+      { pane: 'overlayPane', color: note.color, weight: note.weight, opacity: 0.95 },
+    ).bindTooltip(note.name, { sticky: true });
+  }
+  return L.polygon(
+    note.geometry.coordinates[0].map(([lon, lat]) => [lat, lon] as [number, number]),
+    {
+      pane: 'overlayPane',
+      color: note.color,
+      weight: note.weight,
+      fillColor: note.color,
+      fillOpacity: 0.18,
+    },
+  ).bindTooltip(note.name, { sticky: true });
+}
+
+export default function MapNotesLayer({
+  map,
+  notes,
+  onChange,
+  suspended = false,
+}: {
+  map: L.Map | null;
+  notes: MapNote[];
+  onChange: (notes: MapNote[]) => void;
+  suspended?: boolean;
+}) {
+  const [tool, setTool] = useState<NoteTool>('off');
+  const [color, setColor] = useState(NOTE_COLORS[0]);
+  const [weight, setWeight] = useState(2);
+  const [name, setName] = useState('');
+  const [draftCount, setDraftCount] = useState(0);
+  const pointsRef = useRef<L.LatLng[]>([]);
+  const draftRef = useRef<L.LayerGroup | null>(null);
+  const notesRef = useRef(notes);
+  const colorRef = useRef(color);
+  const weightRef = useRef(weight);
+  const nameRef = useRef(name);
+  const onChangeRef = useRef(onChange);
+  notesRef.current = notes;
+  colorRef.current = color;
+  weightRef.current = weight;
+  nameRef.current = name;
+  onChangeRef.current = onChange;
+
+  useEffect(() => {
+    if (!map) return;
+    const group = L.layerGroup().addTo(map);
+    for (const note of notes) group.addLayer(drawNote(note));
+    return () => {
+      map.removeLayer(group);
+    };
+  }, [map, notes]);
+
+  useEffect(() => {
+    if (!map) return;
+    const group = L.layerGroup().addTo(map);
+    draftRef.current = group;
+    return () => {
+      map.removeLayer(group);
+      draftRef.current = null;
+    };
+  }, [map]);
+
+  const clearDraft = () => {
+    pointsRef.current = [];
+    draftRef.current?.clearLayers();
+    setDraftCount(0);
+  };
+
+  const paintDraft = () => {
+    const group = draftRef.current;
+    if (!group) return;
+    group.clearLayers();
+    const pts = pointsRef.current;
+    for (const point of pts) {
+      group.addLayer(
+        L.circleMarker(point, {
+          radius: 4,
+          color: '#fff',
+          weight: 1,
+          fillColor: colorRef.current,
+          fillOpacity: 1,
+          interactive: false,
+        }),
+      );
+    }
+    if (pts.length >= 2) {
+      group.addLayer(L.polyline(pts, { color: colorRef.current, weight: weightRef.current, dashArray: '4 4', interactive: false }));
+    }
+    setDraftCount(pts.length);
+  };
+
+  const commit = (geometry: MapNote['geometry']) => {
+    const label = nameRef.current.trim() || `Event ${notesRef.current.length + 1}`;
+    const note: MapNote = {
+      id: noteId(),
+      name: label,
+      color: colorRef.current,
+      weight: weightRef.current,
+      geometry,
+    };
+    onChangeRef.current([...notesRef.current, note]);
+    clearDraft();
+    setTool('off');
+    setName('');
+  };
+
+  const finish = () => {
+    const pts = pointsRef.current;
+    if (tool === 'line') {
+      if (pts.length < 2) return;
+      commit({ type: 'LineString', coordinates: pts.map((point) => [point.lng, point.lat]) });
+      return;
+    }
+    if (tool === 'polygon') {
+      if (pts.length < 3) return;
+      const ring = pts.map((point) => [point.lng, point.lat] as [number, number]);
+      ring.push(ring[0]);
+      commit({ type: 'Polygon', coordinates: [ring] });
+    }
+  };
+
+  const capturing = tool !== 'off' && !suspended && Boolean(map);
+
+  return (
+    <>
+      {capturing ? (
+        <div
+          className="absolute inset-0 z-[900] cursor-crosshair"
+          onClick={(event) => {
+            if (!map) return;
+            const at = map.mouseEventToLatLng(event.nativeEvent);
+            if (tool === 'point') {
+              commit({ type: 'Point', coordinates: [at.lng, at.lat] });
+              return;
+            }
+            pointsRef.current = [...pointsRef.current, at];
+            paintDraft();
+          }}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            finish();
+          }}
+          onWheel={(event) => {
+            if (!map) return;
+            event.preventDefault();
+            const next = map.getZoom() + (event.deltaY > 0 ? -1 : 1);
+            map.setZoomAround(map.mouseEventToLatLng(event.nativeEvent), next);
+          }}
+        />
+      ) : null}
+      <EventToolbar
+        tool={tool}
+        onTool={(next) => {
+          clearDraft();
+          setTool(next);
+        }}
+        color={color}
+        onColor={setColor}
+        weight={weight}
+        onWeight={setWeight}
+        name={name}
+        onName={setName}
+        notes={notes}
+        onDelete={(id) => onChange(notes.filter((note) => note.id !== id))}
+        onFinish={finish}
+        canFinish={(tool === 'line' && draftCount >= 2) || (tool === 'polygon' && draftCount >= 3)}
+        suspended={suspended}
+      />
+    </>
+  );
+}

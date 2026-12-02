@@ -31,6 +31,8 @@ export const DEFAULT_SENSOR: SensorParams = {
   minElevationDeg: 10,
 };
 
+export const AOI_COLORS = ['#fbbf24', '#38bdf8', '#f472b6', '#a3e635', '#c084fc', '#fb7185'];
+
 export interface PredictTarget {
   kind: 'point' | 'area';
   name: string;

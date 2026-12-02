@@ -20,6 +20,7 @@ import SatPassLayersModal from './SatPassLayersModal';
 import PredictView from './PredictView';
 import WatchView from './WatchView';
 import HistoryView from './HistoryView';
+import type { MapNote } from './mapNotes';
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
@@ -91,6 +92,7 @@ function parseTleBlock(text: string): { name: string | null; line1: string; line
 
 export default function SatPassPage() {
   const [mode, setMode] = useState<'track' | 'predict' | 'watch' | 'history'>('predict');
+  const [notes, setNotes] = useState<MapNote[]>([]);
   const [sats, setSats] = useState<TrackedSat[]>([]);
   const [states, setStates] = useState<Record<number, SatState>>({});
   const [focusId, setFocusId] = useState<number | null>(null);
@@ -315,11 +317,17 @@ export default function SatPassPage() {
       </header>
 
       {mode === 'predict' ? (
-        <PredictView key={user?.id ?? 'predict'} trackedSats={sats} layersEpoch={layersEpoch} />
+        <PredictView
+          key={user?.id ?? 'predict'}
+          trackedSats={sats}
+          layersEpoch={layersEpoch}
+          notes={notes}
+          onNotes={setNotes}
+        />
       ) : mode === 'watch' ? (
-        <WatchView />
+        <WatchView notes={notes} onNotes={setNotes} />
       ) : mode === 'history' ? (
-        <HistoryView trackedSats={sats} />
+        <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Control panel (sidebar) */}
@@ -551,6 +559,8 @@ export default function SatPassPage() {
           onStates={handleStates}
           focusId={focusId}
           showVisibility={showVisibility}
+          notes={notes}
+          onNotes={setNotes}
         />
       </div>
         </div>

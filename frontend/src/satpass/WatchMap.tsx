@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
+import MapNotesLayer, { type MapNote } from './mapNotes';
 import { destinationPoint } from './predict/footprint';
 import { haversineKm } from './predict/geometry';
 import type { WatchHit } from './watch/scan';
@@ -51,6 +52,8 @@ interface Props {
   onHighlight: (group: MarkerGroup) => void;
   showNational: boolean;
   scanning: boolean;
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
 }
 
 function featureName(feature: GeoJSON.Feature | undefined): string {
@@ -99,9 +102,12 @@ export default function WatchMap({
   onHighlight,
   showNational,
   scanning,
+  notes = [],
+  onNotes,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
   const areasRef = useRef<L.GeoJSON | null>(null);
   const marksRef = useRef<L.LayerGroup | null>(null);
   const tracksRef = useRef<L.LayerGroup | null>(null);
@@ -206,6 +212,7 @@ export default function WatchMap({
     };
     legend.addTo(map);
     addBaseMap(map);
+    setLeafletMap(map);
     setReady(true);
     const invalidate = () => map.invalidateSize();
     const t1 = window.setTimeout(invalidate, 50);
@@ -218,6 +225,7 @@ export default function WatchMap({
       ro.disconnect();
       map.remove();
       mapRef.current = null;
+      setLeafletMap(null);
       areasRef.current = null;
       tracksRef.current = null;
       motionRef.current = null;
@@ -459,5 +467,10 @@ export default function WatchMap({
     }
   }, [hits, trackedKeys, highlight, showNational, ready]);
 
-  return <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />;
+  return (
+    <>
+      <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
+      <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} />
+    </>
+  );
 }

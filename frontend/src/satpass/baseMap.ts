@@ -1,4 +1,5 @@
 import L from 'leaflet';
+import { LANDMARKS } from './landmarks';
 
 const OCEANS: { name: string; lat: number; lon: number }[] = [
   { name: 'NORTH PACIFIC OCEAN', lat: 25, lon: -160 },
@@ -36,9 +37,57 @@ export function ensureBaseMapPanes(map: L.Map) {
   if (marker) marker.style.zIndex = '600';
 }
 
-/** Offline Natural Earth countries + labels used by Track and Predict maps. */
+function landmarkIcon(name: string, kind: 'city' | 'port') {
+  const style =
+    kind === 'port'
+      ? 'color:#67e8f9;font:600 10px Inter,sans-serif;text-shadow:0 1px 2px #000'
+      : 'color:#fde68a;font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000';
+  const text = kind === 'port' ? `● ${name}` : name;
+  return textIcon(text, style);
+}
+
+function portCovers(mark: { lat: number; lon: number; kind: 'city' | 'port' }, zoom: number) {
+  if (mark.kind !== 'city' || zoom < 4) return false;
+  return LANDMARKS.some(
+    (port) =>
+      port.kind === 'port' && Math.abs(port.lat - mark.lat) < 0.7 && Math.abs(port.lon - mark.lon) < 0.7,
+  );
+}
+
+/** Cities from the wide view. Ports replace a nearby city once the coastline is close. */
+export function addLandmarks(map: L.Map) {
+  ensureBaseMapPanes(map);
+  const layer = L.layerGroup().addTo(map);
+  const items = LANDMARKS.map((mark) => ({
+    mark,
+    marker: L.marker([mark.lat, mark.lon], {
+      pane: 'basemapLabelsPane',
+      interactive: false,
+      keyboard: false,
+      icon: landmarkIcon(mark.name, mark.kind),
+    }).addTo(layer),
+  }));
+  const paint = () => {
+    if (!map.getContainer()?.isConnected) return;
+    const zoom = map.getZoom();
+    for (const item of items) {
+      const el = item.marker.getElement();
+      if (!el) continue;
+      el.style.display = zoom < item.mark.minZoom || portCovers(item.mark, zoom) ? 'none' : '';
+    }
+  };
+  map.whenReady(() => {
+    paint();
+    window.requestAnimationFrame(paint);
+  });
+  map.on('zoomend', paint);
+  map.on('unload', () => map.off('zoomend', paint));
+}
+
+/** Offline Natural Earth countries + labels used by Track, Predict, and Who is overhead. */
 export function addBaseMap(map: L.Map) {
   ensureBaseMapPanes(map);
+  addLandmarks(map);
   fetch('/world-countries-110m.txt')
     .then((r) => r.json())
     .then((geo: GeoJSON.FeatureCollection) => {

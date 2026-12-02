@@ -3,6 +3,8 @@ import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { readBoundaryPayload, shiftGeometry } from './history/areas';
 import type { DrawTool, HistoryArea, HistoryMotion, HistoryPath } from './history/types';
+import { LANDMARKS } from './landmarks';
+import { EventToolbar, type MapNote, type NoteTool } from './mapNotes';
 import { centroidOfGeometry, geodesicCirclePolygon, haversineKm } from './predict/geometry';
 import { COUNTRY_MARKER } from './watch/details';
 
@@ -21,6 +23,8 @@ interface Props {
   onAreaMoved: (id: string, geometry: GeoJSON.Geometry) => void;
   onDropText: (text: string) => void;
   onDropFiles: (files: FileList) => void;
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
 }
 
 const IMAGERY =
@@ -158,6 +162,8 @@ export default function HistoryMap({
   onAreaMoved,
   onDropText,
   onDropFiles,
+  notes = [],
+  onNotes,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
@@ -175,6 +181,24 @@ export default function HistoryMap({
   onAreaMovedRef.current = onAreaMoved;
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState('');
+  const [eventTool, setEventTool] = useState<NoteTool>('off');
+  const [eventColor, setEventColor] = useState('#f87171');
+  const [eventWeight, setEventWeight] = useState(2);
+  const [eventName, setEventName] = useState('');
+  const [eventDraft, setEventDraft] = useState<[number, number][]>([]);
+  const eventToolRef = useRef<NoteTool>('off');
+  const eventColorRef = useRef(eventColor);
+  const eventWeightRef = useRef(eventWeight);
+  const eventNameRef = useRef(eventName);
+  const notesRef = useRef(notes);
+  const onNotesRef = useRef(onNotes);
+  const finishEventRef = useRef<(() => void) | null>(null);
+  eventToolRef.current = eventTool;
+  eventColorRef.current = eventColor;
+  eventWeightRef.current = eventWeight;
+  eventNameRef.current = eventName;
+  notesRef.current = notes;
+  onNotesRef.current = onNotes;
 
   useEffect(() => {
     if (!containerRef.current || viewerRef.current) return;
@@ -218,6 +242,33 @@ export default function HistoryMap({
     viewer.clock.shouldAnimate = false;
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
     frameEarth(viewer, 0);
+    for (const mark of LANDMARKS) {
+      viewer.entities.add({
+        id: `landmark:${mark.kind}:${mark.name}`,
+        position: Cesium.Cartesian3.fromDegrees(mark.lon, mark.lat, 12_000),
+        point:
+          mark.kind === 'port'
+            ? {
+                pixelSize: 6,
+                color: Cesium.Color.fromCssColorString('#67e8f9'),
+                outlineColor: Cesium.Color.BLACK,
+                outlineWidth: 1,
+                distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, mark.maxDistance),
+              }
+            : undefined,
+        label: {
+          text: mark.name,
+          font: mark.kind === 'port' ? '11px sans-serif' : '13px sans-serif',
+          fillColor: Cesium.Color.fromCssColorString(mark.kind === 'port' ? '#a5f3fc' : '#fde68a'),
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          pixelOffset: new Cesium.Cartesian2(mark.kind === 'port' ? 8 : 0, 0),
+          horizontalOrigin: mark.kind === 'port' ? Cesium.HorizontalOrigin.LEFT : Cesium.HorizontalOrigin.CENTER,
+          distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, mark.maxDistance),
+        },
+      });
+    }
     viewerRef.current = viewer;
     setReady(true);
 
@@ -295,6 +346,7 @@ export default function HistoryMap({
     finishDrawRef.current = closePolygon;
 
     handler.setInputAction((event: { position: Cesium.Cartesian2 }) => {
+      if (eventToolRef.current !== 'off') return;
       if (drawToolRef.current !== 'polygon') return;
       const here = pickLonLat(viewer, event.position);
       if (!here) return;
@@ -315,6 +367,7 @@ export default function HistoryMap({
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
     handler.setInputAction((event: { position: Cesium.Cartesian2 }) => {
+      if (eventToolRef.current !== 'off') return;
       const tool = drawToolRef.current;
       const here = pickLonLat(viewer, event.position);
       if (tool === 'polygon') return;
@@ -549,6 +602,149 @@ export default function HistoryMap({
     for (const entity of drop) viewer.entities.remove(entity);
   }, [motions, ready]);
 
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
+    removeByPrefix(viewer, 'note:');
+    for (const note of notes) {
+      const color = Cesium.Color.fromCssColorString(note.color);
+      if (note.geometry.type === 'Point') {
+        const [lon, lat] = note.geometry.coordinates;
+        viewer.entities.add({
+          id: `note:${note.id}`,
+          position: Cesium.Cartesian3.fromDegrees(lon, lat, 30_000),
+          point: {
+            pixelSize: 8 + note.weight,
+            color,
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 1,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+          label: {
+            text: note.name,
+            font: '13px sans-serif',
+            fillColor: color,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            pixelOffset: new Cesium.Cartesian2(0, -16),
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+        });
+        continue;
+      }
+      const positions =
+        note.geometry.type === 'LineString'
+          ? note.geometry.coordinates.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat, 30_000))
+          : (() => {
+              const ring = ringPositions(note.geometry.coordinates[0]).map((position) => {
+                const cartographic = Cesium.Cartographic.fromCartesian(position);
+                return Cesium.Cartesian3.fromRadians(cartographic.longitude, cartographic.latitude, 30_000);
+              });
+              if (ring.length) ring.push(ring[0]);
+              return ring;
+            })();
+      viewer.entities.add({
+        id: `note:${note.id}`,
+        polyline: {
+          positions,
+          width: note.weight,
+          material: color,
+          clampToGround: false,
+        },
+      });
+      if (note.geometry.type === 'Polygon') {
+        const parts = hierarchies(note.geometry);
+        parts.forEach((hierarchy, index) => {
+          viewer.entities.add({
+            id: `note:${note.id}:fill:${index}`,
+            polygon: {
+              hierarchy,
+              material: color.withAlpha(0.28),
+              outline: false,
+            },
+          });
+        });
+      }
+      const center = centroidOfGeometry(note.geometry);
+      if (center) {
+        viewer.entities.add({
+          id: `note:${note.id}:label`,
+          position: Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 40_000),
+          label: {
+            text: note.name,
+            font: '13px sans-serif',
+            fillColor: color,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+        });
+      }
+    }
+    if (eventDraft.length >= 2) {
+      viewer.entities.add({
+        id: 'note:draft',
+        polyline: {
+          positions: eventDraft.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat, 40_000)),
+          width: eventWeight,
+          material: Cesium.Color.fromCssColorString(eventColor),
+        },
+      });
+    }
+  }, [notes, eventDraft, eventColor, eventWeight, ready]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || !ready || eventTool === 'off' || drawTool) return;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    const points: { lon: number; lat: number }[] = [];
+    const publish = () => setEventDraft(points.map((point) => [point.lon, point.lat]));
+    const commit = (geometry: MapNote['geometry']) => {
+      const label = eventNameRef.current.trim() || `Event ${notesRef.current.length + 1}`;
+      const note: MapNote = {
+        id: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        name: label,
+        color: eventColorRef.current,
+        weight: eventWeightRef.current,
+        geometry,
+      };
+      onNotesRef.current?.([...notesRef.current, note]);
+      points.length = 0;
+      setEventDraft([]);
+      setEventTool('off');
+      setEventName('');
+    };
+    const finish = () => {
+      const tool = eventToolRef.current;
+      if (tool === 'line' && points.length >= 2) {
+        commit({ type: 'LineString', coordinates: points.map((point) => [point.lon, point.lat]) });
+      } else if (tool === 'polygon' && points.length >= 3) {
+        const ring = points.map((point) => [point.lon, point.lat] as [number, number]);
+        ring.push(ring[0]);
+        commit({ type: 'Polygon', coordinates: [ring] });
+      }
+    };
+    finishEventRef.current = finish;
+    handler.setInputAction((event: { position: Cesium.Cartesian2 }) => {
+      const here = pickLonLat(viewer, event.position);
+      if (!here) return;
+      if (eventToolRef.current === 'point') {
+        commit({ type: 'Point', coordinates: [here.lon, here.lat] });
+        return;
+      }
+      points.push(here);
+      publish();
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+    handler.setInputAction(() => finish(), Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+    return () => {
+      handler.destroy();
+      finishEventRef.current = null;
+      setEventDraft([]);
+    };
+  }, [ready, eventTool, drawTool]);
+
   const legend: [string, string, number][] = [
     ['Pakistan', COUNTRY_MARKER.pakistan, pakistan],
     ['India', COUNTRY_MARKER.india, india],
@@ -597,6 +793,24 @@ export default function HistoryMap({
       >
         Globe
       </button>
+      <EventToolbar
+        tool={eventTool}
+        onTool={(next) => {
+          setEventDraft([]);
+          setEventTool(next);
+        }}
+        color={eventColor}
+        onColor={setEventColor}
+        weight={eventWeight}
+        onWeight={setEventWeight}
+        name={eventName}
+        onName={setEventName}
+        notes={notes}
+        onDelete={(id) => onNotes?.(notes.filter((note) => note.id !== id))}
+        onFinish={() => finishEventRef.current?.()}
+        canFinish={(eventTool === 'line' && eventDraft.length >= 2) || (eventTool === 'polygon' && eventDraft.length >= 3)}
+        suspended={drawTool != null}
+      />
       {drawTool && (
         <div className="absolute left-3 top-3 z-10 flex items-center gap-2 rounded bg-gray-950/90 px-2 py-1 text-[12px] text-cyan-100 ring-1 ring-cyan-400/40">
           <span>
