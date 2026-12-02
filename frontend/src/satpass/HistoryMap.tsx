@@ -5,7 +5,7 @@ import { readBoundaryPayload, shiftGeometry } from './history/areas';
 import type { DrawTool, HistoryArea, HistoryMotion, HistoryPath } from './history/types';
 import { LANDMARKS } from './landmarks';
 import { EventToolbar, type MapNote, type NoteTool } from './mapNotes';
-import { formatGridDeg, GridButton, gridIsMajor, gridStep, gridTicks, useGridOn } from './mapGrid';
+import { formatCursorDeg, formatGridDeg, GridButton, gridIsMajor, gridStep, gridTicks, useGridOn } from './mapGrid';
 import { centroidOfGeometry, geodesicCirclePolygon, haversineKm } from './predict/geometry';
 import { COUNTRY_MARKER } from './watch/details';
 
@@ -188,6 +188,7 @@ export default function HistoryMap({
   const [eventName, setEventName] = useState('');
   const [eventDraft, setEventDraft] = useState<[number, number][]>([]);
   const [gridOn] = useGridOn();
+  const cursorRef = useRef<HTMLDivElement>(null);
   const eventToolRef = useRef<NoteTool>('off');
   const eventColorRef = useRef(eventColor);
   const eventWeightRef = useRef(eventWeight);
@@ -249,24 +250,26 @@ export default function HistoryMap({
         id: `landmark:${mark.kind}:${mark.name}`,
         position: Cesium.Cartesian3.fromDegrees(mark.lon, mark.lat, 12_000),
         point:
-          mark.kind === 'port'
-            ? {
+          mark.kind === 'city'
+            ? undefined
+            : {
                 pixelSize: 6,
-                color: Cesium.Color.fromCssColorString('#67e8f9'),
+                color: Cesium.Color.fromCssColorString(mark.kind === 'station' ? '#fbbf24' : '#67e8f9'),
                 outlineColor: Cesium.Color.BLACK,
                 outlineWidth: 1,
                 distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, mark.maxDistance),
-              }
-            : undefined,
+              },
         label: {
           text: mark.name,
-          font: mark.kind === 'port' ? '11px sans-serif' : '13px sans-serif',
-          fillColor: Cesium.Color.fromCssColorString(mark.kind === 'port' ? '#a5f3fc' : '#fde68a'),
+          font: mark.kind === 'city' ? '13px sans-serif' : '11px sans-serif',
+          fillColor: Cesium.Color.fromCssColorString(
+            mark.kind === 'station' ? '#fcd34d' : mark.kind === 'port' ? '#a5f3fc' : '#fde68a',
+          ),
           outlineColor: Cesium.Color.BLACK,
           outlineWidth: 3,
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-          pixelOffset: new Cesium.Cartesian2(mark.kind === 'port' ? 8 : 0, 0),
-          horizontalOrigin: mark.kind === 'port' ? Cesium.HorizontalOrigin.LEFT : Cesium.HorizontalOrigin.CENTER,
+          pixelOffset: new Cesium.Cartesian2(mark.kind === 'city' ? 0 : 8, 0),
+          horizontalOrigin: mark.kind === 'city' ? Cesium.HorizontalOrigin.CENTER : Cesium.HorizontalOrigin.LEFT,
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, mark.maxDistance),
         },
       });
@@ -300,7 +303,7 @@ export default function HistoryMap({
           entity.label.show = new Cesium.ConstantProperty(false);
           continue;
         }
-        const width = mark.name.length * 6.6 + (mark.kind === 'port' ? 14 : 8);
+        const width = mark.name.length * 6.6 + (mark.kind === 'city' ? 8 : 14);
         const height = 14;
         const shifts: [number, number][] = [
           [8, 0],
@@ -754,6 +757,48 @@ export default function HistoryMap({
 
   useEffect(() => {
     const viewer = viewerRef.current;
+    const tip = cursorRef.current;
+    if (!viewer || !ready || !tip) return;
+    if (!gridOn) {
+      tip.style.display = 'none';
+      return;
+    }
+    const canvas = viewer.scene.canvas;
+    const onMove = (event: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const cartesian = viewer.camera.pickEllipsoid(
+        new Cesium.Cartesian2(event.clientX - rect.left, event.clientY - rect.top),
+        viewer.scene.globe.ellipsoid,
+      );
+      if (!cartesian) {
+        tip.style.display = 'none';
+        return;
+      }
+      const carto = Cesium.Cartographic.fromCartesian(cartesian);
+      const host = tip.parentElement?.getBoundingClientRect();
+      tip.style.display = 'block';
+      tip.style.left = `${event.clientX - (host?.left ?? rect.left)}px`;
+      tip.style.top = `${event.clientY - (host?.top ?? rect.top) + 16}px`;
+      tip.style.transform = 'translate(-50%, 0)';
+      tip.textContent = formatCursorDeg(
+        Cesium.Math.toDegrees(carto.latitude),
+        Cesium.Math.toDegrees(carto.longitude),
+      );
+    };
+    const hide = () => {
+      tip.style.display = 'none';
+    };
+    canvas.addEventListener('mousemove', onMove);
+    canvas.addEventListener('mouseleave', hide);
+    return () => {
+      canvas.removeEventListener('mousemove', onMove);
+      canvas.removeEventListener('mouseleave', hide);
+      tip.style.display = 'none';
+    };
+  }, [gridOn, ready]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
     if (!viewer || !ready) return;
     removeByPrefix(viewer, 'note:');
     for (const note of notes) {
@@ -933,6 +978,11 @@ export default function HistoryMap({
           </div>
         ))}
       </div>
+      <div
+        ref={cursorRef}
+        className="pointer-events-none absolute z-20 rounded bg-gray-950/90 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white shadow"
+        style={{ display: 'none' }}
+      />
       <GridButton className="absolute bottom-3 right-20 z-10" />
       <button
         type="button"

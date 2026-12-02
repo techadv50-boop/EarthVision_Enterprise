@@ -6,7 +6,46 @@ export interface MapNote {
   name: string;
   color: string;
   weight: number;
+  /** Saved areas stay on the map after a reload and are never a Predict target. */
+  fixed?: boolean;
   geometry: GeoJSON.Point | GeoJSON.LineString | GeoJSON.Polygon;
+}
+
+const FIXED_AREAS_KEY = 'satpass.event.fixed-areas';
+
+function isFixedArea(value: unknown): value is MapNote {
+  if (!value || typeof value !== 'object') return false;
+  const note = value as MapNote;
+  return (
+    typeof note.id === 'string' &&
+    typeof note.name === 'string' &&
+    typeof note.color === 'string' &&
+    typeof note.weight === 'number' &&
+    note.geometry?.type === 'Polygon' &&
+    Array.isArray(note.geometry.coordinates)
+  );
+}
+
+/** Areas the Event panel has saved. They are drawn only; Predict never reads this list. */
+export function loadFixedEventAreas(): MapNote[] {
+  try {
+    const raw = localStorage.getItem(FIXED_AREAS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isFixedArea).map((note) => ({ ...note, fixed: true }));
+  } catch {
+    return [];
+  }
+}
+
+export function storeFixedEventAreas(notes: MapNote[]) {
+  try {
+    const areas = notes.filter((note) => note.fixed && note.geometry.type === 'Polygon');
+    localStorage.setItem(FIXED_AREAS_KEY, JSON.stringify(areas));
+  } catch {
+    /* Storage can be unavailable in private mode. The area still shows this session. */
+  }
 }
 
 export const NOTE_COLORS = ['#f87171', '#fb923c', '#facc15', '#4ade80', '#38bdf8', '#c084fc', '#ffffff'];
@@ -44,7 +83,7 @@ export function EventToolbar({
   onName: (name: string) => void;
   notes: MapNote[];
   onDelete: (id: string) => void;
-  onUpdate: (id: string, patch: Partial<Pick<MapNote, 'name' | 'color' | 'weight'>>) => void;
+  onUpdate: (id: string, patch: Partial<Pick<MapNote, 'name' | 'color' | 'weight' | 'fixed'>>) => void;
   onFinish?: () => void;
   canFinish?: boolean;
   suspended?: boolean;
@@ -54,7 +93,10 @@ export function EventToolbar({
   return (
     <div className="pointer-events-auto absolute left-[7.25rem] top-2 z-[1200] w-[196px] max-w-[calc(100%-8.5rem)] rounded-md bg-gray-950/92 px-1.5 py-1 text-[10px] text-gray-200 shadow-lg ring-1 ring-white/15">
       <div className="flex items-center gap-0.5">
-        <span className="mr-0.5 font-semibold uppercase tracking-wide text-amber-200" title="Sketches are not used by Predict">
+        <span
+          className="mr-0.5 font-semibold uppercase tracking-wide text-amber-200"
+          title="Sketches are not used by Predict. Save an area to keep it on the map."
+        >
           Event
         </span>
         {(
@@ -125,6 +167,22 @@ export function EventToolbar({
                   onChange={(event) => onUpdate(note.id, { name: event.target.value })}
                   className="min-w-0 flex-1 rounded bg-gray-900 px-1 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
                 />
+                {note.geometry.type === 'Polygon' ? (
+                  note.fixed ? (
+                    <span className="text-emerald-300" title="This area stays on the map and is not used in the pass calculation.">
+                      Saved
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      title="Keep this area on the map. It is not used in the pass calculation."
+                      onClick={() => onUpdate(note.id, { fixed: true })}
+                      className="text-amber-200 hover:text-amber-100"
+                    >
+                      Save
+                    </button>
+                  )
+                ) : null}
                 <button type="button" onClick={() => onDelete(note.id)} className="text-gray-400 hover:text-red-300">
                   Delete
                 </button>

@@ -45,6 +45,13 @@ export function gridIsMajor(value: number, step: number) {
   return Math.abs(value / coarse - Math.round(value / coarse)) < 1e-6;
 }
 
+/** Decimal degrees under the pointer, for example 21.6410° N, 69.6090° E. */
+export function formatCursorDeg(lat: number, lon: number) {
+  const latHem = lat >= 0 ? 'N' : 'S';
+  const lonHem = lon >= 0 ? 'E' : 'W';
+  return `${Math.abs(lat).toFixed(4)}° ${latHem}, ${Math.abs(lon).toFixed(4)}° ${lonHem}`;
+}
+
 export function formatGridDeg(value: number, axis: 'lat' | 'lon', step: number) {
   const digits = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
   const abs = Math.abs(value).toFixed(digits);
@@ -216,6 +223,31 @@ export default function MapGrid({ map }: { map: L.Map | null }) {
   useEffect(() => {
     if (!map || !on) return;
     return attachLeafletGrid(map);
+  }, [map, on]);
+  useEffect(() => {
+    if (!map || !on) return;
+    const tip = document.createElement('div');
+    tip.className = 'satpass-cursor-deg';
+    tip.style.cssText =
+      'position:absolute;z-index:800;display:none;pointer-events:none;transform:translate(-50%, 14px);white-space:nowrap;border-radius:4px;background:rgba(3,7,18,0.92);padding:1px 6px;font:600 11px/1.4 Inter,sans-serif;color:#fff;box-shadow:0 1px 4px #000;';
+    map.getContainer().appendChild(tip);
+    const onMove = (event: L.LeafletMouseEvent) => {
+      const point = map.latLngToContainerPoint(event.latlng);
+      tip.style.display = 'block';
+      tip.style.left = `${point.x}px`;
+      tip.style.top = `${point.y}px`;
+      tip.textContent = formatCursorDeg(event.latlng.lat, event.latlng.lng);
+    };
+    const hide = () => {
+      tip.style.display = 'none';
+    };
+    map.on('mousemove', onMove);
+    map.on('mouseout', hide);
+    return () => {
+      map.off('mousemove', onMove);
+      map.off('mouseout', hide);
+      tip.remove();
+    };
   }, [map, on]);
   return <GridButton className="absolute left-14 top-2.5 z-[1100]" />;
 }

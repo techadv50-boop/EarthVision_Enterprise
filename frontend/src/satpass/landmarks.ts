@@ -2,7 +2,7 @@ export interface Landmark {
   name: string;
   lat: number;
   lon: number;
-  kind: 'city' | 'port';
+  kind: 'city' | 'port' | 'station';
   /** Leaflet zoom where the name first appears. */
   minZoom: number;
   /** Cesium camera distance, in meters, beyond which the name hides. */
@@ -30,6 +30,16 @@ const port = (name: string, lat: number, lon: number, minZoom = 4, maxDistance =
 
 /** The coastline names that stay readable on the opening view. */
 const majorPort = (name: string, lat: number, lon: number): Landmark => port(name, lat, lon, 0, 22_000_000);
+
+/** A naval air station. The mark stays on land, inland of the drawn shore. */
+const station = (name: string, lat: number, lon: number): Landmark => ({
+  name,
+  lat,
+  lon,
+  kind: 'station',
+  minZoom: 0,
+  maxDistance: 22_000_000,
+});
 
 /** Cities, plus the major ports on the Pakistan and India coasts. */
 export const LANDMARKS: Landmark[] = [
@@ -70,30 +80,19 @@ export const LANDMARKS: Landmark[] = [
   city('Kolkata', 22.57, 88.36, 5, 3_000_000),
   city('Srinagar', 34.08, 74.8, 3, 5_000_000),
 
-  port('Jiwani', 25.05, 61.75, 6, 2_000_000),
-  majorPort('Gwadar', 25.13, 62.33),
-  port('Pasni', 25.26, 63.47, 6, 2_000_000),
-  port('Ormara', 25.21, 64.64, 6, 2_000_000),
-  majorPort('Karachi Port', 24.84, 66.98),
-  port('Port Qasim', 24.77, 67.35, 4, 6_000_000),
-  port('Kandla', 23.03, 70.22, 4, 6_000_000),
-  port('Mundra', 22.74, 69.71, 4, 6_000_000),
-  port('Porbandar', 21.64, 69.6, 5, 4_000_000),
-  port('Pipavav', 20.92, 71.51, 5, 4_000_000),
-  port('Hazira', 21.1, 72.63, 5, 4_000_000),
-  majorPort('Mumbai Port', 18.93, 72.84),
-  port('Nhava Sheva', 18.95, 72.95, 5, 4_000_000),
-  port('Mormugao', 15.41, 73.8, 4, 6_000_000),
-  port('New Mangalore', 12.92, 74.82, 5, 4_000_000),
-  majorPort('Kochi', 9.97, 76.27),
-  port('Tuticorin', 8.76, 78.18, 5, 4_000_000),
-  majorPort('Chennai Port', 13.1, 80.3),
-  port('Krishnapatnam', 14.25, 80.13, 5, 4_000_000),
-  port('Kakinada', 16.98, 82.28, 5, 4_000_000),
-  majorPort('Visakhapatnam', 17.69, 83.28),
-  port('Dhamra', 20.81, 86.96, 5, 4_000_000),
-  port('Paradip', 20.27, 86.68, 4, 6_000_000),
-  port('Haldia', 22.03, 88.1, 4, 6_000_000),
-  majorPort('Kolkata Port', 22.55, 88.32),
-  port('Port Blair', 11.67, 92.74, 3, 12_000_000),
+  // Harbor dots sit on the Natural Earth 110m shoreline drawn by the map.
+  // Published harbor coordinates fall in the water or inland of that coarse coast.
+  majorPort('Gwadar', 25.117, 62.339),
+  majorPort('Karachi Port', 24.831, 66.979),
+  majorPort('Porbandar', 21.664, 69.622),
+  majorPort('Mumbai', 18.946, 72.878),
+  majorPort('Goa', 15.461, 73.882),
+  station('Hansa', 15.38, 74.05),
+  majorPort('Karwar', 14.892, 74.259),
+  majorPort('Kochi', 9.964, 76.241),
+  station('Rajali', 13.073, 79.678),
+  majorPort('Chennai', 13.079, 80.285),
+  majorPort('Visakhapatnam', 17.732, 83.264),
+  majorPort('Rambilli', 17.491, 82.914),
+  majorPort('Kolkata', 21.7, 88.21),
 ];

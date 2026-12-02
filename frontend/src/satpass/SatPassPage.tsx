@@ -20,7 +20,7 @@ import SatPassLayersModal from './SatPassLayersModal';
 import PredictView from './PredictView';
 import WatchView from './WatchView';
 import HistoryView from './HistoryView';
-import type { MapNote } from './mapNotes';
+import { loadFixedEventAreas, storeFixedEventAreas, type MapNote } from './mapNotes';
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
@@ -92,7 +92,10 @@ function parseTleBlock(text: string): { name: string | null; line1: string; line
 
 export default function SatPassPage() {
   const [mode, setMode] = useState<'track' | 'predict' | 'watch' | 'history'>('predict');
-  const [notes, setNotes] = useState<MapNote[]>([]);
+  const [notes, setNotes] = useState<MapNote[]>(() => loadFixedEventAreas());
+  useEffect(() => {
+    storeFixedEventAreas(notes);
+  }, [notes]);
   const [sats, setSats] = useState<TrackedSat[]>([]);
   const [states, setStates] = useState<Record<number, SatState>>({});
   const [focusId, setFocusId] = useState<number | null>(null);
