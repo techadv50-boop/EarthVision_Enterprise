@@ -40,6 +40,7 @@ import {
   COMMON_TIMEZONES,
   calendarDayRange,
   dateFromLocalInput,
+  durationLabel,
   formatUtc,
 } from './predict/time';
 import {
@@ -1683,8 +1684,20 @@ export default function PredictView({
                   Time labels
                 </label>
                 <p className="pt-1 font-semibold uppercase tracking-wide text-gray-300">Satellites</p>
-                {sats.map((s) => {
-                  const satPasses = (result?.passes || []).filter((p) => p.satelliteId === s.id);
+                {[...sats]
+                  .map((sat, index) => ({
+                    sat,
+                    index,
+                    duration: (result?.passes || [])
+                      .filter((pass) => pass.satelliteId === sat.id)
+                      .reduce((sum, pass) => sum + pass.durationSec, 0),
+                  }))
+                  .sort((a, b) => b.duration - a.duration || a.index - b.index)
+                  .map(({ sat: s }) => {
+                  const satPasses = (result?.passes || [])
+                    .filter((p) => p.satelliteId === s.id)
+                    .sort((a, b) => b.durationSec - a.durationSec || a.startUtc.localeCompare(b.startUtc));
+                  const totalSec = satPasses.reduce((sum, pass) => sum + pass.durationSec, 0);
                   return (
                     <div key={s.id} className="space-y-0.5">
                       <label className="flex items-center gap-1.5 text-gray-200">
@@ -1701,10 +1714,13 @@ export default function PredictView({
                           }}
                           className="accent-cyan-500"
                         />
-                        <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
-                        <span className="truncate">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: s.color }} />
+                        <span className="min-w-0 flex-1 truncate">
                           {s.name} — {s.kind === 'sar' ? 'SAR' : 'Optical'}
                         </span>
+                        {satPasses.length > 0 ? (
+                          <span className="shrink-0 font-medium text-cyan-200">{durationLabel(totalSec)}</span>
+                        ) : null}
                       </label>
                       <div className="ml-5 flex gap-3 text-[10px] text-gray-400">
                         <label className="inline-flex items-center gap-1">
@@ -1741,7 +1757,14 @@ export default function PredictView({
                           Swath
                         </label>
                       </div>
-                      {satPasses.map((p) => (
+                      {satPasses.map((p) => {
+                        const clock = new Intl.DateTimeFormat('en-GB', {
+                          timeZone,
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false,
+                        });
+                        return (
                         <label key={p.passId} className="ml-5 flex items-start gap-1.5 text-[10px] text-gray-400">
                           <input
                             type="checkbox"
@@ -1756,31 +1779,24 @@ export default function PredictView({
                             }}
                             className="mt-0.5 accent-cyan-500"
                           />
-                          <span>
-                            <span
-                              className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
-                              style={{ background: passPaintColor(p.passId, p.satelliteId) }}
-                            />
-                            <span className="font-mono text-gray-300">P{String(p.passNumber).padStart(3, '0')}</span>
-                            {' — '}
-                            {p.passDateUtc}
-                            {' — '}
-                            {new Intl.DateTimeFormat('en-GB', {
-                              timeZone,
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            }).format(new Date(p.startUtc))}
-                            –
-                            {new Intl.DateTimeFormat('en-GB', {
-                              timeZone,
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            }).format(new Date(p.endUtc))}
+                          <span className="min-w-0 flex-1 leading-tight">
+                            <span className="flex items-baseline justify-between gap-2">
+                              <span>
+                                <span
+                                  className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
+                                  style={{ background: passPaintColor(p.passId, p.satelliteId) }}
+                                />
+                                <span className="font-mono text-gray-300">P{String(p.passNumber).padStart(3, '0')}</span>
+                              </span>
+                              <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
+                            </span>
+                            <span className="block pl-2.5 text-gray-500">
+                              {p.passDateUtc} {clock.format(new Date(p.startUtc))}–{clock.format(new Date(p.endUtc))}
+                            </span>
                           </span>
                         </label>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })}
