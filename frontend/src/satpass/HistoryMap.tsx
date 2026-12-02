@@ -807,7 +807,11 @@ export default function HistoryMap({
         onName={setEventName}
         notes={notes}
         onDelete={(id) => onNotes?.(notes.filter((note) => note.id !== id))}
-        onUpdate={(id, patch) => onNotes?.(notes.map((note) => (note.id === id ? { ...note, ...patch } : note)))}
+        onUpdate={(id, patch) => {
+          const next = notesRef.current.map((note) => (note.id === id ? { ...note, ...patch } : note));
+          notesRef.current = next;
+          onNotesRef.current?.(next);
+        }}
         onFinish={() => finishEventRef.current?.()}
         canFinish={(eventTool === 'line' && eventDraft.length >= 2) || (eventTool === 'polygon' && eventDraft.length >= 3)}
         suspended={drawTool != null}

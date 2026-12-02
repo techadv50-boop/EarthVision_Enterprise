@@ -12,6 +12,47 @@ import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon';
 
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] || ch);
+}
+
+function ringCenter(coords: number[][]): [number, number] | null {
+  let lon = 0;
+  let lat = 0;
+  let count = 0;
+  coords.forEach(([x, y], index) => {
+    const closing = index === coords.length - 1 && x === coords[0]?.[0] && y === coords[0]?.[1];
+    if (closing || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    lon += x;
+    lat += y;
+    count += 1;
+  });
+  return count ? [lat / count, lon / count] : null;
+}
+
+/** [lat, lon] inside the area, where its text is drawn. */
+function areaLabelPoint(geometry: GeoJSON.Geometry): [number, number] | null {
+  if (geometry.type === 'Point') return [geometry.coordinates[1], geometry.coordinates[0]];
+  if (geometry.type === 'LineString') return ringCenter(geometry.coordinates);
+  if (geometry.type === 'Polygon') return ringCenter(geometry.coordinates[0] || []);
+  if (geometry.type === 'MultiPolygon') return ringCenter(geometry.coordinates[0]?.[0] || []);
+  if (geometry.type === 'GeometryCollection') {
+    for (const part of geometry.geometries) {
+      const at = areaLabelPoint(part);
+      if (at) return at;
+    }
+  }
+  return null;
+}
+
+function areaTextIcon(text: string, color: string) {
+  return L.divIcon({
+    className: '',
+    iconSize: [0, 0],
+    html: `<div style="transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;color:#f8fafc;font:600 12px Inter,sans-serif;background:rgba(11,22,34,.88);border:1px solid ${color};border-radius:4px;padding:1px 6px">${escapeHtml(text)}</div>`,
+  });
+}
+
 interface Props {
   targets?: PredictTarget[];
   result: PredictResult | null;
@@ -251,8 +292,19 @@ export default function PredictMap({
             fillColor: color,
             fillOpacity: 0.28,
           },
-        }).bindTooltip(area.name, { sticky: true, permanent: true, direction: 'center', className: 'satpass-area-label' });
+        });
         overlay.addLayer(layer);
+        const at = area.name.trim() ? areaLabelPoint(area.geometry) : null;
+        if (at) {
+          overlay.addLayer(
+            L.marker(at, {
+              pane: 'markerPane',
+              interactive: false,
+              keyboard: false,
+              icon: areaTextIcon(area.name, color),
+            }),
+          );
+        }
       });
     }
 

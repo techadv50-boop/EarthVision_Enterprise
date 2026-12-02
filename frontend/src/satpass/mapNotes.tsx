@@ -49,12 +49,10 @@ export function EventToolbar({
   canFinish?: boolean;
   suspended?: boolean;
 }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = notes.find((note) => note.id === selectedId) ?? null;
   const active = (id: NoteTool) =>
     tool === id ? 'bg-amber-400 text-black' : 'bg-white/5 text-gray-200 hover:bg-white/10';
   return (
-    <div className="pointer-events-auto absolute bottom-3 left-3 z-[1200] w-[280px] max-w-[calc(100%-1.5rem)] rounded-lg bg-gray-950/92 p-2 text-[11px] text-gray-200 shadow-lg ring-1 ring-white/15">
+    <div className="pointer-events-auto absolute bottom-3 left-3 z-[1200] w-[300px] max-w-[calc(100%-1.5rem)] rounded-lg bg-gray-950/92 p-2 text-[11px] text-gray-200 shadow-lg ring-1 ring-white/15">
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="font-semibold uppercase tracking-wide text-amber-200">Event</span>
         <span className="text-[10px] text-gray-500">Not used by Predict</span>
@@ -68,15 +66,7 @@ export function EventToolbar({
             ['polygon', 'Area'],
           ] as const
         ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => {
-              setSelectedId(null);
-              onTool(id);
-            }}
-            className={`rounded px-2 py-0.5 ${active(id)}`}
-          >
+          <button key={id} type="button" onClick={() => onTool(id)} className={`rounded px-2 py-0.5 ${active(id)}`}>
             {label}
           </button>
         ))}
@@ -86,18 +76,16 @@ export function EventToolbar({
           </button>
         ) : null}
       </div>
-      <div className="mt-1.5 flex items-center gap-1">
+      <p className="mt-1.5 text-[10px] text-gray-500">Next sketch</p>
+      <div className="mt-1 flex items-center gap-1">
         {NOTE_COLORS.map((swatch) => (
           <button
             key={swatch}
             type="button"
-            aria-label={swatch}
-            onClick={() => {
-              onColor(swatch);
-              if (selected) onUpdate(selected.id, { color: swatch });
-            }}
+            aria-label={`Next sketch ${swatch}`}
+            onClick={() => onColor(swatch)}
             className="h-4 w-4 rounded-full ring-2 ring-offset-1 ring-offset-gray-950"
-            style={{ background: swatch, boxShadow: (selected?.color ?? color) === swatch ? '0 0 0 2px #fff' : undefined }}
+            style={{ background: swatch, boxShadow: color === swatch ? '0 0 0 2px #fff' : undefined }}
           />
         ))}
       </div>
@@ -107,11 +95,8 @@ export function EventToolbar({
           <button
             key={value}
             type="button"
-            onClick={() => {
-              onWeight(value);
-              if (selected) onUpdate(selected.id, { weight: value });
-            }}
-            className={`rounded px-1.5 py-0.5 ${(selected?.weight ?? weight) === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
+            onClick={() => onWeight(value)}
+            className={`rounded px-1.5 py-0.5 ${weight === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
           >
             {value}
           </button>
@@ -120,12 +105,9 @@ export function EventToolbar({
       <input
         value={name}
         onChange={(event) => onName(event.target.value)}
-        placeholder="Name for the next sketch"
+        placeholder="Text for the next sketch"
         className="mt-1.5 w-full rounded bg-gray-900 px-2 py-1 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
       />
-      {selected ? (
-        <p className="mt-1 text-[10px] text-amber-200">Color, thickness, and the text below change “{selected.name}”.</p>
-      ) : null}
       {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
       {tool !== 'off' && !suspended ? (
         <p className="mt-1 text-[10px] text-gray-400">
@@ -133,27 +115,43 @@ export function EventToolbar({
         </p>
       ) : null}
       {notes.length > 0 ? (
-        <ul className="mt-1.5 max-h-28 space-y-0.5 overflow-y-auto">
+        <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
           {notes.map((note) => (
-            <li key={note.id} className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label={`Edit ${note.name}`}
-                onClick={() => setSelectedId(note.id)}
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ background: note.color, boxShadow: selectedId === note.id ? '0 0 0 2px #fff' : undefined }}
-              />
-              <input
-                value={note.name}
-                aria-label={`Text on ${note.name}`}
-                onFocus={() => setSelectedId(note.id)}
-                onChange={(event) => onUpdate(note.id, { name: event.target.value })}
-                className="min-w-0 flex-1 rounded bg-gray-900 px-1 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
-              />
-              <span className="text-[10px] text-gray-500">{note.weight}px</span>
-              <button type="button" onClick={() => onDelete(note.id)} className="text-gray-400 hover:text-red-300">
-                Delete
-              </button>
+            <li key={note.id} className="rounded bg-black/30 p-1">
+              <div className="flex items-center gap-1">
+                <input
+                  value={note.name}
+                  aria-label={`Text on ${note.name || 'sketch'}`}
+                  placeholder="Text on this sketch"
+                  onChange={(event) => onUpdate(note.id, { name: event.target.value })}
+                  className="min-w-0 flex-1 rounded bg-gray-900 px-1 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
+                />
+                <button type="button" onClick={() => onDelete(note.id)} className="text-gray-400 hover:text-red-300">
+                  Delete
+                </button>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {NOTE_COLORS.map((swatch) => (
+                  <button
+                    key={swatch}
+                    type="button"
+                    aria-label={`${note.name || 'sketch'} ${swatch}`}
+                    onClick={() => onUpdate(note.id, { color: swatch })}
+                    className="h-3.5 w-3.5 rounded-full"
+                    style={{ background: swatch, boxShadow: note.color === swatch ? '0 0 0 2px #fff' : undefined }}
+                  />
+                ))}
+                {NOTE_WEIGHTS.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => onUpdate(note.id, { weight: value })}
+                    className={`rounded px-1 py-0.5 ${note.weight === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
+                  >
+                    {value}
+                  </button>
+                ))}
+              </div>
             </li>
           ))}
         </ul>
@@ -387,7 +385,11 @@ export default function MapNotesLayer({
         onName={setName}
         notes={notes}
         onDelete={(id) => onChange(notes.filter((note) => note.id !== id))}
-        onUpdate={(id, patch) => onChange(notes.map((note) => (note.id === id ? { ...note, ...patch } : note)))}
+        onUpdate={(id, patch) => {
+          const next = notesRef.current.map((note) => (note.id === id ? { ...note, ...patch } : note));
+          notesRef.current = next;
+          onChangeRef.current(next);
+        }}
         onFinish={finish}
         canFinish={(tool === 'line' && draftCount >= 2) || (tool === 'polygon' && draftCount >= 3)}
         suspended={suspended}

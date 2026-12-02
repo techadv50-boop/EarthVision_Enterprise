@@ -980,7 +980,7 @@ export default function PredictView({
               ) : null}
             </div>
             <p className="mt-1 text-[10px] text-gray-500">
-              Each point or polygon is added as its own area. Compute runs them separately. Event marks on the map are not areas.
+              Each point or polygon is added as its own area. Compute runs them separately. The text, color, and thickness on each area change that shape after it is drawn. Event sketches are not areas.
             </p>
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Area levels</p>
@@ -1068,6 +1068,7 @@ export default function PredictView({
                         <input
                           value={item.name}
                           aria-label={`Text on ${item.name}`}
+                          placeholder="Text on this area"
                           onChange={(e) => patchTarget(index, { name: e.target.value })}
                           className="min-w-0 flex-1 rounded bg-gray-900 px-1.5 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400"
                         />
@@ -1472,7 +1473,7 @@ export default function PredictView({
               </label>
               <p className="mt-1 text-[10px] leading-relaxed text-gray-500">
                 {agile
-                  ? 'Checked: each satellite uses the off-nadir angle published for that sensor. The area must sit on that side of the track, inside the roll plus the swath, and above the minimum elevation.'
+                  ? 'Checked: the look angle is taken from the published sensor data for each satellite. There is no degree box. The area must sit on that side of the track, inside that published roll plus the swath, and above the minimum elevation. A satellite with no published angle stays looking straight down.'
                   : 'Off: every sensor is fixed looking straight down. A pass counts only when the nadir swath covers the area.'}
               </p>
               {agile ? (
