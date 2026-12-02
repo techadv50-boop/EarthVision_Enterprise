@@ -155,8 +155,22 @@ export default function PredictReport({
 
   if (!passes.length) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-gray-500">
-        Click Compute to generate valid imaging passes (optical: daylight only; SAR: day and night).
+      <div className="flex h-full flex-col bg-gray-950">
+        {areas.length > 0 ? (
+          <div className="flex flex-wrap gap-2 border-b border-white/10 px-3 py-2">
+            {areas.map((name) => (
+              <div key={name} className="rounded bg-white/5 px-2 py-1 text-[11px] text-gray-200 ring-1 ring-white/10">
+                <span className="font-medium text-cyan-200">{name}</span>
+                <span className="text-gray-400"> · 0 passes · 0 satellites · 0 min</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-gray-500">
+          {areas.length
+            ? 'Each area above was computed on its own. None of the selected satellites had a valid imaging pass in this window.'
+            : 'Click Compute to generate valid imaging passes (optical: daylight only; SAR: day and night).'}
+        </div>
       </div>
     );
   }

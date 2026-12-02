@@ -511,18 +511,27 @@ export default function PredictView({
   const applyGeoJSON = (fc: GeoJSON.FeatureCollection, fallbackName: string) => {
     const feats = fc.features.filter((f) => f.geometry);
     if (!feats.length) throw new Error('No geometry in the file.');
-    const geom =
-      feats.length === 1
-        ? feats[0].geometry!
-        : {
-            type: 'GeometryCollection' as const,
-            geometries: feats.map((f) => f.geometry!),
-          };
-    const t0 = targetFromGeometry(geom, String(feats[0].properties?.name || fallbackName));
-    if (!t0) throw new Error('Could not read coordinates from the file.');
-    applyTarget(t0);
+    const pieces: { name: string; geometry: GeoJSON.Geometry }[] = [];
+    for (const feature of feats) {
+      const geometry = feature.geometry!;
+      const props = (feature.properties || {}) as Record<string, unknown>;
+      const named = String(props.name || props.NAME || props.Name || '').trim();
+      const parts = geometry.type === 'GeometryCollection' ? geometry.geometries : [geometry];
+      for (const part of parts) {
+        const alone = feats.length === 1 && parts.length === 1;
+        pieces.push({ name: named || (alone ? fallbackName : `${fallbackName} ${pieces.length + 1}`), geometry: part });
+      }
+    }
+    let added = 0;
+    for (const piece of pieces) {
+      const target = targetFromGeometry(piece.geometry, piece.name);
+      if (!target) continue;
+      applyTarget(target, 'add');
+      added += 1;
+    }
+    if (!added) throw new Error('Could not read coordinates from the file.');
     setPlaceQuery('');
-    setFileNote(`${feats.length} feature(s) · ${t0.kind === 'area' ? 'polygon kept as drawn' : 'point'}`);
+    setFileNote(`${added} area${added === 1 ? '' : 's'} kept separate for the pass calculation`);
   };
 
   const resolvePlaces = async (query: string): Promise<PlaceHit[]> => {
