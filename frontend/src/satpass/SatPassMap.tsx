@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import { parseTle, getState, groundTrack, footprintRadiusMeters, compassPoint, type SatState } from './orbit';
 import { bearingDeg, destinationPoint } from './predict/footprint';
 import { addBaseMap } from './baseMap';
+import MapGrid from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
 import type { SatRec } from 'satellite.js';
@@ -260,6 +261,7 @@ export default function SatPassMap({
     <>
       <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
       <MapMeasureTools map={leafletMap} />
+      <MapGrid map={leafletMap} />
       <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} />
     </>
   );

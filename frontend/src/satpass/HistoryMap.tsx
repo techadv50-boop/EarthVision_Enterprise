@@ -5,6 +5,7 @@ import { readBoundaryPayload, shiftGeometry } from './history/areas';
 import type { DrawTool, HistoryArea, HistoryMotion, HistoryPath } from './history/types';
 import { LANDMARKS } from './landmarks';
 import { EventToolbar, type MapNote, type NoteTool } from './mapNotes';
+import { formatGridDeg, GridButton, gridIsMajor, gridStep, gridTicks, useGridOn } from './mapGrid';
 import { centroidOfGeometry, geodesicCirclePolygon, haversineKm } from './predict/geometry';
 import { COUNTRY_MARKER } from './watch/details';
 
@@ -186,6 +187,7 @@ export default function HistoryMap({
   const [eventWeight, setEventWeight] = useState(2);
   const [eventName, setEventName] = useState('');
   const [eventDraft, setEventDraft] = useState<[number, number][]>([]);
+  const [gridOn] = useGridOn();
   const eventToolRef = useRef<NoteTool>('off');
   const eventColorRef = useRef(eventColor);
   const eventWeightRef = useRef(eventWeight);
@@ -605,6 +607,88 @@ export default function HistoryMap({
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || !ready) return;
+    const paint = () => {
+      removeByPrefix(viewer, 'grid:');
+      if (!gridOn) return;
+      const canvas = viewer.scene.canvas;
+      const picked = viewer.camera.pickEllipsoid(
+        new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2),
+        viewer.scene.globe.ellipsoid,
+      );
+      const carto = picked
+        ? Cesium.Cartographic.fromCartesian(picked)
+        : viewer.camera.positionCartographic;
+      const lat0 = Cesium.Math.toDegrees(carto.latitude);
+      const lon0 = Cesium.Math.toDegrees(carto.longitude);
+      const span = Math.min(220, (viewer.camera.positionCartographic.height / 6_371_000) * 80);
+      const step = gridStep(Math.max(span, 0.4));
+      const lats = gridTicks(Math.max(-80, lat0 - span / 2), Math.min(80, lat0 + span / 2), step);
+      const lons = new Set<number>();
+      for (const lon of gridTicks(lon0 - span / 2, lon0 + span / 2, step)) {
+        let wrapped = lon;
+        while (wrapped > 180) wrapped -= 360;
+        while (wrapped < -180) wrapped += 360;
+        lons.add(Number(wrapped.toFixed(4)));
+      }
+      const addLine = (id: string, positions: Cesium.Cartesian3[], major: boolean) => {
+        viewer.entities.add({
+          id,
+          polyline: {
+            positions,
+            width: major ? 1.4 : 0.8,
+            material: Cesium.Color.WHITE.withAlpha(major ? 0.55 : 0.28),
+            arcType: Cesium.ArcType.RHUMB,
+          },
+        });
+      };
+      for (const lon of lons) {
+        const major = gridIsMajor(lon, step);
+        const meridian: number[] = [];
+        for (let lat = -80; lat <= 80; lat += 10) meridian.push(lon, lat);
+        addLine(`grid:lon:${lon}`, Cesium.Cartesian3.fromDegreesArray(meridian), major);
+        viewer.entities.add({
+          id: `grid:lon-label:${lon}`,
+          position: Cesium.Cartesian3.fromDegrees(lon, Math.max(-70, Math.min(70, lat0)), 20_000),
+          label: {
+            text: formatGridDeg(lon, 'lon', step),
+            font: '12px sans-serif',
+            fillColor: Cesium.Color.WHITE,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          },
+        });
+      }
+      for (const lat of lats) {
+        const major = gridIsMajor(lat, step);
+        const coords: number[] = [];
+        for (let lon = -180; lon <= 180; lon += 10) coords.push(lon, lat);
+        addLine(`grid:lat:${lat}`, Cesium.Cartesian3.fromDegreesArray(coords), major);
+        viewer.entities.add({
+          id: `grid:lat-label:${lat}`,
+          position: Cesium.Cartesian3.fromDegrees(lon0, lat, 20_000),
+          label: {
+            text: formatGridDeg(lat, 'lat', step),
+            font: '12px sans-serif',
+            fillColor: Cesium.Color.WHITE,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 3,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          },
+        });
+      }
+    };
+    paint();
+    viewer.camera.moveEnd.addEventListener(paint);
+    return () => {
+      viewer.camera.moveEnd.removeEventListener(paint);
+      removeByPrefix(viewer, 'grid:');
+    };
+  }, [gridOn, ready]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || !ready) return;
     removeByPrefix(viewer, 'note:');
     for (const note of notes) {
       const color = Cesium.Color.fromCssColorString(note.color);
@@ -783,6 +867,7 @@ export default function HistoryMap({
           </div>
         ))}
       </div>
+      <GridButton className="absolute bottom-3 right-20 z-10" />
       <button
         type="button"
         onClick={() => {

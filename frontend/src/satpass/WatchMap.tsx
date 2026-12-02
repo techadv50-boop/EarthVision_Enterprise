@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
+import MapGrid from './mapGrid';
 import MapNotesLayer, { type MapNote } from './mapNotes';
 import { destinationPoint } from './predict/footprint';
 import { haversineKm } from './predict/geometry';
@@ -471,6 +472,7 @@ export default function WatchMap({
     <>
       <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
       <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} />
+      <MapGrid map={leafletMap} />
     </>
   );
 }
