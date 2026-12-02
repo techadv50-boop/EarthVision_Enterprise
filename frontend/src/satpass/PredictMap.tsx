@@ -44,8 +44,8 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
-function timeIcon(text: string, color: string, side: 'left' | 'right') {
-  const shift = side === 'left' ? 'translate(-108%,-50%)' : 'translate(8%,-50%)';
+function timeIcon(text: string, color: string, side: 'left' | 'right', yOffset = 0) {
+  const shift = side === 'left' ? `translate(-108%,calc(-50% + ${yOffset}px))` : `translate(8%,calc(-50% + ${yOffset}px))`;
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
@@ -246,14 +246,13 @@ export default function PredictMap({
     const visibleTracks = (result?.tracks || [])
       .filter((tr) => !hiddenSats.has(tr.satelliteId) && !hiddenPasses.has(tr.passId))
       .map((tr) => trackAsDisplayed(tr, aoiPassesOnly));
-    const labeledPassId = visibleTracks[0]?.passId;
 
     const pinPass = (passId: string) => (ev: L.LeafletEvent) => {
       L.DomEvent.stopPropagation(ev);
       setPinnedPassId(passId);
     };
 
-    for (const track of visibleTracks) {
+    visibleTracks.forEach((track, index) => {
       const pass = passById.get(track.passId);
       const dash = leafletDashArray(track.dash);
       const selected = track.passId === pinnedPassId;
@@ -291,18 +290,20 @@ export default function PredictMap({
         overlay.addLayer(line);
       }
 
-      if (showLabels && track.passId === labeledPassId) {
+      if (showLabels) {
+        const side = index % 2 === 0 ? 'right' : 'left';
+        const yOffset = (index % 3) * 12;
         for (const lab of track.labels) {
           overlay.addLayer(
             L.marker([lab.lat, lab.lon], {
               pane: 'markerPane',
               interactive: false,
-              icon: timeIcon(`${lab.text}`, track.color, 'right'),
+              icon: timeIcon(lab.text, track.color, side, yOffset),
             }),
           );
         }
       }
-    }
+    });
 
     const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${target?.kind}:${target?.name}:${target?.lat}:${target?.lon}:${target?.bufferKm ?? ''}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
     if (target && fitKey !== fittedKeyRef.current) {
