@@ -11,6 +11,7 @@ import {
   type SatRec,
 } from 'satellite.js';
 import { centroidOfGeometry, geometryKind, haversineKm, minDistanceToGeometryKm } from './geometry';
+import { clockInZone, spansAmAndPm } from './time';
 import { orbitSwathPolygon } from './footprint';
 import {
   classifyDayNight,
@@ -626,6 +627,17 @@ export function computePasses(
             : sensor.swathKm,
         ),
       });
+    }
+
+    const mine = passes.filter((pass) => pass.satelliteId === sat.id);
+    if (spansAmAndPm(mine.map((pass) => Date.parse(pass.startUtc)), options.timeZone)) {
+      const ids = new Set(mine.map((pass) => pass.passId));
+      for (const track of tracks) {
+        if (!ids.has(track.passId)) continue;
+        for (const label of [...track.labels, ...(track.aoiLabels ?? [])]) {
+          label.text = clockInZone(label.utcMs, options.timeZone, true, label.text.split(':').length > 2);
+        }
+      }
     }
 
     if (skippedNight) {

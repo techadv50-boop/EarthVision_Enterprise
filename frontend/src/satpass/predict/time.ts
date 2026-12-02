@@ -29,6 +29,34 @@ export function formatUtc(isoUtc: string, withSeconds = true): string {
   return `${core} UTC`;
 }
 
+export function hourInZone(ms: number, timeZone: string): number {
+  const value = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: 'numeric',
+    hourCycle: 'h23',
+  })
+    .formatToParts(new Date(ms))
+    .find((part) => part.type === 'hour')?.value;
+  const hour = Number(value ?? 0);
+  return hour === 24 ? 0 : hour;
+}
+
+/** True when the clocks include a morning time and an evening time. */
+export function spansAmAndPm(timesMs: number[], timeZone: string): boolean {
+  const hours = timesMs.map((ms) => hourInZone(ms, timeZone));
+  return hours.some((hour) => hour < 12) && hours.some((hour) => hour >= 12);
+}
+
+export function clockInZone(ms: number, timeZone: string, meridiem: boolean, withSeconds = false): string {
+  return new Intl.DateTimeFormat(meridiem ? 'en-US' : 'en-GB', {
+    timeZone,
+    hour: meridiem ? 'numeric' : '2-digit',
+    minute: '2-digit',
+    second: withSeconds ? '2-digit' : undefined,
+    hour12: meridiem,
+  }).format(new Date(ms));
+}
+
 export function durationLabel(sec: number): string {
   const s = Math.round(sec);
   const m = Math.floor(s / 60);

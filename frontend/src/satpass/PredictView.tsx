@@ -39,9 +39,11 @@ import {
 import {
   COMMON_TIMEZONES,
   calendarDayRange,
+  clockInZone,
   dateFromLocalInput,
   durationLabel,
   formatUtc,
+  spansAmAndPm,
 } from './predict/time';
 import {
   AOI_COLORS,
@@ -1758,12 +1760,10 @@ export default function PredictView({
                         </label>
                       </div>
                       {satPasses.map((p) => {
-                        const clock = new Intl.DateTimeFormat('en-GB', {
+                        const halfDay = spansAmAndPm(
+                          satPasses.map((pass) => Date.parse(pass.startUtc)),
                           timeZone,
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hour12: false,
-                        });
+                        );
                         return (
                         <label key={p.passId} className="ml-5 flex items-start gap-1.5 text-[10px] text-gray-400">
                           <input
@@ -1791,7 +1791,7 @@ export default function PredictView({
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
                             </span>
                             <span className="block pl-2.5 text-gray-500">
-                              {p.passDateUtc} {clock.format(new Date(p.startUtc))}–{clock.format(new Date(p.endUtc))}
+                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay)}
                             </span>
                           </span>
                         </label>
