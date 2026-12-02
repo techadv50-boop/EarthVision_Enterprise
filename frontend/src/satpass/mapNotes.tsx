@@ -52,12 +52,11 @@ export function EventToolbar({
   const active = (id: NoteTool) =>
     tool === id ? 'bg-amber-400 text-black' : 'bg-white/5 text-gray-200 hover:bg-white/10';
   return (
-    <div className="pointer-events-auto absolute bottom-3 left-3 z-[1200] w-[300px] max-w-[calc(100%-1.5rem)] rounded-lg bg-gray-950/92 p-2 text-[11px] text-gray-200 shadow-lg ring-1 ring-white/15">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="font-semibold uppercase tracking-wide text-amber-200">Event</span>
-        <span className="text-[10px] text-gray-500">Not used by Predict</span>
-      </div>
-      <div className="flex flex-wrap gap-1">
+    <div className="pointer-events-auto absolute left-[7.25rem] top-2 z-[1200] w-[196px] max-w-[calc(100%-8.5rem)] rounded-md bg-gray-950/92 px-1.5 py-1 text-[10px] text-gray-200 shadow-lg ring-1 ring-white/15">
+      <div className="flex items-center gap-0.5">
+        <span className="mr-0.5 font-semibold uppercase tracking-wide text-amber-200" title="Sketches are not used by Predict">
+          Event
+        </span>
         {(
           [
             ['off', 'Pan'],
@@ -66,47 +65,47 @@ export function EventToolbar({
             ['polygon', 'Area'],
           ] as const
         ).map(([id, label]) => (
-          <button key={id} type="button" onClick={() => onTool(id)} className={`rounded px-2 py-0.5 ${active(id)}`}>
+          <button key={id} type="button" onClick={() => onTool(id)} className={`rounded px-1 py-0 ${active(id)}`}>
             {label}
           </button>
         ))}
         {canFinish ? (
-          <button type="button" onClick={onFinish} className="rounded bg-amber-500 px-2 py-0.5 font-medium text-black">
+          <button type="button" onClick={onFinish} className="rounded bg-amber-500 px-1 py-0 font-medium text-black">
             Finish
           </button>
         ) : null}
       </div>
-      <p className="mt-1.5 text-[10px] text-gray-500">Next sketch</p>
-      <div className="mt-1 flex items-center gap-1">
+      <div className="mt-1 flex items-center gap-0.5">
         {NOTE_COLORS.map((swatch) => (
           <button
             key={swatch}
             type="button"
             aria-label={`Next sketch ${swatch}`}
             onClick={() => onColor(swatch)}
-            className="h-4 w-4 rounded-full ring-2 ring-offset-1 ring-offset-gray-950"
-            style={{ background: swatch, boxShadow: color === swatch ? '0 0 0 2px #fff' : undefined }}
+            className="h-3 w-3 rounded-full ring-1 ring-offset-1 ring-offset-gray-950"
+            style={{ background: swatch, boxShadow: color === swatch ? '0 0 0 1px #fff' : undefined }}
           />
         ))}
-      </div>
-      <div className="mt-1.5 flex items-center gap-1">
-        <span className="text-gray-500">Thickness</span>
-        {NOTE_WEIGHTS.map((value) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => onWeight(value)}
-            className={`rounded px-1.5 py-0.5 ${weight === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
-          >
-            {value}
-          </button>
-        ))}
+        <span className="ml-auto flex items-center gap-0.5">
+          {NOTE_WEIGHTS.map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-label={`Thickness ${value}`}
+              onClick={() => onWeight(value)}
+              className={`rounded px-1 py-0 ${weight === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
+            >
+              {value}
+            </button>
+          ))}
+        </span>
       </div>
       <input
         value={name}
         onChange={(event) => onName(event.target.value)}
         placeholder="Text for the next sketch"
-        className="mt-1.5 w-full rounded bg-gray-900 px-2 py-1 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
+        title="Not used by Predict"
+        className="mt-1 w-full rounded bg-gray-900 px-1.5 py-0.5 text-[10px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
       />
       {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
       {tool !== 'off' && !suspended ? (
@@ -115,7 +114,7 @@ export function EventToolbar({
         </p>
       ) : null}
       {notes.length > 0 ? (
-        <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+        <ul className="mt-1 max-h-24 space-y-1 overflow-y-auto">
           {notes.map((note) => (
             <li key={note.id} className="rounded bg-black/30 p-1">
               <div className="flex items-center gap-1">
