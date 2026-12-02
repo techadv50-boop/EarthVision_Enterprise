@@ -57,8 +57,38 @@ function labelIcon(text: string, strong: boolean) {
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
-    html: `<div style="transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;color:${strong ? '#f8fafc' : '#cbd5e1'};font:600 10px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${text}</div>`,
+    html: `<div class="satpass-grid-label" style="display:inline-block;transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;color:${strong ? '#f8fafc' : '#e2e8f0'};font:600 10px Inter,sans-serif;line-height:14px;background:rgba(7,16,24,.92);border:1px solid rgba(226,232,240,.5);border-radius:3px;padding:0 4px">${text}</div>`,
   });
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+function overlaps(a: Box, b: Box) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+/** Panels and buttons that sit on the map. Labels must stay clear of these. */
+function chromeBoxes(map: L.Map): Box[] {
+  const container = map.getContainer();
+  const parent = container.parentElement ?? container;
+  const origin = container.getBoundingClientRect();
+  const nodes = new Set<Element>([
+    ...parent.querySelectorAll('.pointer-events-auto'),
+    ...container.querySelectorAll('.leaflet-control'),
+  ]);
+  const boxes: Box[] = [];
+  for (const el of nodes) {
+    if (!(el instanceof HTMLElement) || el.closest('.leaflet-pane')) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 12 || rect.height < 12) continue;
+    boxes.push({
+      x: rect.left - origin.left - 6,
+      y: rect.top - origin.top - 6,
+      w: rect.width + 12,
+      h: rect.height + 12,
+    });
+  }
+  return boxes;
 }
 
 function paintGrid(map: L.Map, group: L.LayerGroup) {
@@ -72,6 +102,15 @@ function paintGrid(map: L.Map, group: L.LayerGroup) {
   const step = gridStep(Math.max(east - west, north - south));
   const lons = gridTicks(west, east, step);
   const lats = gridTicks(south, north, step);
+  const size = map.getSize();
+  const blocked = chromeBoxes(map);
+  const placed: Box[] = [];
+  const labelRow = blocked
+    .filter((box) => box.y < 64 && box.h < 90)
+    .reduce((y, box) => Math.max(y, box.y + box.h + 2), 12);
+  const labelCol = blocked
+    .filter((box) => box.x < 80 && box.w < 90)
+    .reduce((x, box) => Math.max(x, box.x + box.w + 2), 12);
   const line = (pts: [number, number][], major: boolean) =>
     L.polyline(pts, {
       pane: 'gridPane',
@@ -80,29 +119,46 @@ function paintGrid(map: L.Map, group: L.LayerGroup) {
       opacity: major ? 0.72 : 0.38,
       interactive: false,
     });
-  for (const lon of lons) {
-    const major = gridIsMajor(lon, step);
-    group.addLayer(line([[south, lon], [north, lon]], major));
+  const addLabel = (lat: number, lon: number, text: string, strong: boolean) => {
+    const pt = map.latLngToContainerPoint([lat, lon]);
+    const box: Box = {
+      x: pt.x - (text.length * 6.4 + 10) / 2,
+      y: pt.y - 8,
+      w: text.length * 6.4 + 10,
+      h: 16,
+    };
+    if (box.x < 4 || box.y < 4 || box.x + box.w > size.x - 4 || box.y + box.h > size.y - 4) return false;
+    if ([...blocked, ...placed].some((other) => overlaps(box, other))) return false;
+    placed.push(box);
     group.addLayer(
-      L.marker([north - (north - south) * 0.06, lon], {
+      L.marker([lat, lon], {
         pane: 'gridPane',
         interactive: false,
         keyboard: false,
-        icon: labelIcon(formatGridDeg(lon, 'lon', step), major),
+        icon: labelIcon(text, strong),
       }),
     );
+    return true;
+  };
+  for (const lon of lons) {
+    const major = gridIsMajor(lon, step);
+    group.addLayer(line([[south, lon], [north, lon]], major));
+    const text = formatGridDeg(lon, 'lon', step);
+    const x = map.latLngToContainerPoint([0, lon]).x;
+    const lat = map.containerPointToLatLng([x, labelRow]).lat;
+    if (lat >= south && lat <= north) addLabel(lat, lon, text, major);
   }
   for (const lat of lats) {
     const major = gridIsMajor(lat, step);
     group.addLayer(line([[lat, west], [lat, east]], major));
-    group.addLayer(
-      L.marker([lat, west + (east - west) * 0.04], {
-        pane: 'gridPane',
-        interactive: false,
-        keyboard: false,
-        icon: labelIcon(formatGridDeg(lat, 'lat', step), major),
-      }),
-    );
+    const text = formatGridDeg(lat, 'lat', step);
+    const y = map.latLngToContainerPoint([lat, 0]).y;
+    const lon = map.containerPointToLatLng([labelCol, y]).lng;
+    if (lon < west || lon > east || addLabel(lat, lon, text, major)) continue;
+    const hit = blocked.find((box) => box.x < labelCol + 40 && box.y < y && box.y + box.h > y);
+    if (!hit) continue;
+    const clear = map.containerPointToLatLng([hit.x + hit.w + 4, y]).lng;
+    if (clear >= west && clear <= east) addLabel(lat, clear, text, major);
   }
 }
 
@@ -118,12 +174,21 @@ export function attachLeafletGrid(map: L.Map) {
     if (!map.getContainer()?.isConnected) return;
     paintGrid(map, group);
   };
-  paint();
-  map.on('moveend', paint);
-  map.on('zoomend', paint);
+  let frame = 0;
+  const schedule = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      paint();
+    });
+  };
+  schedule();
+  map.on('move', schedule);
+  map.on('zoom', schedule);
   return () => {
-    map.off('moveend', paint);
-    map.off('zoomend', paint);
+    if (frame) cancelAnimationFrame(frame);
+    map.off('move', schedule);
+    map.off('zoom', schedule);
     map.removeLayer(group);
   };
 }
