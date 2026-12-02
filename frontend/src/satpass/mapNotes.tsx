@@ -29,6 +29,7 @@ export function EventToolbar({
   onName,
   notes,
   onDelete,
+  onUpdate,
   onFinish,
   canFinish = false,
   suspended = false,
@@ -43,10 +44,13 @@ export function EventToolbar({
   onName: (name: string) => void;
   notes: MapNote[];
   onDelete: (id: string) => void;
+  onUpdate: (id: string, patch: Partial<Pick<MapNote, 'name' | 'color' | 'weight'>>) => void;
   onFinish?: () => void;
   canFinish?: boolean;
   suspended?: boolean;
 }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = notes.find((note) => note.id === selectedId) ?? null;
   const active = (id: NoteTool) =>
     tool === id ? 'bg-amber-400 text-black' : 'bg-white/5 text-gray-200 hover:bg-white/10';
   return (
@@ -64,7 +68,15 @@ export function EventToolbar({
             ['polygon', 'Area'],
           ] as const
         ).map(([id, label]) => (
-          <button key={id} type="button" onClick={() => onTool(id)} className={`rounded px-2 py-0.5 ${active(id)}`}>
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setSelectedId(null);
+              onTool(id);
+            }}
+            className={`rounded px-2 py-0.5 ${active(id)}`}
+          >
             {label}
           </button>
         ))}
@@ -80,9 +92,12 @@ export function EventToolbar({
             key={swatch}
             type="button"
             aria-label={swatch}
-            onClick={() => onColor(swatch)}
+            onClick={() => {
+              onColor(swatch);
+              if (selected) onUpdate(selected.id, { color: swatch });
+            }}
             className="h-4 w-4 rounded-full ring-2 ring-offset-1 ring-offset-gray-950"
-            style={{ background: swatch, boxShadow: color === swatch ? '0 0 0 2px #fff' : undefined }}
+            style={{ background: swatch, boxShadow: (selected?.color ?? color) === swatch ? '0 0 0 2px #fff' : undefined }}
           />
         ))}
       </div>
@@ -92,8 +107,11 @@ export function EventToolbar({
           <button
             key={value}
             type="button"
-            onClick={() => onWeight(value)}
-            className={`rounded px-1.5 py-0.5 ${weight === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
+            onClick={() => {
+              onWeight(value);
+              if (selected) onUpdate(selected.id, { weight: value });
+            }}
+            className={`rounded px-1.5 py-0.5 ${(selected?.weight ?? weight) === value ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}
           >
             {value}
           </button>
@@ -102,9 +120,12 @@ export function EventToolbar({
       <input
         value={name}
         onChange={(event) => onName(event.target.value)}
-        placeholder="Event name"
+        placeholder="Name for the next sketch"
         className="mt-1.5 w-full rounded bg-gray-900 px-2 py-1 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
       />
+      {selected ? (
+        <p className="mt-1 text-[10px] text-amber-200">Color, thickness, and the text below change “{selected.name}”.</p>
+      ) : null}
       {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
       {tool !== 'off' && !suspended ? (
         <p className="mt-1 text-[10px] text-gray-400">
@@ -114,9 +135,21 @@ export function EventToolbar({
       {notes.length > 0 ? (
         <ul className="mt-1.5 max-h-28 space-y-0.5 overflow-y-auto">
           {notes.map((note) => (
-            <li key={note.id} className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: note.color }} />
-              <span className="min-w-0 flex-1 truncate">{note.name}</span>
+            <li key={note.id} className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label={`Edit ${note.name}`}
+                onClick={() => setSelectedId(note.id)}
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ background: note.color, boxShadow: selectedId === note.id ? '0 0 0 2px #fff' : undefined }}
+              />
+              <input
+                value={note.name}
+                aria-label={`Text on ${note.name}`}
+                onFocus={() => setSelectedId(note.id)}
+                onChange={(event) => onUpdate(note.id, { name: event.target.value })}
+                className="min-w-0 flex-1 rounded bg-gray-900 px-1 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
+              />
               <span className="text-[10px] text-gray-500">{note.weight}px</span>
               <button type="button" onClick={() => onDelete(note.id)} className="text-gray-400 hover:text-red-300">
                 Delete
@@ -129,35 +162,79 @@ export function EventToolbar({
   );
 }
 
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] || ch);
+}
+
+function noteAnchor(note: MapNote): [number, number] | null {
+  const geometry = note.geometry;
+  if (geometry.type === 'Point') return [geometry.coordinates[1], geometry.coordinates[0]];
+  const coords = geometry.type === 'LineString' ? geometry.coordinates : geometry.coordinates[0];
+  if (!coords?.length) return null;
+  let lon = 0;
+  let lat = 0;
+  let count = 0;
+  coords.forEach(([x, y], index) => {
+    const closing = geometry.type === 'Polygon' && index === coords.length - 1 && x === coords[0][0] && y === coords[0][1];
+    if (closing) return;
+    lon += x;
+    lat += y;
+    count += 1;
+  });
+  return count ? [lat / count, lon / count] : null;
+}
+
+function noteLabel(lat: number, lon: number, note: MapNote) {
+  return L.marker([lat, lon], {
+    pane: 'markerPane',
+    interactive: false,
+    keyboard: false,
+    icon: L.divIcon({
+      className: '',
+      iconSize: [0, 0],
+      html: `<div style="transform:translate(-50%,-130%);white-space:nowrap;pointer-events:none;color:${note.color};font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${escapeHtml(note.name)}</div>`,
+    }),
+  });
+}
+
 function drawNote(note: MapNote): L.Layer {
-  const tip = { permanent: true, direction: 'top' as const, className: 'satpass-note-tip', offset: [0, -6] as [number, number] };
+  const group = L.featureGroup();
   if (note.geometry.type === 'Point') {
     const [lon, lat] = note.geometry.coordinates;
-    return L.circleMarker([lat, lon], {
-      pane: 'markerPane',
-      radius: 4 + note.weight,
-      color: '#ffffff',
-      weight: 1,
-      fillColor: note.color,
-      fillOpacity: 1,
-    }).bindTooltip(note.name, tip);
+    group.addLayer(
+      L.circleMarker([lat, lon], {
+        pane: 'markerPane',
+        radius: 4 + note.weight,
+        color: '#ffffff',
+        weight: 1,
+        fillColor: note.color,
+        fillOpacity: 1,
+      }),
+    );
+  } else if (note.geometry.type === 'LineString') {
+    group.addLayer(
+      L.polyline(
+        note.geometry.coordinates.map(([lon, lat]) => [lat, lon] as [number, number]),
+        { pane: 'overlayPane', color: note.color, weight: note.weight, opacity: 0.95 },
+      ),
+    );
+  } else {
+    group.addLayer(
+      L.polygon(
+        note.geometry.coordinates[0].map(([lon, lat]) => [lat, lon] as [number, number]),
+        {
+          pane: 'overlayPane',
+          color: note.color,
+          weight: note.weight,
+          fillColor: note.color,
+          fillOpacity: 0.18,
+        },
+      ),
+    );
   }
-  if (note.geometry.type === 'LineString') {
-    return L.polyline(
-      note.geometry.coordinates.map(([lon, lat]) => [lat, lon] as [number, number]),
-      { pane: 'overlayPane', color: note.color, weight: note.weight, opacity: 0.95 },
-    ).bindTooltip(note.name, { sticky: true });
-  }
-  return L.polygon(
-    note.geometry.coordinates[0].map(([lon, lat]) => [lat, lon] as [number, number]),
-    {
-      pane: 'overlayPane',
-      color: note.color,
-      weight: note.weight,
-      fillColor: note.color,
-      fillOpacity: 0.18,
-    },
-  ).bindTooltip(note.name, { sticky: true });
+  const at = note.name.trim() ? noteAnchor(note) : null;
+  if (at) group.addLayer(noteLabel(at[0], at[1], note));
+  return group;
 }
 
 export default function MapNotesLayer({
@@ -310,6 +387,7 @@ export default function MapNotesLayer({
         onName={setName}
         notes={notes}
         onDelete={(id) => onChange(notes.filter((note) => note.id !== id))}
+        onUpdate={(id, patch) => onChange(notes.map((note) => (note.id === id ? { ...note, ...patch } : note)))}
         onFinish={finish}
         canFinish={(tool === 'line' && draftCount >= 2) || (tool === 'polygon' && draftCount >= 3)}
         suspended={suspended}

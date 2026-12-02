@@ -210,6 +210,20 @@ function lookSide(
  * Nadir: half the catalog swath. With agility, add how far a left or right roll
  * can move the look, on the side where the target actually sits.
  */
+/** Published off-nadir roll for this sensor, or none when OSINT does not give one. */
+function publishedAgility(
+  sensor: SensorParams,
+): { enabled: true; leftDeg: number; rightDeg: number } | undefined {
+  const raw = sensor.maxOffNadirDeg;
+  if (raw == null || !(raw > 0)) return undefined;
+  const angle = Math.min(70, Math.max(0, raw));
+  return {
+    enabled: true,
+    leftDeg: sensor.lookDirection === 'right' ? 0 : angle,
+    rightDeg: sensor.lookDirection === 'left' ? 0 : angle,
+  };
+}
+
 function imagingReachKm(
   target: PredictTarget,
   sensor: SensorParams,
@@ -421,7 +435,7 @@ export function computePasses(
   const tracks: SatelliteTrack[] = [];
   if (options.agility?.enabled) {
     warnings.push(
-      `Sensor roll is on: ${options.agility.leftDeg}° left of the ground track and ${options.agility.rightDeg}° right, added to the nadir swath. With it off, only a straight-down look counts.`,
+      'Sensor roll is on. Each satellite uses the off-nadir angle published for that sensor. A satellite with no published angle stays looking straight down.',
     );
   }
 
@@ -464,11 +478,20 @@ export function computePasses(
       }
     }
 
-    const agility = options.agility;
+    const roll = options.agility?.enabled ? publishedAgility(sensor) : undefined;
+    if (options.agility?.enabled) {
+      const side =
+        sensor.lookDirection === 'left' ? 'to the left' : sensor.lookDirection === 'right' ? 'to the right' : 'either side';
+      warnings.push(
+        roll
+          ? `${sat.name}: published roll ±${sensor.maxOffNadirDeg}° ${side} of the ground track.`
+          : `${sat.name}: no published off-nadir angle, so this one stays looking straight down.`,
+      );
+    }
     const flags: Flag[] = [];
     for (let t = startMs; t <= endMs; ) {
       const date = new Date(t);
-      const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor, agility);
+      const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor, roll);
       const sunEl = sunElevationDeg(date, target.lat, target.lon);
       const visible = (elevationDeg ?? -90) >= 0;
       flags.push({
@@ -583,10 +606,10 @@ export function computePasses(
         aoiLabels: aoiBuilt.labels,
         aoiFootprint: orbitSwathPolygon(
           aoiBuilt.samples,
-          agility?.enabled
+          roll?.enabled
             ? sensor.swathKm +
-              offNadirGroundKm(subpoint(satrec, new Date(midMs))?.altKm ?? 500, agility.leftDeg) +
-              offNadirGroundKm(subpoint(satrec, new Date(midMs))?.altKm ?? 500, agility.rightDeg)
+              offNadirGroundKm(subpoint(satrec, new Date(midMs))?.altKm ?? 500, roll.leftDeg) +
+              offNadirGroundKm(subpoint(satrec, new Date(midMs))?.altKm ?? 500, roll.rightDeg)
             : sensor.swathKm,
         ),
       });

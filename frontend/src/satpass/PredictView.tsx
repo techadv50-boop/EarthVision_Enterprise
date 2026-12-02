@@ -12,11 +12,11 @@ import {
 import { aoiLayerApi, geoApi, satelliteApi, type AoiLayerDetail, type TleResult } from '@/services/api';
 import type { TrackedSat } from './SatPassMap';
 import PredictMap, { type AoiDrawMode } from './PredictMap';
-import type { MapNote } from './mapNotes';
+import { NOTE_WEIGHTS, type MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
-import { loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
+import { areasForRole, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
@@ -126,8 +126,6 @@ export default function PredictView({
   const [swathKm, setSwathKm] = useState(60);
   const [allowFallback, setAllowFallback] = useState(false);
   const [agile, setAgile] = useState(false);
-  const [lookLeft, setLookLeft] = useState(30);
-  const [lookRight, setLookRight] = useState(30);
 
   const [computing, setComputing] = useState(false);
   const [error, setError] = useState('');
@@ -153,11 +151,6 @@ export default function PredictView({
   const endDate = endLocal.slice(0, 10);
   const startClock = startLocal.slice(11, 16) || '00:00';
   const endClock = endLocal.slice(11, 16) || '23:59';
-  const publishedAngles = sats
-    .map((sat) => knownSensor(sat.name, sat.noradId ?? null)?.maxOffNadirDeg)
-    .filter((deg): deg is number => deg != null);
-  const publishedLook = publishedAngles.length ? Math.max(...publishedAngles) : null;
-
   const setStartDate = (d: string) => {
     if (!d) {
       setStartLocal('');
@@ -320,10 +313,46 @@ export default function PredictView({
     });
   };
 
+  const patchTarget = (index: number, patch: Partial<Pick<PredictTarget, 'name' | 'color' | 'weight'>>) => {
+    const current = targets[index];
+    if (!current) return;
+    let name = current.name;
+    if (patch.name != null) {
+      const base = patch.name.trim() || 'Area';
+      name = base;
+      let n = 2;
+      while (targets.some((item, i) => i !== index && item.name === name)) {
+        name = `${base} ${n}`;
+        n += 1;
+      }
+    }
+    const updated = { ...current, ...patch, name };
+    setTargets((prev) => prev.map((item, i) => (i === index ? updated : item)));
+    if (name !== current.name) {
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              passes: prev.passes.map((pass) => (pass.targetName === current.name ? { ...pass, targetName: name } : pass)),
+            }
+          : prev,
+      );
+    }
+    if (savedAreas.some((area) => area.name === current.name)) {
+      setSavedAreas((prev) => {
+        const next = prev.map((area) =>
+          area.name === current.name ? { ...area, name, id: `saved-${name}`, target: updated } : area,
+        );
+        storeSavedAreas(next);
+        return next;
+      });
+    }
+  };
+
   const removeTarget = (name: string) => {
     setTargets((prev) => prev.filter((item) => item.name !== name));
     setSavedAreas((prev) => {
-      const next = prev.map((area) => (area.name === name ? { ...area, enabled: false } : area));
+      const next = prev.map((area) => (area.name === name ? { ...area, visible: false } : area));
       storeSavedAreas(next);
       return next;
     });
@@ -335,21 +364,26 @@ export default function PredictView({
       const without = prev.filter((area) => area.name !== item.name);
       const next = [
         ...without,
-        { id: `saved-${item.name}`, name: item.name, enabled: true, target: item },
+        { id: `saved-${item.name}`, name: item.name, visible: true, compute: true, target: item },
       ];
       storeSavedAreas(next);
       return next;
     });
   };
 
-  const toggleSaved = (id: string) => {
-    const next = savedAreas.map((area) => (area.id === id ? { ...area, enabled: !area.enabled } : area));
-    storeSavedAreas(next);
-    setSavedAreas(next);
-    const area = next.find((item) => item.id === id);
-    if (area?.enabled) applyTarget(area.target);
-    else if (area) setTargets((cur) => cur.filter((item) => item.name !== area.name));
-    setResult(null);
+  const setSavedFlag = (id: string, flag: 'visible' | 'compute', value: boolean) => {
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => (area.id === id ? { ...area, [flag]: value } : area));
+      storeSavedAreas(next);
+      if (flag === 'visible' && value) {
+        const area = next.find((item) => item.id === id);
+        if (area) {
+          setTargets((cur) => (cur.some((item) => item.name === area.name) ? cur : [...cur, area.target]));
+        }
+      }
+      return next;
+    });
+    if (flag === 'compute') setResult(null);
   };
 
   const deleteSaved = (id: string) => {
@@ -481,14 +515,16 @@ export default function PredictView({
   };
 
   useEffect(() => {
-    const enabled = loadSavedAreas().filter((area) => area.enabled).map((area) => area.target);
-    if (enabled.length) setTargets(enabled);
+    const saved = loadSavedAreas();
+    setSavedAreas(saved);
+    const initial = saved.filter((area) => area.visible || area.compute).map((area) => area.target);
+    if (initial.length) setTargets(initial);
   }, []);
 
   const clearTarget = () => {
     setTargets([]);
     setSavedAreas((prev) => {
-      const next = prev.map((area) => ({ ...area, enabled: false }));
+      const next = prev.map((area) => ({ ...area, visible: false }));
       storeSavedAreas(next);
       return next;
     });
@@ -785,15 +821,13 @@ export default function PredictView({
       labelIntervalMin: labelMin,
       allowFallback,
       fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
-      agility: agile
-        ? {
-            enabled: true,
-            leftDeg: Math.min(70, Math.max(0, lookLeft || 0)),
-            rightDeg: Math.min(70, Math.max(0, lookRight || 0)),
-          }
-        : { enabled: false, leftDeg: 0, rightDeg: 0 },
+      agility: { enabled: agile, leftDeg: 0, rightDeg: 0 },
     };
-    const areas = list;
+    const areas = areasForRole(list, savedAreas, 'compute');
+    if (!areas.length) {
+      setError('Add an area, or turn on Passes for a permanent layer.');
+      return;
+    }
     setComputing(true);
     window.setTimeout(() => {
       try {
@@ -1029,52 +1063,97 @@ export default function PredictView({
                   const rows = result?.passes.filter((pass) => pass.targetName === item.name) ?? [];
                   const satellites = new Set(rows.map((pass) => pass.satelliteName)).size;
                   return (
-                    <li key={item.name} className="flex items-center gap-2 text-[11px]">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ background: AOI_COLORS[index % AOI_COLORS.length] }}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-gray-200" title={item.name}>
-                        {item.name}
-                      </span>
-                      {result ? (
-                        <span className="shrink-0 text-gray-500">
-                          {rows.length} passes · {satellites} sat
-                        </span>
-                      ) : null}
-                      <button type="button" onClick={() => keepArea(item)} className="text-cyan-300 hover:text-cyan-200">
-                        {savedAreas.some((area) => area.name === item.name) ? 'Kept' : 'Keep'}
-                      </button>
-                      <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
-                        Remove
-                      </button>
+                    <li key={`${item.name}-${index}`} className="rounded bg-white/5 p-1.5 text-[11px]">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          value={item.name}
+                          aria-label={`Text on ${item.name}`}
+                          onChange={(e) => patchTarget(index, { name: e.target.value })}
+                          className="min-w-0 flex-1 rounded bg-gray-900 px-1.5 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400"
+                        />
+                        {result ? (
+                          <span className="shrink-0 text-gray-500">
+                            {rows.length} passes · {satellites} sat
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {AOI_COLORS.map((swatch) => {
+                          const active = (item.color || AOI_COLORS[index % AOI_COLORS.length]) === swatch;
+                          return (
+                            <button
+                              key={swatch}
+                              type="button"
+                              aria-label={`${item.name} ${swatch}`}
+                              onClick={() => patchTarget(index, { color: swatch })}
+                              className="h-3.5 w-3.5 rounded-full"
+                              style={{ background: swatch, boxShadow: active ? '0 0 0 2px #fff' : undefined }}
+                            />
+                          );
+                        })}
+                        {NOTE_WEIGHTS.map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => patchTarget(index, { weight: value })}
+                            className={`rounded px-1 py-0.5 ${
+                              (item.weight ?? 3) === value ? 'bg-white text-black' : 'bg-black/30 text-gray-300'
+                            }`}
+                          >
+                            {value}
+                          </button>
+                        ))}
+                        <button type="button" onClick={() => keepArea(item)} className="text-cyan-300 hover:text-cyan-200">
+                          {savedAreas.some((area) => area.name === item.name) ? 'Saved' : 'Save layer'}
+                        </button>
+                        <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
+                          Remove
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
               </ul>
             )}
             <div className="mt-3">
-              <p className="text-[11px] font-medium text-gray-300">Permanent areas</p>
+              <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Keep an area to use it again. Turn it on to include it in the pass calculation, and off to leave it out.
+                Save layer keeps an area in this browser. Show draws it. Passes includes it in the satellite calculation. The two switches are separate. Delete removes the layer.
               </p>
               {savedAreas.length === 0 ? (
-                <p className="mt-1 text-[10px] text-gray-500">None saved yet.</p>
+                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
               ) : (
                 <ul className="mt-1 space-y-1">
                   {savedAreas.map((area) => (
-                    <li key={area.id} className="flex items-center gap-2 text-[11px]">
-                      <input
-                        type="checkbox"
-                        checked={area.enabled}
-                        onChange={() => toggleSaved(area.id)}
-                        className="accent-cyan-500"
-                        aria-label={`${area.name} in the pass calculation`}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-gray-200">{area.name}</span>
-                      <button type="button" onClick={() => deleteSaved(area.id)} className="text-gray-400 hover:text-red-300">
-                        Delete
-                      </button>
+                    <li key={area.id} className="rounded bg-white/5 px-1.5 py-1 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate text-gray-200" title={area.name}>
+                          {area.name}
+                        </span>
+                        <button type="button" onClick={() => deleteSaved(area.id)} className="text-gray-400 hover:text-red-300">
+                          Delete
+                        </button>
+                      </div>
+                      <div className="mt-1 flex items-center gap-3 text-[10px] text-gray-300">
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={area.visible}
+                            onChange={() => setSavedFlag(area.id, 'visible', !area.visible)}
+                            className="accent-cyan-500"
+                          />
+                          Show
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={area.compute}
+                            onChange={() => setSavedFlag(area.id, 'compute', !area.compute)}
+                            className="accent-amber-500"
+                          />
+                          Passes
+                        </label>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -1393,50 +1472,26 @@ export default function PredictView({
               </label>
               <p className="mt-1 text-[10px] leading-relaxed text-gray-500">
                 {agile
-                  ? 'A pass counts when the area is within that roll on its side of the ground track, plus the nadir swath, and still above the minimum elevation. Straight down is 0°.'
-                  : 'Off: the sensor is fixed looking straight down. A pass counts only when the nadir swath covers the area.'}
+                  ? 'Checked: each satellite uses the off-nadir angle published for that sensor. The area must sit on that side of the track, inside the roll plus the swath, and above the minimum elevation.'
+                  : 'Off: every sensor is fixed looking straight down. A pass counts only when the nadir swath covers the area.'}
               </p>
-              {agile && (
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <label className="text-[11px] text-gray-400">
-                    Left of track °
-                    <input
-                      type="number"
-                      min={0}
-                      max={70}
-                      aria-label="Look left of nadir"
-                      value={lookLeft}
-                      onChange={(e) => setLookLeft(Number(e.target.value))}
-                      className="mt-0.5 w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
-                    />
-                  </label>
-                  <label className="text-[11px] text-gray-400">
-                    Right of track °
-                    <input
-                      type="number"
-                      min={0}
-                      max={70}
-                      aria-label="Look right of nadir"
-                      value={lookRight}
-                      onChange={(e) => setLookRight(Number(e.target.value))}
-                      className="mt-0.5 w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
-                    />
-                  </label>
-                </div>
-              )}
-              {publishedLook != null && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAgile(true);
-                    setLookLeft(publishedLook);
-                    setLookRight(publishedLook);
-                  }}
-                  className="mt-2 rounded bg-white/5 px-2 py-0.5 text-[11px] text-cyan-200 ring-1 ring-white/10 hover:bg-white/10"
-                >
-                  Use published ±{publishedLook}° for the selected satellites
-                </button>
-              )}
+              {agile ? (
+                <ul className="mt-2 space-y-0.5 text-[10px] text-cyan-100">
+                  {sats.length === 0 ? (
+                    <li className="text-gray-500">Add a satellite. Its published roll is applied automatically.</li>
+                  ) : (
+                    sats.map((sat) => {
+                      const deg = knownSensor(sat.name, sat.noradId ?? noradFromLine1(sat.line1))?.maxOffNadirDeg;
+                      return (
+                        <li key={sat.id}>
+                          {sat.name}
+                          {deg != null ? ` · ±${deg}° published` : ' · no published roll, stays straight down'}
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
+              ) : null}
             </div>
             <label className="mt-2 block text-[11px] text-gray-400">
               Track time-label interval
@@ -1540,12 +1595,12 @@ export default function PredictView({
             <PredictReport
               passes={result?.passes || []}
               timeZone={timeZone}
-              areas={targets.map((item) => item.name)}
+              areas={areasForRole(targets, savedAreas, 'compute').map((item) => item.name)}
             />
           ) : (
             <>
               <PredictMap
-                targets={targets}
+                targets={areasForRole(targets, savedAreas, 'map')}
                 notes={notes}
                 onNotes={onNotes}
                 result={result}

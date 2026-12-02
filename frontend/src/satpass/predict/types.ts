@@ -44,6 +44,10 @@ export interface PredictTarget {
   /** Geodesic buffer applied around a place/point, if any. */
   bufferKm?: number;
   source?: 'place' | 'coordinates' | 'upload' | 'map' | 'layer';
+  /** Outline color chosen after the area was drawn. */
+  color?: string;
+  /** Outline thickness in pixels, chosen after the area was drawn. */
+  weight?: number;
 }
 
 export type SensorSource = 'catalog' | 'fallback' | 'none';

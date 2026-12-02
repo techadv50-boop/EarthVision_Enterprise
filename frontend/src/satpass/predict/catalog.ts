@@ -115,31 +115,33 @@ const CATALOG: CatalogEntry[] = [
   {
     test: (n, norad) => /cartosat[- ]?2b/i.test(n) || (norad != null && CARTOSAT2B_NORADS.has(norad)),
     kind: 'optical',
-    sensor: { swathKm: 9.6, minElevationDeg: 20, spatialResolutionM: 0.8 },
+    // ISRO: Cartosat-2B camera is steerable up to ±26°.
+    sensor: { swathKm: 9.6, minElevationDeg: 20, spatialResolutionM: 0.8, maxOffNadirDeg: 26 },
     slug: 'CARTOSAT-2B',
   },
   {
     test: (n, norad) => /cartosat[- ]?2c/i.test(n) || (norad != null && CARTOSAT2C_NORADS.has(norad)),
     kind: 'optical',
-    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65 },
+    // ISRO: Cartosat-2C/2D/2E/2F are agile to ±45°.
+    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT-2C',
   },
   {
     test: (n, norad) => /cartosat[- ]?2d/i.test(n) || (norad != null && CARTOSAT2D_NORADS.has(norad)),
     kind: 'optical',
-    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65 },
+    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT-2D',
   },
   {
     test: (n, norad) => /cartosat[- ]?2e/i.test(n) || (norad != null && CARTOSAT2E_NORADS.has(norad)),
     kind: 'optical',
-    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65 },
+    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT-2E',
   },
   {
     test: (n, norad) => /cartosat[- ]?2f/i.test(n) || (norad != null && CARTOSAT2F_NORADS.has(norad)),
     kind: 'optical',
-    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65 },
+    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT-2F',
   },
   {
@@ -211,7 +213,8 @@ const CATALOG: CatalogEntry[] = [
   {
     test: (n, norad) => /hys?is/i.test(n) || (norad != null && HYSIS_NORADS.has(norad)),
     kind: 'optical',
-    sensor: { swathKm: 30, minElevationDeg: 15, spatialResolutionM: 30 },
+    // ISRO: HySIS can be steered up to ±26°.
+    sensor: { swathKm: 30, minElevationDeg: 15, spatialResolutionM: 30, maxOffNadirDeg: 26 },
     slug: 'HYSIS',
   },
   {
@@ -260,25 +263,26 @@ const CATALOG: CatalogEntry[] = [
   {
     test: (n) => /cartosat[- ]?2[cdef]/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65 },
+    sensor: { swathKm: 10, minElevationDeg: 20, spatialResolutionM: 0.65, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT-2',
   },
   {
     test: (n) => /cartosat[- ]?2/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 9.6, minElevationDeg: 20, spatialResolutionM: 0.8 },
+    sensor: { swathKm: 9.6, minElevationDeg: 20, spatialResolutionM: 0.8, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT-2',
   },
   {
     test: (n) => /cartosat[- ]?1/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 30, minElevationDeg: 20, spatialResolutionM: 2.5 },
+    // ISRO: Cartosat-1 body pointing is ±26°.
+    sensor: { swathKm: 30, minElevationDeg: 20, spatialResolutionM: 2.5, maxOffNadirDeg: 26 },
     slug: 'CARTOSAT-1',
   },
   {
     test: (n) => /cartosat/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 16, minElevationDeg: 20, spatialResolutionM: 0.8 },
+    sensor: { swathKm: 16, minElevationDeg: 20, spatialResolutionM: 0.8, maxOffNadirDeg: 45 },
     slug: 'CARTOSAT',
   },
   {
@@ -289,22 +293,26 @@ const CATALOG: CatalogEntry[] = [
   {
     test: (n) => /worldview[- ]?2/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 16.4, minElevationDeg: 20, spatialResolutionM: 0.46 },
+    // Maxar: WorldView-2 collects up to 45° off nadir.
+    sensor: { swathKm: 16.4, minElevationDeg: 20, spatialResolutionM: 0.46, maxOffNadirDeg: 45 },
   },
   {
     test: (n) => /geoeye/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 15.2, minElevationDeg: 20, spatialResolutionM: 0.41 },
+    // Maxar: GeoEye-1 collects up to 60° off nadir.
+    sensor: { swathKm: 15.2, minElevationDeg: 20, spatialResolutionM: 0.41, maxOffNadirDeg: 60 },
   },
   {
     test: (n) => /pleiades/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 20, minElevationDeg: 20, spatialResolutionM: 0.5 },
+    // Airbus: Pléiades can view up to 47° off nadir.
+    sensor: { swathKm: 20, minElevationDeg: 20, spatialResolutionM: 0.5, maxOffNadirDeg: 47 },
   },
   {
     test: (n) => /spot[- ]?[67]/i.test(n),
     kind: 'optical',
-    sensor: { swathKm: 60, minElevationDeg: 20, spatialResolutionM: 1.5 },
+    // Airbus: SPOT 6/7 can view up to 45° off nadir.
+    sensor: { swathKm: 60, minElevationDeg: 20, spatialResolutionM: 1.5, maxOffNadirDeg: 45 },
   },
   {
     test: (n) => /kompsat[- ]?3/i.test(n),

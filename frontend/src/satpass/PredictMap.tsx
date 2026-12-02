@@ -232,7 +232,8 @@ export default function PredictMap({
 
     if (showTarget) {
       targets.forEach((area, index) => {
-        const color = AOI_COLORS[index % AOI_COLORS.length];
+        const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
+        const weight = area.weight ?? 3;
         const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           pointToLayer: (_f, latlng) =>
@@ -242,15 +243,15 @@ export default function PredictMap({
               color,
               fillColor: color,
               fillOpacity: 0.9,
-              weight: 2,
+              weight,
             }),
           style: {
             color,
-            weight: 3,
+            weight,
             fillColor: color,
             fillOpacity: 0.28,
           },
-        }).bindTooltip(area.name, { sticky: true, permanent: true, direction: 'top', offset: [0, -8] });
+        }).bindTooltip(area.name, { sticky: true, permanent: true, direction: 'center', className: 'satpass-area-label' });
         overlay.addLayer(layer);
       });
     }
