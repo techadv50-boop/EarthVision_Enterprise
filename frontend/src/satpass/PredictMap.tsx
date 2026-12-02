@@ -5,7 +5,7 @@ import { addBaseMap, createSatPassMap } from './baseMap';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
 import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from './predict/types';
-import { formatPassPopup, leafletDashArray } from './predict/catalog';
+import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/catalog';
 import { durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
@@ -19,7 +19,10 @@ interface Props {
   hiddenPasses: Set<string>;
   showLabels: boolean;
   showTarget: boolean;
-  showFootprints: boolean;
+  /** Satellite ids whose swath corridor is drawn. Empty shows the ground track only. */
+  swathOn?: Set<string>;
+  /** Satellite ids whose clock labels are hidden. */
+  timeHidden?: Set<string>;
   timeZone: string;
   aoiDraw?: AoiDrawMode;
   bufferKm?: number;
@@ -88,7 +91,8 @@ export default function PredictMap({
   hiddenPasses,
   showLabels,
   showTarget,
-  showFootprints,
+  swathOn,
+  timeHidden,
   timeZone,
   aoiDraw = 'off',
   bufferKm = 20,
@@ -267,14 +271,19 @@ export default function PredictMap({
       const fillOpacity = 0.22 + ((pass?.passNumber ?? 1) % 3) * 0.06;
       const trackOpacity = pass?.imagingEligible === false ? 0.55 : 0.95;
 
-      if (showFootprints && track.footprint) {
+      const paint = passPaintColor(track.passId, track.satelliteId);
+      const slot = index % 6;
+      const side = slot % 2 === 0 ? 'right' : 'left';
+      const yOffset = (Math.floor(slot / 2) - 1) * 16;
+
+      if (swathOn?.has(track.satelliteId) && track.footprint) {
         const poly = L.geoJSON(track.footprint as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           style: {
-            color: track.color,
+            color: paint,
             weight: selected ? 3 : 2,
             dashArray: dash,
-            fillColor: track.color,
+            fillColor: paint,
             fillOpacity: selected ? Math.min(0.45, fillOpacity + 0.12) : fillOpacity,
           },
         });
@@ -288,7 +297,7 @@ export default function PredictMap({
           seg.map((p) => L.latLng(p.lat, p.lon)),
           {
             pane: 'overlayPane',
-            color: track.color,
+            color: paint,
             weight: selected ? 5 : 2.5,
             opacity: trackOpacity,
             dashArray: dash,
@@ -298,15 +307,14 @@ export default function PredictMap({
         overlay.addLayer(line);
       }
 
-      if (showLabels) {
-        const side = index % 2 === 0 ? 'right' : 'left';
-        const yOffset = (index % 3) * 12;
+      if (showLabels && !timeHidden?.has(track.satelliteId)) {
+        const tag = pass ? `P${pass.passNumber} ` : '';
         for (const lab of track.labels) {
           overlay.addLayer(
             L.marker([lab.lat, lab.lon], {
               pane: 'markerPane',
               interactive: false,
-              icon: timeIcon(lab.text, track.color, side, yOffset),
+              icon: timeIcon(`${tag}${lab.text}`, paint, side, yOffset),
             }),
           );
         }
@@ -376,7 +384,8 @@ export default function PredictMap({
     hiddenPasses,
     showLabels,
     showTarget,
-    showFootprints,
+    swathOn,
+    timeHidden,
     timeZone,
     leafletMap,
     libraryGeojson,

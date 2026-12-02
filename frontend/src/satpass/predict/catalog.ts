@@ -42,6 +42,28 @@ export function colorForSatellite(name: string, used: Set<string>): string {
   return AUTO_COLORS.find((c) => !used.has(c)) ?? AUTO_COLORS[used.size % AUTO_COLORS.length];
 }
 
+const PASS_PAINTS = [
+  '#38bdf8',
+  '#fb923c',
+  '#a3e635',
+  '#f472b6',
+  '#facc15',
+  '#c084fc',
+  '#fb7185',
+  '#2dd4bf',
+  '#93c5fd',
+  '#f9a8d4',
+];
+
+/** A different paint for each pass, so neighboring clocks do not share a color. */
+export function passPaintColor(passId: string, satelliteId: string): string {
+  const match = passId.match(/(\d+)\s*$/);
+  const n = match ? Number(match[1]) : 0;
+  let shift = 0;
+  for (const ch of satelliteId) shift = (shift + ch.charCodeAt(0)) % PASS_PAINTS.length;
+  return PASS_PAINTS[(n + shift) % PASS_PAINTS.length];
+}
+
 export function passDashForIndex(passNumber: number): PassDash {
   return PASS_DASHES[(Math.max(1, passNumber) - 1) % PASS_DASHES.length];
 }

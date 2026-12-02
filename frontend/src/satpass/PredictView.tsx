@@ -15,7 +15,8 @@ import PredictMap, { type AoiDrawMode } from './PredictMap';
 import type { MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
-import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor } from './predict/catalog';
+import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
+import { loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
@@ -136,7 +137,9 @@ export default function PredictView({
   const [hiddenPasses, setHiddenPasses] = useState<Set<string>>(new Set());
   const [showLabels, setShowLabels] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
-  const [showFootprints, setShowFootprints] = useState(true);
+  const [swathOn, setSwathOn] = useState<Set<string>>(new Set());
+  const [timeHidden, setTimeHidden] = useState<Set<string>>(new Set());
+  const [savedAreas, setSavedAreas] = useState<SavedArea[]>(() => loadSavedAreas());
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
@@ -319,6 +322,44 @@ export default function PredictView({
 
   const removeTarget = (name: string) => {
     setTargets((prev) => prev.filter((item) => item.name !== name));
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => (area.name === name ? { ...area, enabled: false } : area));
+      storeSavedAreas(next);
+      return next;
+    });
+    setResult(null);
+  };
+
+  const keepArea = (item: PredictTarget) => {
+    setSavedAreas((prev) => {
+      const without = prev.filter((area) => area.name !== item.name);
+      const next = [
+        ...without,
+        { id: `saved-${item.name}`, name: item.name, enabled: true, target: item },
+      ];
+      storeSavedAreas(next);
+      return next;
+    });
+  };
+
+  const toggleSaved = (id: string) => {
+    const next = savedAreas.map((area) => (area.id === id ? { ...area, enabled: !area.enabled } : area));
+    storeSavedAreas(next);
+    setSavedAreas(next);
+    const area = next.find((item) => item.id === id);
+    if (area?.enabled) applyTarget(area.target);
+    else if (area) setTargets((cur) => cur.filter((item) => item.name !== area.name));
+    setResult(null);
+  };
+
+  const deleteSaved = (id: string) => {
+    const area = savedAreas.find((item) => item.id === id);
+    setSavedAreas((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      storeSavedAreas(next);
+      return next;
+    });
+    if (area) setTargets((prev) => prev.filter((item) => item.name !== area.name));
     setResult(null);
   };
 
@@ -439,8 +480,18 @@ export default function PredictView({
     setView('map');
   };
 
+  useEffect(() => {
+    const enabled = loadSavedAreas().filter((area) => area.enabled).map((area) => area.target);
+    if (enabled.length) setTargets(enabled);
+  }, []);
+
   const clearTarget = () => {
     setTargets([]);
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => ({ ...area, enabled: false }));
+      storeSavedAreas(next);
+      return next;
+    });
     setLat('');
     setLon('');
     setPlace('');
@@ -603,6 +654,39 @@ export default function PredictView({
     } else {
       setError('');
     }
+  };
+
+  const addAllTracked = () => {
+    const used = new Set(sats.map((sat) => sat.color));
+    const next = [...sats];
+    let added = 0;
+    for (const sat of trackedSats) {
+      if (validateTle(sat.name, sat.line1, sat.line2)) continue;
+      const norad = sat.noradId ?? noradFromLine1(sat.line1);
+      const exists =
+        norad != null && next.some((row) => (row.noradId ?? noradFromLine1(row.line1)) === norad);
+      if (exists) continue;
+      const known = knownSensor(sat.name, norad ?? null);
+      const color = colorForSatellite(sat.name, used);
+      used.add(color);
+      const kind = inferSatelliteKind(sat.name, norad ?? null);
+      next.push({
+        id: newId(),
+        name: preferredSatName(norad, sat.name),
+        line1: sat.line1.trim(),
+        line2: sat.line2.trim(),
+        color,
+        kind,
+        noradId: norad,
+        sensor: known || undefined,
+        paramsKnown: Boolean(known),
+        sensorSource: known ? 'catalog' : 'none',
+      });
+      added += 1;
+    }
+    setSats(next);
+    if (!added) setError('Every listed satellite is already in the prediction, or its TLE could not be read.');
+    else setError('');
   };
 
   const addTrackedFresh = async (sat: { name: string; line1: string; line2: string; noradId?: number | null }) => {
@@ -949,6 +1033,9 @@ export default function PredictView({
                           {rows.length} passes · {satellites} sat
                         </span>
                       ) : null}
+                      <button type="button" onClick={() => keepArea(item)} className="text-cyan-300 hover:text-cyan-200">
+                        {savedAreas.some((area) => area.name === item.name) ? 'Kept' : 'Keep'}
+                      </button>
                       <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
                         Remove
                       </button>
@@ -957,6 +1044,33 @@ export default function PredictView({
                 })}
               </ul>
             )}
+            <div className="mt-3">
+              <p className="text-[11px] font-medium text-gray-300">Permanent areas</p>
+              <p className="mt-0.5 text-[10px] text-gray-500">
+                Keep an area to use it again. Turn it on to include it in the pass calculation, and off to leave it out.
+              </p>
+              {savedAreas.length === 0 ? (
+                <p className="mt-1 text-[10px] text-gray-500">None saved yet.</p>
+              ) : (
+                <ul className="mt-1 space-y-1">
+                  {savedAreas.map((area) => (
+                    <li key={area.id} className="flex items-center gap-2 text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={area.enabled}
+                        onChange={() => toggleSaved(area.id)}
+                        className="accent-cyan-500"
+                        aria-label={`${area.name} in the pass calculation`}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-gray-200">{area.name}</span>
+                      <button type="button" onClick={() => deleteSaved(area.id)} className="text-gray-400 hover:text-red-300">
+                        Delete
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
 
           <PredictLayerLibrary
@@ -985,7 +1099,17 @@ export default function PredictView({
             </p>
             {trackedSats.length > 0 ? (
               <div className="mb-2">
-                <p className="mb-1 text-[11px] text-gray-500">From live tracker</p>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-gray-500">From live tracker</p>
+                  <button
+                    type="button"
+                    disabled={busy === 'sat'}
+                    onClick={addAllTracked}
+                    className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+                  >
+                    Add all satellites
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-1">
                   {trackedSats.map((s) => (
                     <button
@@ -1425,7 +1549,8 @@ export default function PredictView({
                 onAoiDrawn={applyDrawnAoi}
                 onAoiCancel={() => setAoiDraw('off')}
                 showTarget={showTarget}
-                showFootprints={showFootprints}
+                swathOn={swathOn}
+                timeHidden={timeHidden}
                 timeZone={timeZone}
                 aoiPassesOnly={aoiPassesOnly}
                 onCursor={setCursor}
@@ -1471,12 +1596,18 @@ export default function PredictView({
                 <label className="flex items-center gap-1.5 text-gray-300">
                   <input
                     type="checkbox"
-                    checked={showFootprints}
-                    onChange={() => setShowFootprints((v) => !v)}
+                    checked={sats.length > 0 && sats.every((sat) => swathOn.has(sat.id))}
+                    onChange={() => {
+                      const allOn = sats.length > 0 && sats.every((sat) => swathOn.has(sat.id));
+                      setSwathOn(allOn ? new Set() : new Set(sats.map((sat) => sat.id)));
+                    }}
                     className="accent-cyan-500"
                   />
-                  Pass footprints
+                  Swaths
                 </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  Off shows each pass as one line. On draws that satellite’s swath corridor.
+                </p>
                 <label className="flex items-center gap-1.5 text-gray-300">
                   <input
                     type="checkbox"
@@ -1510,6 +1641,41 @@ export default function PredictView({
                           {s.name} — {s.kind === 'sar' ? 'SAR' : 'Optical'}
                         </span>
                       </label>
+                      <div className="ml-5 flex gap-3 text-[10px] text-gray-400">
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={showLabels && !timeHidden.has(s.id)}
+                            onChange={() => {
+                              setShowLabels(true);
+                              setTimeHidden((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(s.id)) next.delete(s.id);
+                                else next.add(s.id);
+                                return next;
+                              });
+                            }}
+                            className="accent-cyan-500"
+                          />
+                          Time
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={swathOn.has(s.id)}
+                            onChange={() => {
+                              setSwathOn((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(s.id)) next.delete(s.id);
+                                else next.add(s.id);
+                                return next;
+                              });
+                            }}
+                            className="accent-cyan-500"
+                          />
+                          Swath
+                        </label>
+                      </div>
                       {satPasses.map((p) => (
                         <label key={p.passId} className="ml-5 flex items-start gap-1.5 text-[10px] text-gray-400">
                           <input
@@ -1526,6 +1692,10 @@ export default function PredictView({
                             className="mt-0.5 accent-cyan-500"
                           />
                           <span>
+                            <span
+                              className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
+                              style={{ background: passPaintColor(p.passId, p.satelliteId) }}
+                            />
                             <span className="font-mono text-gray-300">P{String(p.passNumber).padStart(3, '0')}</span>
                             {' — '}
                             {p.passDateUtc}

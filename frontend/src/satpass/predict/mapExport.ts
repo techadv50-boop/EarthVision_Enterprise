@@ -1,3 +1,4 @@
+import { passPaintColor } from './catalog';
 import type { PredictResult, PredictTarget, SatelliteTrack } from './types';
 import { formatInZone } from './time';
 
@@ -151,7 +152,7 @@ function drawTrack(ctx: CanvasRenderingContext2D, track: SatelliteTrack, b: BBox
   }
   if (cur.length >= 2) segs.push(cur);
   ctx.save();
-  ctx.strokeStyle = track.color;
+  ctx.strokeStyle = passPaintColor(track.passId, track.satelliteId);
   ctx.lineWidth = 3.2;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -283,7 +284,7 @@ export async function downloadAoiMapPng(opts: {
     });
     const nameAt = project(closest.lon, closest.lat, view);
     if (far(nameAt.x, nameAt.y)) {
-      labelBox(ctx, nameAt.x + 10, nameAt.y - 14, tr.satelliteName, tr.color);
+      labelBox(ctx, nameAt.x + 10, nameAt.y - 14, tr.satelliteName, passPaintColor(tr.passId, tr.satelliteId));
       used.push({ x: nameAt.x, y: nameAt.y });
     }
     const timed = [
@@ -298,7 +299,9 @@ export async function downloadAoiMapPng(opts: {
     for (const s of timed) {
       const q = project(s.lon, s.lat, view);
       if (!far(q.x, q.y)) continue;
-      labelBox(ctx, q.x + 10, q.y + 8, formatInZone(new Date(s.utcMs).toISOString(), timeZone, false), tr.color);
+      const stamp = formatInZone(new Date(s.utcMs).toISOString(), timeZone, false);
+      const tag = pass ? `P${pass.passNumber} ${stamp}` : stamp;
+      labelBox(ctx, q.x + 10 + (tracks.indexOf(tr) % 3) * 8, q.y + 8 + (tracks.indexOf(tr) % 4) * 14, tag, passPaintColor(tr.passId, tr.satelliteId));
       used.push({ x: q.x, y: q.y });
     }
   }
