@@ -11,11 +11,11 @@ const OCEANS: { name: string; lat: number; lon: number }[] = [
   { name: 'ARCTIC OCEAN', lat: 80, lon: 0 },
 ];
 
-function textIcon(text: string, style: string) {
+function textIcon(text: string, style: string, rank = 8) {
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
-    html: `<div style="position:absolute;transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;${style}">${text}</div>`,
+    html: `<div class="satpass-place" data-rank="${rank}" style="display:inline-block;position:absolute;transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;${style}">${text}</div>`,
   });
 }
 
@@ -37,13 +37,66 @@ export function ensureBaseMapPanes(map: L.Map) {
   if (marker) marker.style.zIndex = '600';
 }
 
-function landmarkIcon(name: string, kind: 'city' | 'port') {
+function landmarkIcon(name: string, kind: 'city' | 'port', rank: number) {
   const style =
     kind === 'port'
       ? 'color:#67e8f9;font:600 10px Inter,sans-serif;text-shadow:0 1px 2px #000'
       : 'color:#fde68a;font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000';
   const text = kind === 'port' ? `● ${name}` : name;
-  return textIcon(text, style);
+  return textIcon(text, style, rank);
+}
+
+const LABEL_SHIFTS: [number, number][] = [
+  [0, 0],
+  [0, -16],
+  [0, 16],
+  [0, -32],
+  [0, 32],
+  [14, -16],
+  [-14, -16],
+  [14, 16],
+  [-14, 16],
+  [0, -48],
+  [0, 48],
+  [28, -8],
+  [-28, -8],
+  [28, 20],
+  [-28, 20],
+];
+
+function boxesOverlap(a: DOMRect, b: DOMRect) {
+  return a.left < b.right + 3 && a.right + 3 > b.left && a.top < b.bottom + 3 && a.bottom + 3 > b.top;
+}
+
+/** Move a name off any name already placed. The more important name keeps its point. */
+function spreadMapLabels(map: L.Map) {
+  const pane = map.getPane('basemapLabelsPane');
+  if (!pane) return;
+  const labels = [...pane.querySelectorAll('.satpass-place')] as HTMLElement[];
+  for (const label of labels) {
+    label.style.transform = 'translate(-50%, -50%)';
+    if (Number(label.dataset.rank ?? 9) >= 8 && label.parentElement) label.parentElement.style.display = '';
+  }
+  const visible = labels.filter((label) => (label.parentElement as HTMLElement | null)?.style.display !== 'none');
+  visible.sort(
+    (a, b) =>
+      Number(a.dataset.rank ?? 9) - Number(b.dataset.rank ?? 9) ||
+      (a.textContent?.length ?? 0) - (b.textContent?.length ?? 0),
+  );
+  const taken: DOMRect[] = [];
+  for (const label of visible) {
+    let fitted = false;
+    for (const [dx, dy] of LABEL_SHIFTS) {
+      label.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+      const box = label.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) continue;
+      if (taken.some((other) => boxesOverlap(box, other))) continue;
+      taken.push(box);
+      fitted = true;
+      break;
+    }
+    if (!fitted && label.parentElement) label.parentElement.style.display = 'none';
+  }
 }
 
 function portCovers(mark: { lat: number; lon: number; kind: 'city' | 'port' }, zoom: number) {
@@ -64,7 +117,7 @@ export function addLandmarks(map: L.Map) {
       pane: 'basemapLabelsPane',
       interactive: false,
       keyboard: false,
-      icon: landmarkIcon(mark.name, mark.kind),
+      icon: landmarkIcon(mark.name, mark.kind, mark.minZoom),
     }).addTo(layer),
   }));
   const paint = () => {
@@ -75,6 +128,7 @@ export function addLandmarks(map: L.Map) {
       if (!el) continue;
       el.style.display = zoom < item.mark.minZoom || portCovers(item.mark, zoom) ? 'none' : '';
     }
+    spreadMapLabels(map);
   };
   map.whenReady(() => {
     paint();
@@ -82,6 +136,9 @@ export function addLandmarks(map: L.Map) {
   });
   map.on('zoomend', paint);
   map.on('unload', () => map.off('zoomend', paint));
+  document.fonts?.ready.then(() => {
+    if (map.getContainer()?.isConnected) paint();
+  });
 }
 
 /** Offline Natural Earth countries + labels used by Track, Predict, and Who is overhead. */
@@ -128,9 +185,11 @@ export function addBaseMap(map: L.Map) {
           icon: textIcon(
             o.name,
             'color:#5b86ad;font:italic 500 11px Inter,sans-serif;letter-spacing:1px;opacity:0.8',
+            9,
           ),
         }).addTo(map);
       }
+      spreadMapLabels(map);
     })
     .catch(() => undefined);
 }

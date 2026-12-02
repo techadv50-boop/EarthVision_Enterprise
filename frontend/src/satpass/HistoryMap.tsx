@@ -271,6 +271,71 @@ export default function HistoryMap({
         },
       });
     }
+    const spreadLabels = () => {
+      const placed: { x: number; y: number; w: number; h: number }[] = [];
+      const marks = [...LANDMARKS].sort((a, b) => a.minZoom - b.minZoom || a.name.length - b.name.length);
+      for (const mark of marks) {
+        const entity = viewer.entities.getById(`landmark:${mark.kind}:${mark.name}`);
+        if (!entity?.label || !entity.position) continue;
+        const cartesian = entity.position.getValue(viewer.clock.currentTime);
+        const nearPort =
+          mark.kind === 'city' &&
+          LANDMARKS.some(
+            (port) =>
+              port.kind === 'port' && Math.abs(port.lat - mark.lat) < 0.7 && Math.abs(port.lon - mark.lon) < 0.7,
+          );
+        if (!cartesian || nearPort) {
+          entity.label.show = new Cesium.ConstantProperty(false);
+          continue;
+        }
+        const distance = Cesium.Cartesian3.distance(viewer.camera.positionWC, cartesian);
+        if (distance > mark.maxDistance) {
+          entity.label.show = new Cesium.ConstantProperty(false);
+          if (entity.point) entity.point.show = new Cesium.ConstantProperty(false);
+          continue;
+        }
+        if (entity.point) entity.point.show = new Cesium.ConstantProperty(true);
+        const windowPos = Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, cartesian);
+        if (!windowPos) {
+          entity.label.show = new Cesium.ConstantProperty(false);
+          continue;
+        }
+        const width = mark.name.length * 6.6 + (mark.kind === 'port' ? 14 : 8);
+        const height = 14;
+        const shifts: [number, number][] = [
+          [8, 0],
+          [8, -16],
+          [8, 16],
+          [8, -32],
+          [8, 32],
+          [-8, 0],
+          [-8, -16],
+          [-8, 16],
+          [-8, -32],
+          [-8, 32],
+        ];
+        let chosen: [number, number] | null = null;
+        for (const shift of shifts) {
+          const left = windowPos.x + (shift[0] < 0 ? shift[0] - width : shift[0]);
+          const top = windowPos.y + shift[1] - height / 2;
+          const box = { x: left, y: top, w: width, h: height };
+          if (placed.some((other) => other.x < box.x + box.w + 3 && other.x + other.w + 3 > box.x && other.y < box.y + box.h + 3 && other.y + other.h + 3 > box.y)) {
+            continue;
+          }
+          placed.push(box);
+          chosen = shift;
+          break;
+        }
+        entity.label.show = new Cesium.ConstantProperty(chosen != null);
+        if (!chosen) continue;
+        entity.label.pixelOffset = new Cesium.ConstantProperty(new Cesium.Cartesian2(chosen[0], chosen[1]));
+        entity.label.horizontalOrigin = new Cesium.ConstantProperty(
+          chosen[0] < 0 ? Cesium.HorizontalOrigin.RIGHT : Cesium.HorizontalOrigin.LEFT,
+        );
+      }
+    };
+    spreadLabels();
+    viewer.camera.moveEnd.addEventListener(spreadLabels);
     viewerRef.current = viewer;
     setReady(true);
 
@@ -453,6 +518,7 @@ export default function HistoryMap({
       window.clearTimeout(t2);
       observer.disconnect();
       handler.destroy();
+      viewer.camera.moveEnd.removeEventListener(spreadLabels);
       finishDrawRef.current = null;
       viewer.destroy();
       viewerRef.current = null;
