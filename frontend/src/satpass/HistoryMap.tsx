@@ -285,7 +285,7 @@ export default function HistoryMap({
           mark.kind === 'city' &&
           LANDMARKS.some(
             (port) =>
-              port.kind === 'port' && Math.abs(port.lat - mark.lat) < 0.7 && Math.abs(port.lon - mark.lon) < 0.7,
+              port.kind === 'port' && Math.abs(port.lat - mark.lat) < 1.1 && Math.abs(port.lon - mark.lon) < 1.1,
           );
         if (!cartesian || nearPort) {
           entity.label.show = new Cesium.ConstantProperty(false);
@@ -816,7 +816,7 @@ export default function HistoryMap({
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
           label: {
-            text: note.name,
+            text: note.fixed ? `${note.name} · fixed` : note.name,
             font: '13px sans-serif',
             fillColor: color,
             outlineColor: Cesium.Color.BLACK,
@@ -867,7 +867,7 @@ export default function HistoryMap({
           id: `note:${note.id}:label`,
           position: Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 40_000),
           label: {
-            text: note.name,
+            text: note.fixed ? `${note.name} · fixed` : note.name,
             font: '13px sans-serif',
             fillColor: color,
             outlineColor: Cesium.Color.BLACK,
@@ -980,7 +980,7 @@ export default function HistoryMap({
       </div>
       <div
         ref={cursorRef}
-        className="pointer-events-none absolute z-20 rounded bg-gray-950/90 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white shadow"
+        className="pointer-events-none absolute z-[1250] rounded bg-gray-950/90 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-white shadow"
         style={{ display: 'none' }}
       />
       <GridButton className="absolute bottom-3 right-20 z-10" />
@@ -1015,6 +1015,30 @@ export default function HistoryMap({
         }}
         onFinish={() => finishEventRef.current?.()}
         canFinish={(eventTool === 'line' && eventDraft.length >= 2) || (eventTool === 'polygon' && eventDraft.length >= 3)}
+        onSave={() => {
+          if (eventTool === 'polygon' && eventDraft.length >= 3) {
+            const ring = eventDraft.map(([lon, lat]) => [lon, lat] as [number, number]);
+            ring.push(ring[0]);
+            const note: MapNote = {
+              id: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              name: eventName.trim() || `Event ${notes.length + 1}`,
+              color: eventColor,
+              weight: eventWeight,
+              fixed: true,
+              geometry: { type: 'Polygon', coordinates: [ring] },
+            };
+            onNotes?.([...notes, note]);
+            setEventDraft([]);
+            setEventTool('off');
+            setEventName('');
+            return;
+          }
+          onNotes?.(notes.map((note) => (note.geometry.type === 'Polygon' ? { ...note, fixed: true } : note)));
+        }}
+        canSave={
+          (eventTool === 'polygon' && eventDraft.length >= 3) ||
+          notes.some((note) => note.geometry.type === 'Polygon' && !note.fixed)
+        }
         suspended={drawTool != null}
       />
       {drawTool && (

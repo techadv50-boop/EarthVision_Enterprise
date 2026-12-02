@@ -826,6 +826,7 @@ export default function PredictView({
       fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
       agility: { enabled: agile, leftDeg: 0, rightDeg: 0 },
     };
+    // Event sketches, including ones saved as fixed, are drawn only. They are not areas.
     const areas = areasForRole(list, savedAreas, 'compute');
     if (!areas.length) {
       setError('Add an area, or turn on Passes for a permanent layer.');

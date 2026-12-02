@@ -124,7 +124,7 @@ function portCovers(mark: { lat: number; lon: number; kind: 'city' | 'port' | 's
   if (mark.kind !== 'city' || zoom < 4) return false;
   return LANDMARKS.some(
     (port) =>
-      port.kind === 'port' && Math.abs(port.lat - mark.lat) < 0.7 && Math.abs(port.lon - mark.lon) < 0.7,
+      port.kind === 'port' && Math.abs(port.lat - mark.lat) < 1.1 && Math.abs(port.lon - mark.lon) < 1.1,
   );
 }
 

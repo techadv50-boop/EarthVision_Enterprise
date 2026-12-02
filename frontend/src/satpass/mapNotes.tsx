@@ -71,6 +71,8 @@ export function EventToolbar({
   onUpdate,
   onFinish,
   canFinish = false,
+  onSave,
+  canSave = false,
   suspended = false,
 }: {
   tool: NoteTool;
@@ -86,16 +88,18 @@ export function EventToolbar({
   onUpdate: (id: string, patch: Partial<Pick<MapNote, 'name' | 'color' | 'weight' | 'fixed'>>) => void;
   onFinish?: () => void;
   canFinish?: boolean;
+  onSave?: () => void;
+  canSave?: boolean;
   suspended?: boolean;
 }) {
   const active = (id: NoteTool) =>
     tool === id ? 'bg-amber-400 text-black' : 'bg-white/5 text-gray-200 hover:bg-white/10';
   return (
-    <div className="pointer-events-auto absolute left-[7.25rem] top-2 z-[1200] w-[196px] max-w-[calc(100%-8.5rem)] rounded-md bg-gray-950/92 px-1.5 py-1 text-[10px] text-gray-200 shadow-lg ring-1 ring-white/15">
-      <div className="flex items-center gap-0.5">
+    <div className="pointer-events-auto absolute left-[7.25rem] top-2 z-[1200] w-[220px] max-w-[calc(100%-8.5rem)] rounded-md bg-gray-950/92 px-1.5 py-1 text-[10px] text-gray-200 shadow-lg ring-1 ring-white/15">
+      <div className="flex flex-wrap items-center gap-0.5">
         <span
           className="mr-0.5 font-semibold uppercase tracking-wide text-amber-200"
-          title="Sketches are not used by Predict. Save an area to keep it on the map."
+          title="Sketches are not used by Predict. Save keeps an area on the map and leaves it out of the pass calculation."
         >
           Event
         </span>
@@ -114,6 +118,16 @@ export function EventToolbar({
         {canFinish ? (
           <button type="button" onClick={onFinish} className="rounded bg-amber-500 px-1 py-0 font-medium text-black">
             Finish
+          </button>
+        ) : null}
+        {canSave ? (
+          <button
+            type="button"
+            onClick={onSave}
+            title="Keep this area on the map. It is not used in the pass calculation."
+            className="rounded bg-emerald-500 px-1 py-0 font-medium text-black"
+          >
+            Save
           </button>
         ) : null}
       </div>
@@ -152,7 +166,7 @@ export function EventToolbar({
       {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
       {tool !== 'off' && !suspended ? (
         <p className="mt-1 text-[10px] text-gray-400">
-          {tool === 'point' ? 'Click the map to drop a mark.' : 'Click each point. Double-click or Finish to keep it.'}
+          {tool === 'point' ? 'Click the map to drop a mark.' : 'Click points, then Save. Saved areas stay off the pass calculation.'}
         </p>
       ) : null}
       {notes.length > 0 ? (
@@ -247,7 +261,7 @@ function noteLabel(lat: number, lon: number, note: MapNote) {
     icon: L.divIcon({
       className: '',
       iconSize: [0, 0],
-      html: `<div style="transform:translate(-50%,-130%);white-space:nowrap;pointer-events:none;color:${note.color};font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${escapeHtml(note.name)}</div>`,
+      html: `<div style="transform:translate(-50%,-130%);white-space:nowrap;pointer-events:none;color:${note.color};font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${escapeHtml(note.fixed ? `${note.name} · fixed` : note.name)}</div>`,
     }),
   });
 }
@@ -399,6 +413,32 @@ export default function MapNotesLayer({
     }
   };
 
+  const saveArea = () => {
+    if (tool === 'polygon' && pointsRef.current.length >= 3) {
+      const ring = pointsRef.current.map((point) => [point.lng, point.lat] as [number, number]);
+      ring.push(ring[0]);
+      const label = nameRef.current.trim() || `Event ${notesRef.current.length + 1}`;
+      const note: MapNote = {
+        id: noteId(),
+        name: label,
+        color: colorRef.current,
+        weight: weightRef.current,
+        fixed: true,
+        geometry: { type: 'Polygon', coordinates: [ring] },
+      };
+      onChangeRef.current([...notesRef.current, note]);
+      clearDraft();
+      setTool('off');
+      setName('');
+      return;
+    }
+    const next = notesRef.current.map((note) =>
+      note.geometry.type === 'Polygon' ? { ...note, fixed: true } : note,
+    );
+    notesRef.current = next;
+    onChangeRef.current(next);
+  };
+
   const capturing = tool !== 'off' && !suspended && Boolean(map);
 
   return (
@@ -449,6 +489,11 @@ export default function MapNotesLayer({
         }}
         onFinish={finish}
         canFinish={(tool === 'line' && draftCount >= 2) || (tool === 'polygon' && draftCount >= 3)}
+        onSave={saveArea}
+        canSave={
+          (tool === 'polygon' && draftCount >= 3) ||
+          notes.some((note) => note.geometry.type === 'Polygon' && !note.fixed)
+        }
         suspended={suspended}
       />
     </>

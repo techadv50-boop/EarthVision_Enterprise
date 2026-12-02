@@ -41,7 +41,7 @@ const station = (name: string, lat: number, lon: number): Landmark => ({
   maxDistance: 22_000_000,
 });
 
-/** Cities, plus the major ports on the Pakistan and India coasts. */
+/** Cities, plus the named ports on the India coast and two naval air stations. */
 export const LANDMARKS: Landmark[] = [
   city('London', 51.51, -0.13, 0, 22_000_000),
   city('Paris', 48.86, 2.35, 0, 22_000_000),
@@ -80,19 +80,22 @@ export const LANDMARKS: Landmark[] = [
   city('Kolkata', 22.57, 88.36, 5, 3_000_000),
   city('Srinagar', 34.08, 74.8, 3, 5_000_000),
 
-  // Harbor dots sit on the Natural Earth 110m shoreline drawn by the map.
-  // Published harbor coordinates fall in the water or inland of that coarse coast.
-  majorPort('Gwadar', 25.117, 62.339),
-  majorPort('Karachi Port', 24.831, 66.979),
-  majorPort('Porbandar', 21.664, 69.622),
-  majorPort('Mumbai', 18.946, 72.878),
-  majorPort('Goa', 15.461, 73.882),
-  station('Hansa', 15.38, 74.05),
-  majorPort('Karwar', 14.892, 74.259),
-  majorPort('Kochi', 9.964, 76.241),
+  // Dots are placed on the Natural Earth 110m shoreline this map draws.
+  // A published harbor often falls in the water or inland of that coarse line,
+  // so each port is the nearest point on the drawn shore, nudged onto the land
+  // side of the stroke. The name may move; the dot stays on this coordinate.
+  // West coast, north to south.
+  majorPort('Porbandar', 21.686, 69.642),
+  majorPort('Mumbai', 18.964, 72.905),
+  majorPort('Goa', 15.48, 73.905),
+  majorPort('Karwar', 14.911, 74.283),
+  majorPort('Kochi', 9.97, 76.27),
+  // East coast. Kolkata's river is not drawn, so the dot is the Hooghly mouth.
+  majorPort('Chennai', 13.077, 80.255),
+  majorPort('Visakhapatnam', 17.76, 83.25),
+  majorPort('Rambilli', 17.46, 82.811),
+  majorPort('Kolkata', 21.719, 88.139),
+  // INS Hansa (Dabolim) and INS Rajali (Arakkonam). Both stay inland of the drawn shore.
+  station('Hansa', 15.45, 74.02),
   station('Rajali', 13.073, 79.678),
-  majorPort('Chennai', 13.079, 80.285),
-  majorPort('Visakhapatnam', 17.732, 83.264),
-  majorPort('Rambilli', 17.491, 82.914),
-  majorPort('Kolkata', 21.7, 88.21),
 ];
