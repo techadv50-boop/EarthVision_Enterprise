@@ -22,18 +22,7 @@ const city = (name: string, lat: number, lon: number, minZoom: number, maxDistan
   maxDistance,
 });
 
-/** A naval air station inland of the drawn shore. */
-const station = (name: string, lat: number, lon: number, side?: 'east' | 'west'): Landmark => ({
-  name,
-  lat,
-  lon,
-  kind: 'station',
-  minZoom: 0,
-  maxDistance: 22_000_000,
-  side,
-});
-
-/** Cities and two naval air stations. Harbor names are not drawn. */
+/** Cities. Harbor names and the naval-station names are not drawn. */
 export const LANDMARKS: Landmark[] = [
   city('London', 51.51, -0.13, 0, 22_000_000),
   city('Paris', 48.86, 2.35, 0, 22_000_000),
@@ -71,8 +60,4 @@ export const LANDMARKS: Landmark[] = [
   city('Chennai', 13.09, 80.27, 5, 3_000_000),
   city('Kolkata', 22.57, 88.36, 5, 3_000_000),
   city('Srinagar', 34.08, 74.8, 3, 5_000_000),
-
-  // INS Hansa is inland of Dabolim. INS Rajali is at Arakkonam, west of Chennai.
-  station('Hansa', 15.52, 74.1, 'east'),
-  station('Rajali', 13.073, 79.678),
 ];
