@@ -1,4 +1,4 @@
-"""Event areas and saved Predict layers are one list for every signed-in user."""
+"""Event areas are shared. Saved layers stay with the signed-in account."""
 
 from __future__ import annotations
 
@@ -69,13 +69,42 @@ async def test_event_areas_and_saved_layers_are_shared(client: AsyncClient, auth
     layers = await client.put("/api/v1/satpass/shared/saved-layers", headers=admin_headers, json=[LAYER])
     assert layers.status_code == 200, layers.text
     other = await client.get("/api/v1/satpass/shared/saved-layers", headers=auth_headers)
-    assert other.json()[0]["name"] == "Karachi"
-    assert other.json()[0]["compute"] is False
+    assert other.json() == []
+    own = await client.get("/api/v1/satpass/shared/saved-layers", headers=admin_headers)
+    assert own.json()[0]["name"] == "Karachi"
+    assert own.json()[0]["compute"] is False
+
+    wiped = await client.put("/api/v1/satpass/shared/saved-layers", headers=auth_headers, json=[])
+    assert wiped.json() == []
+    still = await client.get("/api/v1/satpass/shared/saved-layers", headers=admin_headers)
+    assert still.json()[0]["name"] == "Karachi"
 
     cleared = await client.put("/api/v1/satpass/shared/event-areas", headers=auth_headers, json=[])
     assert cleared.json() == []
     gone = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
     assert gone.json() == []
+
+
+def test_a_long_layer_name_survives_and_a_bad_row_does_not_blank_the_list():
+    from app.routers.shared_drawings import EventArea, SavedLayer, _kept
+
+    long_name = "North Arabian Sea watch box for the morning pass"
+    good = {
+        **LAYER,
+        "name": long_name,
+        "target": {**LAYER["target"], "name": long_name, "hollow": True},
+    }
+    old = {"id": "old-layer", "name": "Old layer", "target": LAYER["target"]}
+    kept = _kept([good, {"id": "broken"}, old], SavedLayer)
+    assert [item["name"] for item in kept] == [long_name, "Old layer"]
+    assert kept[0]["target"]["hollow"] is True
+    assert kept[1]["visible"] is True
+    assert kept[1]["compute"] is True
+
+    event = _kept([{**EVENT, "name": "A" * 400, "hollow": True}, {"id": "x"}], EventArea)
+    assert event[0]["hollow"] is True
+    assert len(event[0]["name"]) == 400
+    assert len(event) == 1
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { PassRow } from './predict/types';
-import { durationLabel, formatDateInZone, formatInZone } from './predict/time';
+import { clockInZone, durationLabel } from './predict/time';
 import {
   downloadCsv,
   downloadPdf,
@@ -11,27 +11,24 @@ import {
   passExportRows,
 } from './predict/export';
 
-type Col = 'passDateUtc' | 'satelliteName' | 'startLocal' | 'endLocal' | 'duration' | 'swathKm';
+type Col = 'satelliteName' | 'startLocal' | 'endLocal' | 'duration' | 'swathKm';
 
 const COLS: { key: Col; label: string }[] = [
-  { key: 'passDateUtc', label: 'Date' },
   { key: 'satelliteName', label: 'Satellite name' },
-  { key: 'startLocal', label: 'Start (entered AOI, local)' },
-  { key: 'endLocal', label: 'End (Left AOI, local)' },
+  { key: 'startLocal', label: 'Enter' },
+  { key: 'endLocal', label: 'Left' },
   { key: 'duration', label: 'Duration' },
   { key: 'swathKm', label: 'Swath' },
 ];
 
 function cell(p: PassRow, key: Col, tz: string): string {
   switch (key) {
-    case 'passDateUtc':
-      return formatDateInZone(p.startUtc, tz);
     case 'duration':
       return durationLabel(p.durationSec);
     case 'startLocal':
-      return formatInZone(p.startUtc, tz);
+      return clockInZone(Date.parse(p.startUtc), tz, false, true);
     case 'endLocal':
-      return formatInZone(p.endUtc, tz);
+      return clockInZone(Date.parse(p.endUtc), tz, false, true);
     case 'swathKm':
       return p.swathKm == null ? '—' : `${p.swathKm} km`;
     default:
@@ -63,7 +60,7 @@ export default function PredictReport({
         const bn = sortKey === 'duration' ? b.durationSec : Number(b.swathKm ?? 0);
         return asc ? an - bn : bn - an;
       }
-      if (sortKey === 'startLocal' || sortKey === 'endLocal' || sortKey === 'passDateUtc') {
+      if (sortKey === 'startLocal' || sortKey === 'endLocal') {
         const av = sortKey === 'endLocal' ? a.endUtc : a.startUtc;
         const bv = sortKey === 'endLocal' ? b.endUtc : b.startUtc;
         return asc ? av.localeCompare(bv) : bv.localeCompare(av);

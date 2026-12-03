@@ -3,7 +3,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { parseTle, getState, groundTrack, footprintRadiusMeters, compassPoint, type SatState } from './orbit';
 import { bearingDeg, destinationPoint } from './predict/footprint';
-import { addBaseMap } from './baseMap';
+import { addBaseMap, frameIndiaPakistan } from './baseMap';
 import MapGrid from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
@@ -78,8 +78,8 @@ export default function SatPassMap({
 
     const map = L.map(containerRef.current, {
       crs: L.CRS.EPSG4326,
-      center: [20, 0],
-      zoom: 1,
+      center: [22, 79],
+      zoom: 4,
       minZoom: 0,
       maxZoom: 6,
       worldCopyJump: false,
@@ -97,7 +97,11 @@ export default function SatPassMap({
     addBaseMap(map);
 
     // The map lives next to a sidebar; make sure Leaflet re-measures its box.
-    const invalidate = () => map.invalidateSize();
+    let framed = false;
+    const invalidate = () => {
+      map.invalidateSize();
+      if (!framed) framed = frameIndiaPakistan(map);
+    };
     const raf = window.setTimeout(invalidate, 0);
     const raf2 = window.setTimeout(invalidate, 200);
     const raf3 = window.setTimeout(invalidate, 600);

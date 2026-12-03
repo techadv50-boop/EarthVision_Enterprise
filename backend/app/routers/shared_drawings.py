@@ -1,8 +1,8 @@
 """Shared Predict drawings.
 
-Event areas and saved layers are one list for the whole deployment.
-Any signed-in user can read them and replace them. Event areas are stored
-only; Predict does not read this list when it computes passes.
+Event areas are one list for the whole deployment. Saved layers belong to
+the signed-in account, so the same account sees them on every computer.
+Predict does not read event areas when it computes passes.
 """
 
 from __future__ import annotations
@@ -23,16 +23,16 @@ from app.models.user import User
 router = APIRouter(prefix="/satpass/shared", tags=["SatPass shared drawings"])
 
 EVENT_AREAS = "event-areas"
-SAVED_LAYERS = "saved-layers"
 MAX_ITEMS = 200
 
 
 class EventArea(BaseModel):
-    id: str = Field(min_length=1, max_length=80)
-    name: str = Field(max_length=200)
+    id: str = Field(min_length=1, max_length=180)
+    name: str = Field(default="", max_length=500)
     color: str = Field(min_length=1, max_length=32)
     weight: int = Field(ge=1, le=20)
     fixed: bool = True
+    hollow: bool = False
     geometry: dict[str, Any]
 
     @field_validator("geometry")
@@ -44,10 +44,10 @@ class EventArea(BaseModel):
 
 
 class SavedLayer(BaseModel):
-    id: str = Field(min_length=1, max_length=120)
-    name: str = Field(min_length=1, max_length=200)
-    visible: bool
-    compute: bool
+    id: str = Field(min_length=1, max_length=180)
+    name: str = Field(min_length=1, max_length=500)
+    visible: bool = True
+    compute: bool = True
     target: dict[str, Any]
 
     @field_validator("target")
@@ -70,6 +70,16 @@ async def _read(db: AsyncSession, key: str) -> list[Any]:
     except json.JSONDecodeError:
         return []
     return parsed if isinstance(parsed, list) else []
+
+
+def _kept(raw: list[Any], model: type[BaseModel]) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for item in raw:
+        try:
+            kept.append(model.model_validate(item).model_dump())
+        except Exception:
+            continue
+    return kept
 
 
 async def _write(db: AsyncSession, key: str, items: list[BaseModel]) -> list[dict[str, Any]]:
@@ -95,7 +105,7 @@ async def list_event_areas(
     _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _read(db, EVENT_AREAS)
+    return _kept(await _read(db, EVENT_AREAS), EventArea)
 
 
 @router.put("/event-areas", response_model=list[EventArea])
@@ -107,18 +117,22 @@ async def replace_event_areas(
     return await _write(db, EVENT_AREAS, items)
 
 
+def _account_layers(user: User) -> str:
+    return f"layers-{user.id}"
+
+
 @router.get("/saved-layers", response_model=list[SavedLayer])
 async def list_saved_layers(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _read(db, SAVED_LAYERS)
+    return _kept(await _read(db, _account_layers(user)), SavedLayer)
 
 
 @router.put("/saved-layers", response_model=list[SavedLayer])
 async def replace_saved_layers(
     items: list[SavedLayer],
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _write(db, SAVED_LAYERS, items)
+    return await _write(db, _account_layers(user), items)

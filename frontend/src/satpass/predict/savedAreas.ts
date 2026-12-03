@@ -37,13 +37,13 @@ function parseSaved(value: unknown): SavedArea[] {
   return value.map((item) => normalize(item as StoredArea)).filter((item): item is SavedArea => item != null);
 }
 
-const savedLayers = sharedList<SavedArea>('/satpass/shared/saved-layers', KEY, parseSaved);
+const savedLayers = sharedList<SavedArea>('/satpass/shared/saved-layers', KEY, parseSaved, true);
 
 export function loadSavedAreas(): SavedArea[] {
   return savedLayers.readLocal();
 }
 
-/** Load the shared permanent layers. Every signed-in user sees this same list. */
+/** Load this account's permanent layers. The same sign-in sees them on every computer. */
 export function hydrateSavedAreas(): Promise<SavedArea[]> {
   return savedLayers.hydrate();
 }
@@ -63,5 +63,5 @@ export function areasForRole(session: PredictTarget[], saved: SavedArea[], role:
 }
 
 export function storeSavedAreas(areas: SavedArea[]) {
-  savedLayers.store(areas);
+  return savedLayers.persist(areas);
 }

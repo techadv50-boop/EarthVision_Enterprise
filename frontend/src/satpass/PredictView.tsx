@@ -6,7 +6,9 @@ import {
   Upload,
   MapPin,
   Calculator,
+  Circle,
   Pentagon,
+  Square,
   ImageDown,
 } from 'lucide-react';
 import { aoiLayerApi, geoApi, satelliteApi, type AoiLayerDetail, type TleResult } from '@/services/api';
@@ -143,6 +145,9 @@ export default function PredictView({
   const [savedAreas, setSavedAreas] = useState<SavedArea[]>(() => loadSavedAreas());
   const savedAreasRef = useRef(savedAreas);
   savedAreasRef.current = savedAreas;
+  const [layerDrafts, setLayerDrafts] = useState<Record<string, string>>({});
+  const layerDraftsRef = useRef(layerDrafts);
+  layerDraftsRef.current = layerDrafts;
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
@@ -298,7 +303,8 @@ export default function PredictView({
     setError('');
     setLat(t.lat.toFixed(5));
     setLon(t.lon.toFixed(5));
-    setPlace(t.name);
+    if (!/^(Map point|Drawn AOI|Rectangle|Circle)( \d+)?$/.test(t.name)) setPlace(t.name);
+    const id = t.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     setTargets((prev) => {
       if (how === 'add') {
         const base = t.name || 'Drawn AOI';
@@ -308,50 +314,45 @@ export default function PredictView({
           while (prev.some((item) => item.name === `${base} ${n}`)) n += 1;
           name = `${base} ${n}`;
         }
-        return [...prev, { ...t, name }];
+        return [...prev, { ...t, id, name }];
       }
-      const idx = prev.findIndex((item) => item.name === t.name);
-      if (idx === -1) return [...prev, t];
+      const idx = prev.findIndex((item) => (t.id && item.id === t.id) || item.name === t.name);
+      if (idx === -1) return [...prev, { ...t, id }];
       const next = prev.slice();
-      next[idx] = t;
+      next[idx] = { ...t, id: prev[idx].id || id };
       return next;
     });
   };
 
-  const patchTarget = (index: number, patch: Partial<Pick<PredictTarget, 'name' | 'color' | 'weight'>>) => {
+  const patchTarget = (index: number, patch: Partial<Pick<PredictTarget, 'name' | 'color' | 'weight' | 'hollow' | 'label'>>) => {
     const current = targets[index];
     if (!current) return;
-    let name = current.name;
-    if (patch.name != null) {
-      const base = patch.name.trim() || 'Area';
-      name = base;
-      let n = 2;
-      while (targets.some((item, i) => i !== index && item.name === name)) {
-        name = `${base} ${n}`;
-        n += 1;
-      }
-    }
-    const updated = { ...current, ...patch, name };
+    const updated = { ...current, ...patch };
     setTargets((prev) => prev.map((item, i) => (i === index ? updated : item)));
-    if (name !== current.name) {
+    if (patch.name != null && patch.name !== current.name) {
       setResult((prev) =>
         prev
           ? {
               ...prev,
-              passes: prev.passes.map((pass) => (pass.targetName === current.name ? { ...pass, targetName: name } : pass)),
+              passes: prev.passes.map((pass) =>
+                pass.targetName === current.name ? { ...pass, targetName: patch.name || pass.targetName } : pass,
+              ),
             }
           : prev,
       );
     }
-    if (savedAreas.some((area) => area.name === current.name)) {
-      setSavedAreas((prev) => {
-        const next = prev.map((area) =>
-          area.name === current.name ? { ...area, name, id: `saved-${name}`, target: updated } : area,
-        );
-        storeSavedAreas(next);
-        return next;
-      });
-    }
+    if (patch.name != null) return;
+    const saved = savedAreas.find((area) => area.id === current.id || area.name === current.name);
+    if (!saved) return;
+    setSavedAreas((prev) => {
+      const next = prev.map((area) =>
+        area.id === saved.id ? { ...area, target: { ...area.target, ...patch } } : area,
+      );
+      void storeSavedAreas(next).catch(() =>
+        setError('The layer change stayed on this browser. Sign in and save again so other systems can see it.'),
+      );
+      return next;
+    });
   };
 
   const removeTarget = (name: string) => {
@@ -365,15 +366,77 @@ export default function PredictView({
   };
 
   const keepArea = (item: PredictTarget) => {
+    const name = item.name.trim();
+    if (!name) {
+      setError('Enter a layer name, then save it.');
+      return;
+    }
+    const id = item.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const named = { ...item, id, name };
+    const previous = savedAreas.find((area) => area.id === id);
+    const next = [
+      ...savedAreas.filter((area) => area.id !== id),
+      {
+        id,
+        name,
+        visible: previous?.visible ?? true,
+        compute: previous?.compute ?? true,
+        target: named,
+      },
+    ];
+    setTargets((prev) => prev.map((target) => (target.id === item.id || target === item ? named : target)));
+    setSavedAreas(next);
+    setLayerDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+    setError('');
+    void storeSavedAreas(next).catch(() =>
+      setError('This browser kept the layer. Sign in and click Save again so this account can open it on another computer.'),
+    );
+  };
+
+  const saveLayerName = (id: string) => {
+    const area = savedAreas.find((item) => item.id === id);
+    if (!area) return;
+    const name = (layerDrafts[id] ?? area.name).trim();
+    if (!name) {
+      setError('Enter a layer name, then save it.');
+      return;
+    }
+    const previous = area.name;
+    const next = savedAreas.map((item) =>
+      item.id === id ? { ...item, name, target: { ...item.target, id, name } } : item,
+    );
+    setSavedAreas(next);
+    setTargets((prev) => prev.map((target) => (target.id === id || target.name === previous ? { ...target, id, name } : target)));
+    setResult((prev) =>
+      prev
+        ? {
+            ...prev,
+            passes: prev.passes.map((pass) => (pass.targetName === previous ? { ...pass, targetName: name } : pass)),
+          }
+        : prev,
+    );
+    setLayerDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+    setError('');
+    void storeSavedAreas(next).catch(() =>
+      setError('The new name stayed on this browser. Sign in and click Save again so this account can open it on another computer.'),
+    );
+  };
+
+  const setSavedLabel = (id: string, label: boolean) => {
     setSavedAreas((prev) => {
-      const without = prev.filter((area) => area.name !== item.name);
-      const next = [
-        ...without,
-        { id: `saved-${item.name}`, name: item.name, visible: true, compute: true, target: item },
-      ];
+      const next = prev.map((area) => (area.id === id ? { ...area, target: { ...area.target, label } } : area));
       storeSavedAreas(next);
       return next;
     });
+    setTargets((prev) => prev.map((item) => (item.id === id ? { ...item, label } : item)));
   };
 
   const setSavedFlag = (id: string, flag: 'visible' | 'compute', value: boolean) => {
@@ -529,7 +592,9 @@ export default function PredictView({
       const next = untouched ? saved : current;
       if (untouched) setSavedAreas(saved);
       else storeSavedAreas(current);
-      const initial = next.filter((area) => area.visible || area.compute).map((area) => area.target);
+      const initial = next
+        .filter((area) => area.visible || area.compute)
+        .map((area) => ({ ...area.target, id: area.target.id || area.id, name: area.name }));
       if (initial.length) {
         setTargets((prev) => (prev.length ? prev : initial));
       }
@@ -537,6 +602,25 @@ export default function PredictView({
     return () => {
       cancel = true;
     };
+  }, []);
+
+  useEffect(() => {
+    const pull = () => {
+      if (Object.keys(layerDraftsRef.current).length) return;
+      void hydrateSavedAreas().then((saved) => {
+        if (Object.keys(layerDraftsRef.current).length) return;
+        setSavedAreas(saved);
+        const extras = saved
+          .filter((area) => area.visible || area.compute)
+          .map((area) => ({ ...area.target, id: area.target.id || area.id, name: area.name }));
+        setTargets((prev) => {
+          const added = extras.filter((area) => !prev.some((item) => item.id === area.id || item.name === area.name));
+          return added.length ? [...prev, ...added] : prev;
+        });
+      });
+    };
+    window.addEventListener('focus', pull);
+    return () => window.removeEventListener('focus', pull);
   }, []);
 
   const clearTarget = () => {
@@ -957,7 +1041,7 @@ export default function PredictView({
             </label>
             <p className="mt-1 text-[10px] text-gray-500">
               Buffer applies to the selected point immediately (search, lat/lng, or a map click).
-              Polygons keep their drawn shape.
+              Rectangles, circles, and polygons keep their drawn shape.
             </p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               <button
@@ -989,6 +1073,26 @@ export default function PredictView({
               >
                 <Pentagon className="h-3.5 w-3.5" /> Draw polygon
               </button>
+              <button
+                onClick={() => startAoiDraw('rectangle')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ring-1 ${
+                  aoiDraw === 'rectangle'
+                    ? 'bg-amber-500 text-black ring-amber-400'
+                    : 'bg-white/5 text-amber-200 ring-amber-500/40 hover:bg-white/10'
+                }`}
+              >
+                <Square className="h-3.5 w-3.5" /> Rectangle
+              </button>
+              <button
+                onClick={() => startAoiDraw('circle')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ring-1 ${
+                  aoiDraw === 'circle'
+                    ? 'bg-amber-500 text-black ring-amber-400'
+                    : 'bg-white/5 text-amber-200 ring-amber-500/40 hover:bg-white/10'
+                }`}
+              >
+                <Circle className="h-3.5 w-3.5" /> Circle
+              </button>
               {targets.length ? (
                 <button
                   onClick={clearTarget}
@@ -999,7 +1103,7 @@ export default function PredictView({
               ) : null}
             </div>
             <p className="mt-1 text-[10px] text-gray-500">
-              Each point or polygon is added as its own area. Compute runs them separately. The text, color, and thickness on each area change that shape after it is drawn. Event sketches are not areas.
+              Each point, rectangle, circle, or polygon is added as its own area. Compute runs them separately. The text, color, and thickness on each area change that shape after it is drawn. Event sketches are not areas.
             </p>
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Area levels</p>
@@ -1082,12 +1186,20 @@ export default function PredictView({
                   const rows = result?.passes.filter((pass) => pass.targetName === item.name) ?? [];
                   const satellites = new Set(rows.map((pass) => pass.satelliteName)).size;
                   return (
-                    <li key={`${item.name}-${index}`} className="rounded bg-white/5 p-1.5 text-[11px]">
+                    <li key={item.id || `area-${index}`} className="rounded bg-white/5 p-1.5 text-[11px]">
                       <div className="flex items-center gap-1.5">
                         <input
+                          type="checkbox"
+                          checked={item.label !== false}
+                          aria-label={`Annotation on ${item.name || 'area'}`}
+                          title="Show the name on the map"
+                          onChange={(e) => patchTarget(index, { label: e.target.checked })}
+                          className="accent-amber-400"
+                        />
+                        <input
                           value={item.name}
-                          aria-label={`Text on ${item.name}`}
-                          placeholder="Text on this area"
+                          aria-label={`Text on ${item.name || 'area'}`}
+                          placeholder="Layer name"
                           onChange={(e) => patchTarget(index, { name: e.target.value })}
                           className="min-w-0 flex-1 rounded bg-gray-900 px-1.5 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400"
                         />
@@ -1123,8 +1235,22 @@ export default function PredictView({
                             {value}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => patchTarget(index, { hollow: !item.hollow })}
+                          className={item.hollow ? 'text-amber-200' : 'text-gray-300 hover:text-white'}
+                        >
+                          {item.hollow ? 'Hollow' : 'Filled'}
+                        </button>
                         <button type="button" onClick={() => keepArea(item)} className="text-cyan-300 hover:text-cyan-200">
-                          {savedAreas.some((area) => area.name === item.name) ? 'Saved' : 'Save layer'}
+                          {(() => {
+                            const saved = savedAreas.find((area) => area.id === item.id);
+                            if (!saved) return 'Save layer';
+                            const sameName = saved.name === item.name.trim();
+                            const sameHollow = !!saved.target.hollow === !!item.hollow;
+                            const sameLabel = (saved.target.label === false) === (item.label === false);
+                            return sameName && sameHollow && sameLabel ? 'Saved' : 'Save again';
+                          })()}
                         </button>
                         <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
                           Remove
@@ -1138,7 +1264,7 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area for everyone who uses SatPass. Show draws it. Passes includes it in the satellite calculation. The two switches are separate. Delete removes the layer for everyone.
+                Save layer keeps an area for this account, on every computer. Edit the name and click Save. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer for everyone.
               </p>
               {savedAreas.length === 0 ? (
                 <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
@@ -1146,10 +1272,16 @@ export default function PredictView({
                 <ul className="mt-1 space-y-1">
                   {savedAreas.map((area) => (
                     <li key={area.id} className="rounded bg-white/5 px-1.5 py-1 text-[11px]">
-                      <div className="flex items-center gap-2">
-                        <span className="min-w-0 flex-1 truncate text-gray-200" title={area.name}>
-                          {area.name}
-                        </span>
+                      <div className="flex items-center gap-1">
+                        <input
+                          value={layerDrafts[area.id] ?? area.name}
+                          aria-label={`Layer name ${area.name}`}
+                          onChange={(e) => setLayerDrafts((prev) => ({ ...prev, [area.id]: e.target.value }))}
+                          className="min-w-0 flex-1 rounded bg-gray-900 px-1.5 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400"
+                        />
+                        <button type="button" onClick={() => saveLayerName(area.id)} className="text-cyan-300 hover:text-cyan-200">
+                          Save
+                        </button>
                         <button type="button" onClick={() => deleteSaved(area.id)} className="text-gray-400 hover:text-red-300">
                           Delete
                         </button>
@@ -1172,6 +1304,16 @@ export default function PredictView({
                             className="accent-amber-500"
                           />
                           Passes
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={area.target.label !== false}
+                            aria-label={`Annotation on saved ${area.name}`}
+                            onChange={(e) => setSavedLabel(area.id, e.target.checked)}
+                            className="accent-amber-400"
+                          />
+                          Annotation
                         </label>
                       </div>
                     </li>
@@ -1802,7 +1944,9 @@ export default function PredictView({
                                   className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
                                   style={{ background: passPaintColor(p.passId, p.satelliteId) }}
                                 />
-                                <span className="font-mono text-gray-300">P{String(p.passNumber).padStart(3, '0')}</span>
+                                <span className="font-mono text-gray-300">
+                                  {p.satelliteName} P{p.passNumber}
+                                </span>
                               </span>
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
                             </span>

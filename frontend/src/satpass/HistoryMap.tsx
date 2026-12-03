@@ -4,7 +4,6 @@ import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { readBoundaryPayload, shiftGeometry } from './history/areas';
 import type { DrawTool, HistoryArea, HistoryMotion, HistoryPath } from './history/types';
 import { LANDMARKS } from './landmarks';
-import { portsAreOn, PortsButton, subscribePorts } from './portsLayer';
 import { EventToolbar, type MapNote, type NoteTool } from './mapNotes';
 import { formatCursorDeg, formatGridDeg, GridButton, gridIsMajor, gridStep, gridTicks, useGridOn } from './mapGrid';
 import { centroidOfGeometry, geodesicCirclePolygon, haversineKm } from './predict/geometry';
@@ -33,6 +32,12 @@ const IMAGERY =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const PLACES =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+
+function frameCountries(viewer: Cesium.Viewer) {
+  viewer.camera.setView({
+    destination: Cesium.Rectangle.fromDegrees(60.5, 6.4, 97.6, 37.5),
+  });
+}
 
 function frameEarth(viewer: Cesium.Viewer, duration: number) {
   const sphere = new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(72, 20, 0), 4_000_000);
@@ -245,7 +250,7 @@ export default function HistoryMap({
     if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
     viewer.clock.shouldAnimate = false;
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
-    frameEarth(viewer, 0);
+    frameCountries(viewer);
     for (const mark of LANDMARKS) {
       viewer.entities.add({
         id: `landmark:${mark.kind}:${mark.name}`,
@@ -278,19 +283,7 @@ export default function HistoryMap({
         const entity = viewer.entities.getById(`landmark:${mark.kind}:${mark.name}`);
         if (!entity?.label || !entity.position) continue;
         const cartesian = entity.position.getValue(viewer.clock.currentTime);
-        if (mark.kind === 'port' && !portsAreOn()) {
-          entity.label.show = new Cesium.ConstantProperty(false);
-          if (entity.point) entity.point.show = new Cesium.ConstantProperty(false);
-          continue;
-        }
-        const nearPort =
-          mark.kind === 'city' &&
-          portsAreOn() &&
-          LANDMARKS.some(
-            (port) =>
-              port.kind === 'port' && Math.abs(port.lat - mark.lat) < 1.1 && Math.abs(port.lon - mark.lon) < 1.1,
-          );
-        if (!cartesian || nearPort) {
+        if (!cartesian) {
           entity.label.show = new Cesium.ConstantProperty(false);
           continue;
         }
@@ -343,7 +336,6 @@ export default function HistoryMap({
     };
     spreadLabels();
     viewer.camera.moveEnd.addEventListener(spreadLabels);
-    const stopPorts = subscribePorts(spreadLabels);
     viewerRef.current = viewer;
     setReady(true);
 
@@ -526,7 +518,6 @@ export default function HistoryMap({
       window.clearTimeout(t2);
       observer.disconnect();
       handler.destroy();
-      stopPorts();
       viewer.camera.moveEnd.removeEventListener(spreadLabels);
       finishDrawRef.current = null;
       viewer.destroy();
@@ -765,7 +756,7 @@ export default function HistoryMap({
     const viewer = viewerRef.current;
     const tip = cursorRef.current;
     if (!viewer || !ready || !tip) return;
-    if (!gridOn) {
+    if (!gridOn && eventTool === 'off') {
       tip.style.display = 'none';
       return;
     }
@@ -784,8 +775,8 @@ export default function HistoryMap({
       const host = tip.parentElement?.getBoundingClientRect();
       tip.style.display = 'block';
       tip.style.left = `${event.clientX - (host?.left ?? rect.left)}px`;
-      tip.style.top = `${event.clientY - (host?.top ?? rect.top) + 16}px`;
-      tip.style.transform = 'translate(-50%, 0)';
+      tip.style.top = `${event.clientY - (host?.top ?? rect.top)}px`;
+      tip.style.transform = 'translate(-50%, 8px)';
       tip.textContent = formatCursorDeg(
         Cesium.Math.toDegrees(carto.latitude),
         Cesium.Math.toDegrees(carto.longitude),
@@ -801,7 +792,7 @@ export default function HistoryMap({
       canvas.removeEventListener('mouseleave', hide);
       tip.style.display = 'none';
     };
-  }, [gridOn, ready]);
+  }, [gridOn, eventTool, ready]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -861,7 +852,7 @@ export default function HistoryMap({
             id: `note:${note.id}:fill:${index}`,
             polygon: {
               hierarchy,
-              material: color.withAlpha(0.28),
+              material: color.withAlpha(note.hollow ? 0 : 0.28),
               outline: false,
             },
           });
@@ -872,13 +863,21 @@ export default function HistoryMap({
         viewer.entities.add({
           id: `note:${note.id}:label`,
           position: Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 40_000),
+          point: {
+            pixelSize: 8,
+            color,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 1,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
           label: {
             text: note.fixed ? `${note.name} · fixed` : note.name,
             font: '13px sans-serif',
-            fillColor: color,
+            fillColor: Cesium.Color.WHITE,
             outlineColor: Cesium.Color.BLACK,
             outlineWidth: 3,
             style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            pixelOffset: new Cesium.Cartesian2(0, -14),
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
         });
@@ -989,7 +988,6 @@ export default function HistoryMap({
         className="pointer-events-none absolute z-[1250] rounded bg-gray-950/90 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-white shadow"
         style={{ display: 'none' }}
       />
-      <PortsButton className="absolute bottom-3 right-36 z-10" />
       <GridButton className="absolute bottom-3 right-20 z-10" />
       <button
         type="button"

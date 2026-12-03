@@ -1,3 +1,4 @@
+import { countryBoundaryStyle } from '../baseMap';
 import { passPaintColor } from './catalog';
 import type { PredictResult, PredictTarget, SatelliteTrack } from './types';
 import { formatInZone } from './time';
@@ -230,7 +231,14 @@ export async function downloadAoiMapPng(opts: {
   if (world) {
     for (const f of world.features) {
       if (!f.geometry) continue;
-      drawGeometry(ctx, f.geometry, view, { fill: '#24384c', stroke: '#6f8aa3', width: 1 });
+      const name = String((f.properties as { NAME?: string } | null)?.NAME ?? '');
+      const line = countryBoundaryStyle(name);
+      const marked = name === 'Pakistan' || name === 'India';
+      drawGeometry(ctx, f.geometry, view, {
+        fill: '#24384c',
+        stroke: marked ? line.color : '#6f8aa3',
+        width: marked ? 2 : 1,
+      });
     }
   }
 
@@ -300,7 +308,7 @@ export async function downloadAoiMapPng(opts: {
       const q = project(s.lon, s.lat, view);
       if (!far(q.x, q.y)) continue;
       const stamp = formatInZone(new Date(s.utcMs).toISOString(), timeZone, false);
-      const tag = pass ? `P${pass.passNumber} ${stamp}` : stamp;
+      const tag = pass ? `${tr.satelliteName} P${pass.passNumber} ${stamp}` : stamp;
       labelBox(ctx, q.x + 10 + (tracks.indexOf(tr) % 3) * 8, q.y + 8 + (tracks.indexOf(tr) % 4) * 14, tag, passPaintColor(tr.passId, tr.satelliteId));
       used.push({ x: q.x, y: q.y });
     }

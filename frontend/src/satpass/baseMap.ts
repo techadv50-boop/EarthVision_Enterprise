@@ -1,6 +1,5 @@
 import L from 'leaflet';
 import { LANDMARKS } from './landmarks';
-import { portsAreOn, subscribePorts } from './portsLayer';
 
 const OCEANS: { name: string; lat: number; lon: number }[] = [
   { name: 'NORTH PACIFIC OCEAN', lat: 25, lon: -160 },
@@ -123,15 +122,7 @@ function spreadMapLabels(map: L.Map) {
   }
 }
 
-function portCovers(mark: { lat: number; lon: number; kind: 'city' | 'port' | 'station' }, zoom: number) {
-  if (mark.kind !== 'city' || zoom < 4) return false;
-  return LANDMARKS.some(
-    (port) =>
-      port.kind === 'port' && Math.abs(port.lat - mark.lat) < 1.1 && Math.abs(port.lon - mark.lon) < 1.1,
-  );
-}
-
-/** Cities from the wide view. Ports replace a nearby city once the coastline is close. */
+/** Cities from the wide view. A name appears once the map is close enough. */
 export function addLandmarks(map: L.Map) {
   ensureBaseMapPanes(map);
   const layer = L.layerGroup().addTo(map);
@@ -147,13 +138,10 @@ export function addLandmarks(map: L.Map) {
   const paint = () => {
     if (!map.getContainer()?.isConnected) return;
     const zoom = map.getZoom();
-    const showPorts = portsAreOn();
     for (const item of items) {
       const el = item.marker.getElement();
       if (!el) continue;
-      const hidden =
-        (item.mark.kind === 'port' && !showPorts) || zoom < item.mark.minZoom || (showPorts && portCovers(item.mark, zoom));
-      el.style.display = hidden ? 'none' : '';
+      el.style.display = zoom < item.mark.minZoom ? 'none' : '';
     }
     spreadMapLabels(map);
   };
@@ -162,14 +150,21 @@ export function addLandmarks(map: L.Map) {
     window.requestAnimationFrame(paint);
   });
   map.on('zoomend', paint);
-  const stopPorts = subscribePorts(paint);
   map.on('unload', () => {
-    stopPorts();
     map.off('zoomend', paint);
   });
   document.fonts?.ready.then(() => {
     if (map.getContainer()?.isConnected) paint();
   });
+}
+
+const LAND = { fillColor: '#1c2c3d', fillOpacity: 1, color: '#3d5670', weight: 0.8 };
+
+/** Pakistan’s outline is parrot green. India’s outline is orange. Every other border stays gray. */
+export function countryBoundaryStyle(name: string): L.PathOptions {
+  if (name === 'Pakistan') return { ...LAND, color: '#39e61a', weight: 1.8 };
+  if (name === 'India') return { ...LAND, color: '#ff8c00', weight: 1.8 };
+  return LAND;
 }
 
 /** Offline Natural Earth countries + labels used by Track, Predict, and Who is overhead. */
@@ -179,16 +174,26 @@ export function addBaseMap(map: L.Map) {
   fetch('/world-countries-110m.txt')
     .then((r) => r.json())
     .then((geo: GeoJSON.FeatureCollection) => {
+      const countryName = (feature?: GeoJSON.Feature) =>
+        String((feature?.properties as { NAME?: string } | null)?.NAME ?? '');
       L.geoJSON(geo, {
         pane: 'basemapPane',
         interactive: false,
-        style: {
-          color: '#3d5670',
-          weight: 0.8,
-          fillColor: '#1c2c3d',
-          fillOpacity: 1,
-        },
+        style: () => ({ ...LAND }),
       }).addTo(map);
+      const outlined = geo.features.filter((feature) => {
+        const name = countryName(feature);
+        return name === 'Pakistan' || name === 'India';
+      });
+      const outlines: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: outlined };
+      L.geoJSON(
+        outlines,
+        {
+          pane: 'basemapPane',
+          interactive: false,
+          style: (feature) => ({ ...countryBoundaryStyle(countryName(feature)), fillOpacity: 0 }),
+        },
+      ).addTo(map);
 
       for (const f of geo.features) {
         const p = (f.properties || {}) as Record<string, unknown>;
@@ -225,11 +230,23 @@ export function addBaseMap(map: L.Map) {
     .catch(() => undefined);
 }
 
+/** Mainland and islands of Pakistan and India, west to east and south to north. */
+export const INDIA_PAKISTAN_BOUNDS = L.latLngBounds([6.4, 60.5], [37.5, 97.6]);
+
+/** Frame both countries. Returns false when the map has not been given a size yet. */
+export function frameIndiaPakistan(map: L.Map): boolean {
+  map.invalidateSize();
+  const size = map.getSize();
+  if (size.x < 80 || size.y < 80) return false;
+  map.fitBounds(INDIA_PAKISTAN_BOUNDS, { padding: [16, 16], maxZoom: 6, animate: false });
+  return true;
+}
+
 export function createSatPassMap(container: HTMLElement): L.Map {
   const map = L.map(container, {
     crs: L.CRS.EPSG4326,
-    center: [20, 0],
-    zoom: 2,
+    center: [22, 79],
+    zoom: 4,
     minZoom: 0,
     maxZoom: 8,
     worldCopyJump: false,
@@ -241,5 +258,15 @@ export function createSatPassMap(container: HTMLElement): L.Map {
     maxBoundsViscosity: 1,
   });
   ensureBaseMapPanes(map);
+  let framed = false;
+  const frame = () => {
+    if (framed) return;
+    framed = frameIndiaPakistan(map);
+  };
+  map.whenReady(() => {
+    frame();
+    window.setTimeout(frame, 60);
+    window.setTimeout(frame, 240);
+  });
   return map;
 }

@@ -4,75 +4,146 @@ interface SharedList<T> {
   readLocal: () => T[];
   hydrate: () => Promise<T[]>;
   store: (items: T[]) => void;
+  /** Write the list now and wait until the server has it. */
+  persist: (items: T[]) => Promise<void>;
 }
 
-function createSharedList<T>(path: string, localKey: string, parse: (value: unknown) => T[]): SharedList<T> {
-  const dirtyKey = `${localKey}.dirty`;
+function accountId(): string | null {
+  try {
+    const token = localStorage.getItem('access_token') || '';
+    const body = token.split('.')[1];
+    if (!body) return null;
+    const padded = body.replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(padded.padEnd(padded.length + ((4 - (padded.length % 4)) % 4), '='))) as {
+      sub?: string | number;
+    };
+    return json.sub == null || json.sub === '' ? null : String(json.sub);
+  } catch {
+    return null;
+  }
+}
+
+function createSharedList<T>(
+  path: string,
+  localKey: string,
+  parse: (value: unknown) => T[],
+  perAccount = false,
+): SharedList<T> {
+  const legacyDirty = `${localKey}.dirty`;
+  const activeKey = () => {
+    if (!perAccount) return localKey;
+    const id = accountId();
+    return id ? `${localKey}.u${id}` : localKey;
+  };
+  const dirtyKey = () => `${activeKey()}.dirty`;
+
+  const claimLegacy = () => {
+    if (!perAccount) return;
+    const id = accountId();
+    if (!id) return;
+    const scoped = `${localKey}.u${id}`;
+    try {
+      if (localStorage.getItem(scoped) != null) return;
+      const legacy = localStorage.getItem(localKey);
+      if (!legacy || legacy === '[]') return;
+      localStorage.setItem(scoped, legacy);
+      localStorage.setItem(`${scoped}.dirty`, '1');
+      localStorage.removeItem(localKey);
+      localStorage.removeItem(legacyDirty);
+    } catch {
+      /* ignore */
+    }
+  };
   let hydrated = false;
   let pending: T[] | null = null;
   let timer: number | null = null;
 
   const writeLocal = (items: T[]) => {
     try {
-      localStorage.setItem(localKey, JSON.stringify(items));
+      localStorage.setItem(activeKey(), JSON.stringify(items));
     } catch {
-      /* The server copy is the one other people see. */
+      /* The server copy is the one the same account sees on another computer. */
     }
   };
 
   const readLocal = () => {
     try {
-      return parse(JSON.parse(localStorage.getItem(localKey) || '[]'));
+      return parse(JSON.parse(localStorage.getItem(activeKey()) || '[]'));
     } catch {
       return [];
     }
   };
 
-  const push = (items: T[]) => {
-    writeLocal(items);
+  const markDirty = () => {
     try {
-      localStorage.setItem(dirtyKey, '1');
+      localStorage.setItem(dirtyKey(), '1');
     } catch {
       /* ignore */
     }
-    api
-      .put(path, items)
-      .then(() => {
-        try {
-          localStorage.removeItem(dirtyKey);
-        } catch {
-          /* ignore */
-        }
-      })
-      .catch(() => undefined);
+  };
+
+  const clearDirty = () => {
+    try {
+      localStorage.removeItem(dirtyKey());
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const merge = (remote: T[], local: T[]) => {
+    const out = [...remote];
+    const index = new Map<string, number>();
+    remote.forEach((item, i) => {
+      const id = (item as { id?: string }).id;
+      if (id) index.set(id, i);
+    });
+    for (const item of local) {
+      const id = (item as { id?: string }).id;
+      if (id && index.has(id)) out[index.get(id) as number] = item;
+      else out.push(item);
+    }
+    return out;
+  };
+
+  const push = (items: T[]) => {
+    writeLocal(items);
+    markDirty();
+    return api.put(path, items, { skipAuthRedirect: true }).then(() => {
+      clearDirty();
+    });
   };
 
   const schedule = (items: T[]) => {
     if (timer != null) window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       timer = null;
-      push(items);
+      void push(items).catch(() => undefined);
     }, 400);
   };
 
   return {
     readLocal,
     async hydrate() {
+      claimLegacy();
       const local = readLocal();
       let dirty = false;
       try {
-        dirty = localStorage.getItem(dirtyKey) === '1';
+        dirty = localStorage.getItem(dirtyKey()) === '1';
       } catch {
         dirty = false;
       }
       try {
-        if (dirty) {
-          await api.put(path, local);
-          try {
-            localStorage.removeItem(dirtyKey);
-          } catch {
-            /* ignore */
-          }
+        if (dirty && !local.length) {
+          clearDirty();
+          dirty = false;
+        }
+        const { data } = await api.get(path, { skipAuthRedirect: true });
+        const remote = parse(data);
+        if (dirty && local.length) {
+          const merged = merge(remote, local);
+          await api.put(path, merged, { skipAuthRedirect: true });
+          clearDirty();
+          writeLocal(merged);
           hydrated = true;
           if (pending) {
             const next = pending;
@@ -80,10 +151,8 @@ function createSharedList<T>(path: string, localKey: string, parse: (value: unkn
             schedule(next);
             return next;
           }
-          return local;
+          return merged;
         }
-        const { data } = await api.get(path);
-        const remote = parse(data);
         if (pending) {
           hydrated = true;
           const next = pending;
@@ -93,7 +162,7 @@ function createSharedList<T>(path: string, localKey: string, parse: (value: unkn
         }
         if (!remote.length && local.length) {
           hydrated = true;
-          push(local);
+          await push(local).catch(() => undefined);
           return local;
         }
         hydrated = true;
@@ -112,9 +181,24 @@ function createSharedList<T>(path: string, localKey: string, parse: (value: unkn
       }
       schedule(items);
     },
+    persist(items: T[]) {
+      writeLocal(items);
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      pending = null;
+      if (!hydrated) hydrated = true;
+      return push(items);
+    },
   };
 }
 
-export function sharedList<T>(path: string, localKey: string, parse: (value: unknown) => T[]) {
-  return createSharedList(path, localKey, parse);
+export function sharedList<T>(
+  path: string,
+  localKey: string,
+  parse: (value: unknown) => T[],
+  perAccount = false,
+) {
+  return createSharedList(path, localKey, parse, perAccount);
 }
