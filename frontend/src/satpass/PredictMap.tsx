@@ -10,9 +10,10 @@ import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from
 import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/catalog';
 import { durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
+import { geodesicCirclePolygon, haversineKm } from './predict/geometry';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
 
-export type AoiDrawMode = 'off' | 'point' | 'polygon';
+export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
 
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] || ch);
@@ -83,6 +84,26 @@ interface Props {
   onNotes?: (notes: MapNote[]) => void;
   /** Add-on. Off keeps the full pole-to-pole ground track. */
   aoiPassesOnly?: boolean;
+}
+
+function rectanglePolygon(a: L.LatLng, b: L.LatLng): GeoJSON.Polygon | null {
+  const west = Math.min(a.lng, b.lng);
+  const east = Math.max(a.lng, b.lng);
+  const south = Math.min(a.lat, b.lat);
+  const north = Math.max(a.lat, b.lat);
+  if (east - west < 0.001 && north - south < 0.001) return null;
+  return {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [west, south],
+        [east, south],
+        [east, north],
+        [west, north],
+        [west, south],
+      ],
+    ],
+  };
 }
 
 function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
@@ -494,7 +515,21 @@ export default function PredictMap({
     if (!map || aoiDraw === 'off') return;
     const draft = L.layerGroup().addTo(map);
     const pts: L.LatLng[] = [];
+    let origin: L.LatLng | null = null;
     let preview: L.Layer | null = null;
+    const stroke = { color: '#fbbf24', weight: 2, dashArray: '4 4', fillColor: '#fbbf24', fillOpacity: 0.12, interactive: false };
+    const covered: { el: HTMLElement; prev: string }[] = [];
+    const cover = (layer: L.Layer) => {
+      if (layer === draft) return;
+      const element = (layer as L.Layer & { getElement?: () => HTMLElement | undefined }).getElement?.();
+      if (element) {
+        covered.push({ el: element, prev: element.style.pointerEvents });
+        element.style.pointerEvents = 'none';
+      }
+      const group = layer as L.LayerGroup;
+      if (typeof group.eachLayer === 'function') group.eachLayer(cover);
+    };
+    map.eachLayer(cover);
     map.dragging.enable();
     map.doubleClickZoom.disable();
     map.getContainer().style.cursor = 'crosshair';
@@ -514,13 +549,28 @@ export default function PredictMap({
       }
     };
 
-    const finishPolygon = () => {
-      if (pts.length < 3) return;
-      const geom = ringFromLatLngs(pts);
-      const t = targetFromGeometry(geom, aoiName.trim() || 'Drawn AOI');
+    const publish = (geom: GeoJSON.Polygon, fallback: string) => {
+      const t = targetFromGeometry(geom, aoiName.trim() || fallback);
       if (t) onAoiDrawnRef.current?.({ ...t, source: 'map' });
     };
+
+    const finishPolygon = () => {
+      if (pts.length < 3) return;
+      publish(ringFromLatLngs(pts), 'Drawn AOI');
+    };
     finishPolyRef.current = finishPolygon;
+
+    const finishShape = (end: L.LatLng) => {
+      if (!origin) return;
+      if (aoiDraw === 'rectangle') {
+        const geom = rectanglePolygon(origin, end);
+        if (geom) publish(geom, 'Rectangle');
+        return;
+      }
+      const km = haversineKm(origin.lat, origin.lng, end.lat, end.lng);
+      if (km < 0.2) return;
+      publish(geodesicCirclePolygon(origin.lat, origin.lng, km), 'Circle');
+    };
 
     const onClick = (e: L.LeafletMouseEvent) => {
       L.DomEvent.stopPropagation(e);
@@ -528,6 +578,15 @@ export default function PredictMap({
         onAoiDrawnRef.current?.(
           targetFromLatLon(e.latlng.lat, e.latlng.lng, aoiName.trim() || 'Map point', bufferKm),
         );
+        return;
+      }
+      if (aoiDraw === 'rectangle' || aoiDraw === 'circle') {
+        if (!origin) {
+          origin = e.latlng;
+          draft.addLayer(L.marker(origin, { icon: vertex(), interactive: false }));
+          return;
+        }
+        finishShape(e.latlng);
         return;
       }
       pts.push(e.latlng);
@@ -538,9 +597,18 @@ export default function PredictMap({
     };
 
     const onMove = (e: L.LeafletMouseEvent) => {
-      if (aoiDraw !== 'polygon' || !pts.length) return;
+      if (aoiDraw === 'polygon' && pts.length) {
+        clearPreview();
+        preview = L.polyline([...pts, e.latlng], { color: '#fbbf24', weight: 1.5, dashArray: '3 4' });
+        draft.addLayer(preview);
+        return;
+      }
+      if ((aoiDraw !== 'rectangle' && aoiDraw !== 'circle') || !origin) return;
       clearPreview();
-      preview = L.polyline([...pts, e.latlng], { color: '#fbbf24', weight: 1.5, dashArray: '3 4' });
+      preview =
+        aoiDraw === 'rectangle'
+          ? L.rectangle(L.latLngBounds(origin, e.latlng), stroke)
+          : L.circle(origin, { ...stroke, radius: haversineKm(origin.lat, origin.lng, e.latlng.lat, e.latlng.lng) * 1000 });
       draft.addLayer(preview);
     };
 
@@ -568,6 +636,9 @@ export default function PredictMap({
       map.off('dblclick', onDbl);
       window.removeEventListener('keydown', onKey);
       map.removeLayer(draft);
+      covered.forEach(({ el, prev }) => {
+        el.style.pointerEvents = prev;
+      });
       map.dragging.enable();
       map.doubleClickZoom.enable();
       map.getContainer().style.cursor = '';
@@ -588,7 +659,11 @@ export default function PredictMap({
           <span>
             {aoiDraw === 'point'
               ? 'Click anywhere on the globe to place a point AOI'
-              : 'Drag the map to move it. Click vertices · double-click or Finish to close · Esc to cancel'}
+              : aoiDraw === 'rectangle'
+                ? 'Drag the map to move it. Click one corner, then the opposite corner.'
+                : aoiDraw === 'circle'
+                  ? 'Drag the map to move it. Click the center, then a point on the edge.'
+                  : 'Drag the map to move it. Click vertices · double-click or Finish to close · Esc to cancel'}
           </span>
           {aoiDraw === 'polygon' ? (
             <button

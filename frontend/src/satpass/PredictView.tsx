@@ -6,7 +6,9 @@ import {
   Upload,
   MapPin,
   Calculator,
+  Circle,
   Pentagon,
+  Square,
   ImageDown,
 } from 'lucide-react';
 import { aoiLayerApi, geoApi, satelliteApi, type AoiLayerDetail, type TleResult } from '@/services/api';
@@ -301,7 +303,7 @@ export default function PredictView({
     setError('');
     setLat(t.lat.toFixed(5));
     setLon(t.lon.toFixed(5));
-    setPlace(t.name);
+    if (!/^(Map point|Drawn AOI|Rectangle|Circle)( \d+)?$/.test(t.name)) setPlace(t.name);
     const id = t.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     setTargets((prev) => {
       if (how === 'add') {
@@ -1030,7 +1032,7 @@ export default function PredictView({
             </label>
             <p className="mt-1 text-[10px] text-gray-500">
               Buffer applies to the selected point immediately (search, lat/lng, or a map click).
-              Polygons keep their drawn shape.
+              Rectangles, circles, and polygons keep their drawn shape.
             </p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               <button
@@ -1062,6 +1064,26 @@ export default function PredictView({
               >
                 <Pentagon className="h-3.5 w-3.5" /> Draw polygon
               </button>
+              <button
+                onClick={() => startAoiDraw('rectangle')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ring-1 ${
+                  aoiDraw === 'rectangle'
+                    ? 'bg-amber-500 text-black ring-amber-400'
+                    : 'bg-white/5 text-amber-200 ring-amber-500/40 hover:bg-white/10'
+                }`}
+              >
+                <Square className="h-3.5 w-3.5" /> Rectangle
+              </button>
+              <button
+                onClick={() => startAoiDraw('circle')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] ring-1 ${
+                  aoiDraw === 'circle'
+                    ? 'bg-amber-500 text-black ring-amber-400'
+                    : 'bg-white/5 text-amber-200 ring-amber-500/40 hover:bg-white/10'
+                }`}
+              >
+                <Circle className="h-3.5 w-3.5" /> Circle
+              </button>
               {targets.length ? (
                 <button
                   onClick={clearTarget}
@@ -1072,7 +1094,7 @@ export default function PredictView({
               ) : null}
             </div>
             <p className="mt-1 text-[10px] text-gray-500">
-              Each point or polygon is added as its own area. Compute runs them separately. The text, color, and thickness on each area change that shape after it is drawn. Event sketches are not areas.
+              Each point, rectangle, circle, or polygon is added as its own area. Compute runs them separately. The text, color, and thickness on each area change that shape after it is drawn. Event sketches are not areas.
             </p>
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Area levels</p>
