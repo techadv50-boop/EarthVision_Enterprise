@@ -10,6 +10,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import { CursorReadout } from './mapGrid';
 import { formatArea, formatLength, pathLengthKm, polygonAreaKm2 } from './measure';
 
 export type MeasureTool = 'navigate' | 'distance' | 'polygon' | 'rectangle' | 'circle' | 'marker';
@@ -110,7 +111,7 @@ export default function MapMeasureTools({
       return;
     }
     const drawing = tool !== 'navigate';
-    map.dragging[drawing ? 'disable' : 'enable']();
+    map.dragging.enable();
     map.doubleClickZoom[drawing ? 'disable' : 'enable']();
     const el = map.getContainer();
     el.style.cursor = drawing ? 'crosshair' : '';
@@ -304,6 +305,8 @@ export default function MapMeasureTools({
     (tool === 'distance' && vertexCount >= 2) || (tool === 'polygon' && vertexCount >= 3);
 
   return (
+    <>
+    <CursorReadout map={map} active={!disabled && tool !== 'navigate'} />
     <div
       className={`pointer-events-none absolute left-2 top-[72px] z-[1100] flex flex-col items-start gap-1 ${
         disabled ? 'hidden' : ''
@@ -352,5 +355,6 @@ export default function MapMeasureTools({
         </div>
       )}
     </div>
+    </>
   );
 }

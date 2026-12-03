@@ -217,6 +217,42 @@ export function GridButton({ className }: { className: string }) {
   );
 }
 
+/** Decimal degrees just under the pointer. Grid already draws its own copy. */
+export function CursorReadout({ map, active }: { map: L.Map | null; active: boolean }) {
+  const [grid] = useGridOn();
+  useEffect(() => {
+    if (!map || !active || grid) return;
+    const tip = document.createElement('div');
+    tip.className = 'satpass-cursor-deg';
+    tip.style.cssText =
+      'position:absolute;z-index:1250;display:none;pointer-events:none;transform:translate(-50%, 8px);white-space:nowrap;border-radius:4px;background:rgba(3,7,18,0.94);padding:1px 6px;font:600 12px/1.35 ui-monospace,monospace;color:#fff;box-shadow:0 1px 4px #000;';
+    const host = map.getContainer();
+    host.appendChild(tip);
+    const show = (event: L.LeafletMouseEvent) => {
+      const target = event.originalEvent.target as HTMLElement | null;
+      if (target?.closest?.('button, input, textarea, a, select')) {
+        tip.style.display = 'none';
+        return;
+      }
+      tip.style.display = 'block';
+      tip.style.left = `${event.containerPoint.x}px`;
+      tip.style.top = `${event.containerPoint.y}px`;
+      tip.textContent = formatCursorDeg(event.latlng.lat, event.latlng.lng);
+    };
+    const hide = () => {
+      tip.style.display = 'none';
+    };
+    map.on('mousemove', show);
+    map.on('mouseout', hide);
+    return () => {
+      map.off('mousemove', show);
+      map.off('mouseout', hide);
+      tip.remove();
+    };
+  }, [map, active, grid]);
+  return null;
+}
+
 export default function MapGrid({ map }: { map: L.Map | null }) {
   const [on] = useGridOn();
   useEffect(() => {

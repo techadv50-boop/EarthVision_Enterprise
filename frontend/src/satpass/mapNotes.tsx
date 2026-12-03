@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { CursorReadout } from './mapGrid';
 import { sharedList } from './sharedDrawings';
 
 export interface MapNote {
@@ -168,7 +169,9 @@ export function EventToolbar({
       {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
       {tool !== 'off' && !suspended ? (
         <p className="mt-1 text-[10px] text-gray-400">
-          {tool === 'point' ? 'Click the map to drop a mark.' : 'Click points, then Save. Saved areas are shared and stay off the pass calculation.'}
+          {tool === 'point'
+            ? 'Drag the map to move it. Click to drop a mark. Degrees sit under the pointer.'
+            : 'Drag the map to move it. Click points, then Save. Degrees sit under the pointer.'}
         </p>
       ) : null}
       {notes.length > 0 ? (
@@ -334,7 +337,9 @@ export default function MapNotesLayer({
   const [weight, setWeight] = useState(2);
   const [name, setName] = useState('');
   const [draftCount, setDraftCount] = useState(0);
+  const toolRef = useRef(tool);
   const pointsRef = useRef<L.LatLng[]>([]);
+  toolRef.current = tool;
   const draftRef = useRef<L.LayerGroup | null>(null);
   const notesRef = useRef(notes);
   const colorRef = useRef(color);
@@ -412,12 +417,12 @@ export default function MapNotesLayer({
 
   const finish = () => {
     const pts = pointsRef.current;
-    if (tool === 'line') {
+    if (toolRef.current === 'line') {
       if (pts.length < 2) return;
       commit({ type: 'LineString', coordinates: pts.map((point) => [point.lng, point.lat]) });
       return;
     }
-    if (tool === 'polygon') {
+    if (toolRef.current === 'polygon') {
       if (pts.length < 3) return;
       const ring = pts.map((point) => [point.lng, point.lat] as [number, number]);
       ring.push(ring[0]);
@@ -453,33 +458,39 @@ export default function MapNotesLayer({
 
   const capturing = tool !== 'off' && !suspended && Boolean(map);
 
+  useEffect(() => {
+    if (!map || !capturing) return;
+    map.dragging.enable();
+    map.doubleClickZoom.disable();
+    map.getContainer().style.cursor = 'crosshair';
+    const onClick = (event: L.LeafletMouseEvent) => {
+      const current = toolRef.current;
+      if (current === 'off') return;
+      if (current === 'point') {
+        commit({ type: 'Point', coordinates: [event.latlng.lng, event.latlng.lat] });
+        return;
+      }
+      pointsRef.current = [...pointsRef.current, event.latlng];
+      paintDraft();
+    };
+    const onDouble = (event: L.LeafletMouseEvent) => {
+      L.DomEvent.stop(event);
+      finish();
+    };
+    map.on('click', onClick);
+    map.on('dblclick', onDouble);
+    return () => {
+      map.off('click', onClick);
+      map.off('dblclick', onDouble);
+      map.doubleClickZoom.enable();
+      map.dragging.enable();
+      if (map.getContainer()) map.getContainer().style.cursor = '';
+    };
+  }, [map, capturing]);
+
   return (
     <>
-      {capturing ? (
-        <div
-          className="absolute inset-0 z-[900] cursor-crosshair"
-          onClick={(event) => {
-            if (!map) return;
-            const at = map.mouseEventToLatLng(event.nativeEvent);
-            if (tool === 'point') {
-              commit({ type: 'Point', coordinates: [at.lng, at.lat] });
-              return;
-            }
-            pointsRef.current = [...pointsRef.current, at];
-            paintDraft();
-          }}
-          onDoubleClick={(event) => {
-            event.preventDefault();
-            finish();
-          }}
-          onWheel={(event) => {
-            if (!map) return;
-            event.preventDefault();
-            const next = map.getZoom() + (event.deltaY > 0 ? -1 : 1);
-            map.setZoomAround(map.mouseEventToLatLng(event.nativeEvent), next);
-          }}
-        />
-      ) : null}
+      <CursorReadout map={map} active={capturing} />
       <EventToolbar
         tool={tool}
         onTool={(next) => {

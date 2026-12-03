@@ -750,7 +750,7 @@ export default function HistoryMap({
     const viewer = viewerRef.current;
     const tip = cursorRef.current;
     if (!viewer || !ready || !tip) return;
-    if (!gridOn) {
+    if (!gridOn && eventTool === 'off') {
       tip.style.display = 'none';
       return;
     }
@@ -786,7 +786,7 @@ export default function HistoryMap({
       canvas.removeEventListener('mouseleave', hide);
       tip.style.display = 'none';
     };
-  }, [gridOn, ready]);
+  }, [gridOn, eventTool, ready]);
 
   useEffect(() => {
     const viewer = viewerRef.current;

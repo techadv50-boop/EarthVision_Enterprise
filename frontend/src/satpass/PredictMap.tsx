@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
-import MapGrid from './mapGrid';
+import MapGrid, { CursorReadout } from './mapGrid';
+import { placeCallout } from './timeCallouts';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
 import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from './predict/types';
@@ -92,12 +93,26 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
-function timeIcon(text: string, color: string, side: 'left' | 'right', yOffset = 0) {
-  const shift = side === 'left' ? `translate(-108%,calc(-50% + ${yOffset}px))` : `translate(8%,calc(-50% + ${yOffset}px))`;
+function timeIcon(text: string, color: string, dx: number, dy: number) {
+  const safe = escapeHtml(text);
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const reach = Math.max(0, len - 12);
+  const hx = ux * reach;
+  const hy = uy * reach;
+  const ex = ux * (reach + 7);
+  const ey = uy * (reach + 7);
+  const px = -uy * 3.4;
+  const py = ux * 3.4;
+  const leader =
+    len > 20
+      ? `<svg style="position:absolute;left:0;top:0;overflow:visible;pointer-events:none" width="1" height="1"><line x1="0" y1="0" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="${color}" stroke-width="1.25"/><polygon points="${ex.toFixed(1)},${ey.toFixed(1)} ${(hx + px).toFixed(1)},${(hy + py).toFixed(1)} ${(hx - px).toFixed(1)},${(hy - py).toFixed(1)}" fill="${color}"/></svg>`
+      : '';
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
-    html: `<div style="position:absolute;transform:${shift};white-space:nowrap;pointer-events:none;color:${color};font:600 10px Inter,sans-serif;background:rgba(7,12,18,.78);padding:1px 5px;border-radius:3px;border:1px solid ${color}66">${text}</div>`,
+    html: `<div style="position:absolute;left:0;top:0;pointer-events:none">${leader}<div style="position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:${color};border:1px solid #041018"></div><div style="position:absolute;left:${dx.toFixed(1)}px;top:${dy.toFixed(1)}px;transform:translate(-50%,-50%);white-space:nowrap;color:${color};font:600 10px Inter,sans-serif;background:rgba(7,12,18,.94);padding:2px 7px;border-radius:11px;border:1px solid ${color};box-shadow:0 1px 3px #000">${safe}</div></div>`,
   });
 }
 
@@ -167,6 +182,7 @@ export default function PredictMap({
   onAoiCancelRef.current = onAoiCancel;
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
+  const [labelEpoch, setLabelEpoch] = useState(0);
   const pinnedPass = (result?.passes || []).find((p) => p.passId === pinnedPassId) ?? null;
   useEffect(() => {
     if (pinnedPassId && !result?.passes.some((p) => p.passId === pinnedPassId)) setPinnedPassId(null);
@@ -318,7 +334,8 @@ export default function PredictMap({
       setPinnedPassId(passId);
     };
 
-    visibleTracks.forEach((track, index) => {
+    const pendingLabels: { lat: number; lon: number; text: string; color: string }[] = [];
+    visibleTracks.forEach((track) => {
       const pass = passById.get(track.passId);
       const dash = leafletDashArray(track.dash);
       const selected = track.passId === pinnedPassId;
@@ -326,9 +343,6 @@ export default function PredictMap({
       const trackOpacity = pass?.imagingEligible === false ? 0.55 : 0.95;
 
       const paint = passPaintColor(track.passId, track.satelliteId);
-      const slot = index % 6;
-      const side = slot % 2 === 0 ? 'right' : 'left';
-      const yOffset = (Math.floor(slot / 2) - 1) * 16;
 
       if (swathOn?.has(track.satelliteId) && track.footprint) {
         const poly = L.geoJSON(track.footprint as GeoJSON.GeoJsonObject, {
@@ -364,15 +378,29 @@ export default function PredictMap({
       if (showLabels && !timeHidden?.has(track.satelliteId)) {
         const tag = pass ? `${pass.satelliteName} P${pass.passNumber} ` : '';
         for (const lab of track.labels) {
-          overlay.addLayer(
-            L.marker([lab.lat, lab.lon], {
-              pane: 'markerPane',
-              interactive: false,
-              icon: timeIcon(`${tag}${lab.text}`, paint, side, yOffset),
-            }),
-          );
+          pendingLabels.push({
+            lat: lab.lat,
+            lon: lab.lon,
+            text: `${tag}${lab.text}`,
+            color: paint,
+          });
         }
       }
+    });
+
+    const placed: { x: number; y: number; w: number; h: number }[] = [];
+    const view = map.getSize();
+    pendingLabels.forEach((lab, index) => {
+      const anchor = map.latLngToContainerPoint([lab.lat, lab.lon]);
+      const spot = placeCallout(anchor, lab.text, placed, { w: view.x, h: view.y }, index);
+      placed.push(spot.box);
+      overlay.addLayer(
+        L.marker([lab.lat, lab.lon], {
+          pane: 'markerPane',
+          interactive: false,
+          icon: timeIcon(lab.text, lab.color, spot.dx, spot.dy),
+        }),
+      );
     });
 
     const anchor = targets[0];
@@ -449,7 +477,17 @@ export default function PredictMap({
     aoiDraw,
     aoiPassesOnly,
     pinnedPassId,
+    labelEpoch,
   ]);
+
+  useEffect(() => {
+    if (!leafletMap) return;
+    const bump = () => setLabelEpoch((value) => value + 1);
+    leafletMap.on('zoomend', bump);
+    return () => {
+      leafletMap.off('zoomend', bump);
+    };
+  }, [leafletMap]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -457,7 +495,7 @@ export default function PredictMap({
     const draft = L.layerGroup().addTo(map);
     const pts: L.LatLng[] = [];
     let preview: L.Layer | null = null;
-    map.dragging.disable();
+    map.dragging.enable();
     map.doubleClickZoom.disable();
     map.getContainer().style.cursor = 'crosshair';
 
@@ -543,13 +581,14 @@ export default function PredictMap({
       <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
       <MapMeasureTools map={leafletMap} disabled={drawing} />
       <MapGrid map={leafletMap} />
+      <CursorReadout map={leafletMap} active={drawing} />
       <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} suspended={drawing} />
       {drawing ? (
         <div className="pointer-events-auto absolute bottom-3 left-1/2 z-[1100] flex -translate-x-1/2 items-center gap-2 rounded bg-gray-950/90 px-3 py-1.5 text-[11px] text-amber-200 ring-1 ring-amber-500/40">
           <span>
             {aoiDraw === 'point'
               ? 'Click anywhere on the globe to place a point AOI'
-              : 'Click vertices · double-click or Finish to close · Esc to cancel'}
+              : 'Drag the map to move it. Click vertices · double-click or Finish to close · Esc to cancel'}
           </span>
           {aoiDraw === 'polygon' ? (
             <button
