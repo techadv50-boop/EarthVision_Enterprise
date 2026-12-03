@@ -158,6 +158,15 @@ export function addLandmarks(map: L.Map) {
   });
 }
 
+const LAND = { fillColor: '#1c2c3d', fillOpacity: 1, color: '#3d5670', weight: 0.8 };
+
+/** Pakistan’s outline is parrot green. India’s outline is orange. Every other border stays gray. */
+export function countryBoundaryStyle(name: string): L.PathOptions {
+  if (name === 'Pakistan') return { ...LAND, color: '#39e61a', weight: 1.8 };
+  if (name === 'India') return { ...LAND, color: '#ff8c00', weight: 1.8 };
+  return LAND;
+}
+
 /** Offline Natural Earth countries + labels used by Track, Predict, and Who is overhead. */
 export function addBaseMap(map: L.Map) {
   ensureBaseMapPanes(map);
@@ -165,16 +174,26 @@ export function addBaseMap(map: L.Map) {
   fetch('/world-countries-110m.txt')
     .then((r) => r.json())
     .then((geo: GeoJSON.FeatureCollection) => {
+      const countryName = (feature?: GeoJSON.Feature) =>
+        String((feature?.properties as { NAME?: string } | null)?.NAME ?? '');
       L.geoJSON(geo, {
         pane: 'basemapPane',
         interactive: false,
-        style: {
-          color: '#3d5670',
-          weight: 0.8,
-          fillColor: '#1c2c3d',
-          fillOpacity: 1,
-        },
+        style: () => ({ ...LAND }),
       }).addTo(map);
+      const outlined = geo.features.filter((feature) => {
+        const name = countryName(feature);
+        return name === 'Pakistan' || name === 'India';
+      });
+      const outlines: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: outlined };
+      L.geoJSON(
+        outlines,
+        {
+          pane: 'basemapPane',
+          interactive: false,
+          style: (feature) => ({ ...countryBoundaryStyle(countryName(feature)), fillOpacity: 0 }),
+        },
+      ).addTo(map);
 
       for (const f of geo.features) {
         const p = (f.properties || {}) as Record<string, unknown>;
