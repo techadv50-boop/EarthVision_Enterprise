@@ -13,7 +13,8 @@ export default function LoginPage() {
   const [showReset, setShowReset] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const { login, isLoading } = useAuthStore();
+  const { login } = useAuthStore();
+  const [submitting, setSubmitting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const navigate = useNavigate();
 
@@ -21,6 +22,7 @@ export default function LoginPage() {
     e.preventDefault();
     setError('');
     setInfo('');
+    setSubmitting(true);
     try {
       await login(username, password);
       navigate('/');
@@ -34,6 +36,8 @@ export default function LoginPage() {
           ? detail
           : 'Invalid username, email, or password.',
       );
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -106,10 +110,10 @@ export default function LoginPage() {
 
             <button
               type="submit"
-              disabled={isLoading}
+              disabled={submitting}
               className="btn-primary w-full flex items-center justify-center gap-2"
             >
-              {isLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Sign In'}
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Sign In'}
             </button>
             <button
               type="button"
