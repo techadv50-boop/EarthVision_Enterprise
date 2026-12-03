@@ -332,7 +332,7 @@ export default function PredictMap({
           },
         });
         overlay.addLayer(layer);
-        const at = area.name.trim() ? areaLabelPoint(area.geometry) : null;
+        const at = area.label !== false && area.name.trim() ? areaLabelPoint(area.geometry) : null;
         if (at) {
           overlay.addLayer(
             L.marker(at, {

@@ -52,6 +52,8 @@ export interface PredictTarget {
   weight?: number;
   /** Outline only. The interior of the area is not filled. */
   hollow?: boolean;
+  /** Name and centre dot drawn on the area. Omitted means shown. */
+  label?: boolean;
 }
 
 export type SensorSource = 'catalog' | 'fallback' | 'none';

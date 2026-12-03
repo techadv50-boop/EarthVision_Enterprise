@@ -324,7 +324,7 @@ export default function PredictView({
     });
   };
 
-  const patchTarget = (index: number, patch: Partial<Pick<PredictTarget, 'name' | 'color' | 'weight' | 'hollow'>>) => {
+  const patchTarget = (index: number, patch: Partial<Pick<PredictTarget, 'name' | 'color' | 'weight' | 'hollow' | 'label'>>) => {
     const current = targets[index];
     if (!current) return;
     const updated = { ...current, ...patch };
@@ -428,6 +428,15 @@ export default function PredictView({
     void storeSavedAreas(next).catch(() =>
       setError('The new name stayed on this browser. Sign in and click Save again so this account can open it on another computer.'),
     );
+  };
+
+  const setSavedLabel = (id: string, label: boolean) => {
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => (area.id === id ? { ...area, target: { ...area.target, label } } : area));
+      storeSavedAreas(next);
+      return next;
+    });
+    setTargets((prev) => prev.map((item) => (item.id === id ? { ...item, label } : item)));
   };
 
   const setSavedFlag = (id: string, flag: 'visible' | 'compute', value: boolean) => {
@@ -1180,6 +1189,14 @@ export default function PredictView({
                     <li key={item.id || `area-${index}`} className="rounded bg-white/5 p-1.5 text-[11px]">
                       <div className="flex items-center gap-1.5">
                         <input
+                          type="checkbox"
+                          checked={item.label !== false}
+                          aria-label={`Annotation on ${item.name || 'area'}`}
+                          title="Show the name on the map"
+                          onChange={(e) => patchTarget(index, { label: e.target.checked })}
+                          className="accent-amber-400"
+                        />
+                        <input
                           value={item.name}
                           aria-label={`Text on ${item.name || 'area'}`}
                           placeholder="Layer name"
@@ -1231,7 +1248,8 @@ export default function PredictView({
                             if (!saved) return 'Save layer';
                             const sameName = saved.name === item.name.trim();
                             const sameHollow = !!saved.target.hollow === !!item.hollow;
-                            return sameName && sameHollow ? 'Saved' : 'Save again';
+                            const sameLabel = (saved.target.label === false) === (item.label === false);
+                            return sameName && sameHollow && sameLabel ? 'Saved' : 'Save again';
                           })()}
                         </button>
                         <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
@@ -1246,7 +1264,7 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area for this account, on every computer. Edit the name and click Save. Show draws it. Passes includes it in the satellite calculation. Hollow draws the outline only. Delete removes the layer for everyone.
+                Save layer keeps an area for this account, on every computer. Edit the name and click Save. The box in front of the name shows or hides that name on the map. Show draws the area. Passes includes it in the satellite calculation. Hollow draws the outline only. Delete removes the layer for everyone.
               </p>
               {savedAreas.length === 0 ? (
                 <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
@@ -1255,6 +1273,14 @@ export default function PredictView({
                   {savedAreas.map((area) => (
                     <li key={area.id} className="rounded bg-white/5 px-1.5 py-1 text-[11px]">
                       <div className="flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={area.target.label !== false}
+                          aria-label={`Annotation on saved ${area.name}`}
+                          title="Show the name on the map"
+                          onChange={(e) => setSavedLabel(area.id, e.target.checked)}
+                          className="accent-amber-400"
+                        />
                         <input
                           value={layerDrafts[area.id] ?? area.name}
                           aria-label={`Layer name ${area.name}`}
