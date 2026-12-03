@@ -108,7 +108,7 @@ function createSharedList<T>(
   const push = (items: T[]) => {
     writeLocal(items);
     markDirty();
-    return api.put(path, items).then(() => {
+    return api.put(path, items, { skipAuthRedirect: true }).then(() => {
       clearDirty();
     });
   };
@@ -137,11 +137,11 @@ function createSharedList<T>(
           clearDirty();
           dirty = false;
         }
-        const { data } = await api.get(path);
+        const { data } = await api.get(path, { skipAuthRedirect: true });
         const remote = parse(data);
         if (dirty && local.length) {
           const merged = merge(remote, local);
-          await api.put(path, merged);
+          await api.put(path, merged, { skipAuthRedirect: true });
           clearDirty();
           writeLocal(merged);
           hydrated = true;

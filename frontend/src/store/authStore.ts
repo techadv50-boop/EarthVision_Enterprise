@@ -57,13 +57,24 @@ export const useAuthStore = create<AuthState>((set) => ({
       return;
     }
     set({ isLoading: true });
-    try {
-      const { data } = await authApi.me();
-      set({ user: data, isAuthenticated: true, isLoading: false });
-    } catch {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      set({ user: null, isAuthenticated: false, isLoading: false });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const { data } = await authApi.me();
+        set({ user: data, isAuthenticated: true, isLoading: false });
+        return;
+      } catch (error) {
+        const status = (error as { response?: { status?: number } }).response?.status;
+        if (!localStorage.getItem('access_token')) {
+          set({ user: null, isAuthenticated: false, isLoading: false });
+          return;
+        }
+        if (status === 401) {
+          set({ isAuthenticated: true, isLoading: false });
+          return;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      }
     }
+    set({ isAuthenticated: !!localStorage.getItem('access_token'), isLoading: false });
   },
 }));
