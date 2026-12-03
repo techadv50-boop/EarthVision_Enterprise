@@ -84,7 +84,10 @@ export const LANDMARKS: Landmark[] = [
   // A published harbor often falls in the water or inland of that coarse line,
   // so each port is the nearest point on the drawn shore, nudged onto the land
   // side of the stroke. The name may move; the dot stays on this coordinate.
-  // West coast, north to south.
+  // Pakistan coast, west to east. Same shoreline the map draws.
+  majorPort('Gwadar', 25.11, 62.33),
+  majorPort('Karachi Port', 24.824, 67.004),
+  // India, west coast, north to south.
   majorPort('Porbandar', 21.686, 69.642),
   majorPort('Mumbai', 18.964, 72.905),
   majorPort('Goa', 15.48, 73.905),

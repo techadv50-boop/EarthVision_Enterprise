@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import L from 'leaflet';
 import { ensureBaseMapPanes } from './baseMap';
+import { PortsButton } from './portsLayer';
 
 const STEPS = [30, 15, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05];
 
@@ -259,5 +260,10 @@ export default function MapGrid({ map }: { map: L.Map | null }) {
       tip.remove();
     };
   }, [map, on]);
-  return <GridButton className="absolute left-14 top-2.5 z-[1100]" />;
+  return (
+    <>
+      <GridButton className="absolute left-14 top-2.5 z-[1100]" />
+      <PortsButton className="absolute left-14 top-9 z-[1100]" />
+    </>
+  );
 }

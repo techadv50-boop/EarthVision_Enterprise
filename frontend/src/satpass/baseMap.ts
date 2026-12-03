@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import { LANDMARKS } from './landmarks';
+import { portsAreOn, subscribePorts } from './portsLayer';
 
 const OCEANS: { name: string; lat: number; lon: number }[] = [
   { name: 'NORTH PACIFIC OCEAN', lat: 25, lon: -160 },
@@ -153,10 +154,12 @@ export function addLandmarks(map: L.Map) {
   const paint = () => {
     if (!map.getContainer()?.isConnected) return;
     const zoom = map.getZoom();
+    const showPorts = portsAreOn();
     for (const item of items) {
       const el = item.marker.getElement();
       if (!el) continue;
-      const hidden = zoom < item.mark.minZoom || portCovers(item.mark, zoom);
+      const hidden =
+        (item.mark.kind === 'port' && !showPorts) || zoom < item.mark.minZoom || (showPorts && portCovers(item.mark, zoom));
       el.style.display = hidden ? 'none' : '';
       const dot = item.dot?.getElement();
       if (dot) dot.style.display = hidden ? 'none' : '';
@@ -168,7 +171,11 @@ export function addLandmarks(map: L.Map) {
     window.requestAnimationFrame(paint);
   });
   map.on('zoomend', paint);
-  map.on('unload', () => map.off('zoomend', paint));
+  const stopPorts = subscribePorts(paint);
+  map.on('unload', () => {
+    stopPorts();
+    map.off('zoomend', paint);
+  });
   document.fonts?.ready.then(() => {
     if (map.getContainer()?.isConnected) paint();
   });
