@@ -784,8 +784,8 @@ export default function HistoryMap({
       const host = tip.parentElement?.getBoundingClientRect();
       tip.style.display = 'block';
       tip.style.left = `${event.clientX - (host?.left ?? rect.left)}px`;
-      tip.style.top = `${event.clientY - (host?.top ?? rect.top) + 16}px`;
-      tip.style.transform = 'translate(-50%, 0)';
+      tip.style.top = `${event.clientY - (host?.top ?? rect.top)}px`;
+      tip.style.transform = 'translate(-50%, 8px)';
       tip.textContent = formatCursorDeg(
         Cesium.Math.toDegrees(carto.latitude),
         Cesium.Math.toDegrees(carto.longitude),
