@@ -10,7 +10,6 @@ import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from
 import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/catalog';
 import { durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
-import { geodesicCirclePolygon, haversineKm } from './predict/geometry';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
@@ -104,6 +103,19 @@ function rectanglePolygon(a: L.LatLng, b: L.LatLng): GeoJSON.Polygon | null {
       ],
     ],
   };
+}
+
+/** Circle in map degrees, so it stays round on the equirectangular screen. */
+function mapCirclePolygon(center: L.LatLng, edge: L.LatLng): GeoJSON.Polygon | null {
+  const radius = Math.hypot(edge.lat - center.lat, edge.lng - center.lng);
+  if (radius < 0.002) return null;
+  const ring: [number, number][] = [];
+  const steps = 64;
+  for (let i = 0; i <= steps; i += 1) {
+    const theta = (i / steps) * Math.PI * 2;
+    ring.push([center.lng + radius * Math.sin(theta), center.lat + radius * Math.cos(theta)]);
+  }
+  return { type: 'Polygon', coordinates: [ring] };
 }
 
 function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
@@ -567,9 +579,8 @@ export default function PredictMap({
         if (geom) publish(geom, 'Rectangle');
         return;
       }
-      const km = haversineKm(origin.lat, origin.lng, end.lat, end.lng);
-      if (km < 0.2) return;
-      publish(geodesicCirclePolygon(origin.lat, origin.lng, km), 'Circle');
+      const geom = mapCirclePolygon(origin, end);
+      if (geom) publish(geom, 'Circle');
     };
 
     const onClick = (e: L.LeafletMouseEvent) => {
@@ -605,11 +616,17 @@ export default function PredictMap({
       }
       if ((aoiDraw !== 'rectangle' && aoiDraw !== 'circle') || !origin) return;
       clearPreview();
+      const circle = aoiDraw === 'circle' ? mapCirclePolygon(origin, e.latlng) : null;
       preview =
         aoiDraw === 'rectangle'
           ? L.rectangle(L.latLngBounds(origin, e.latlng), stroke)
-          : L.circle(origin, { ...stroke, radius: haversineKm(origin.lat, origin.lng, e.latlng.lat, e.latlng.lng) * 1000 });
-      draft.addLayer(preview);
+          : circle
+            ? L.polygon(
+                circle.coordinates[0].map(([lon, lat]) => [lat, lon] as [number, number]),
+                stroke,
+              )
+            : null;
+      if (preview) draft.addLayer(preview);
     };
 
     const onDbl = (e: L.LeafletMouseEvent) => {

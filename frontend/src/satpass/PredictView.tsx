@@ -1264,7 +1264,7 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area for this account, on every computer. Edit the name and click Save. The box in front of the name shows or hides that name on the map. Show draws the area. Passes includes it in the satellite calculation. Hollow draws the outline only. Delete removes the layer for everyone.
+                Save layer keeps an area for this account, on every computer. Edit the name and click Save. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer for everyone.
               </p>
               {savedAreas.length === 0 ? (
                 <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
@@ -1273,14 +1273,6 @@ export default function PredictView({
                   {savedAreas.map((area) => (
                     <li key={area.id} className="rounded bg-white/5 px-1.5 py-1 text-[11px]">
                       <div className="flex items-center gap-1">
-                        <input
-                          type="checkbox"
-                          checked={area.target.label !== false}
-                          aria-label={`Annotation on saved ${area.name}`}
-                          title="Show the name on the map"
-                          onChange={(e) => setSavedLabel(area.id, e.target.checked)}
-                          className="accent-amber-400"
-                        />
                         <input
                           value={layerDrafts[area.id] ?? area.name}
                           aria-label={`Layer name ${area.name}`}
@@ -1312,6 +1304,16 @@ export default function PredictView({
                             className="accent-amber-500"
                           />
                           Passes
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={area.target.label !== false}
+                            aria-label={`Annotation on saved ${area.name}`}
+                            onChange={(e) => setSavedLabel(area.id, e.target.checked)}
+                            className="accent-amber-400"
+                          />
+                          Annotation
                         </label>
                       </div>
                     </li>
