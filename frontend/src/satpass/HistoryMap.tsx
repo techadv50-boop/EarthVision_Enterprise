@@ -33,6 +33,12 @@ const IMAGERY =
 const PLACES =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
 
+function frameCountries(viewer: Cesium.Viewer) {
+  viewer.camera.setView({
+    destination: Cesium.Rectangle.fromDegrees(60.5, 6.4, 97.6, 37.5),
+  });
+}
+
 function frameEarth(viewer: Cesium.Viewer, duration: number) {
   const sphere = new Cesium.BoundingSphere(Cesium.Cartesian3.fromDegrees(72, 20, 0), 4_000_000);
   const offset = new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-48), 16_000_000);
@@ -244,7 +250,7 @@ export default function HistoryMap({
     if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true;
     viewer.clock.shouldAnimate = false;
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
-    frameEarth(viewer, 0);
+    frameCountries(viewer);
     for (const mark of LANDMARKS) {
       viewer.entities.add({
         id: `landmark:${mark.kind}:${mark.name}`,

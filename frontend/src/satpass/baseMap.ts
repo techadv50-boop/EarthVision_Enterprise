@@ -230,11 +230,23 @@ export function addBaseMap(map: L.Map) {
     .catch(() => undefined);
 }
 
+/** Mainland and islands of Pakistan and India, west to east and south to north. */
+export const INDIA_PAKISTAN_BOUNDS = L.latLngBounds([6.4, 60.5], [37.5, 97.6]);
+
+/** Frame both countries. Returns false when the map has not been given a size yet. */
+export function frameIndiaPakistan(map: L.Map): boolean {
+  map.invalidateSize();
+  const size = map.getSize();
+  if (size.x < 80 || size.y < 80) return false;
+  map.fitBounds(INDIA_PAKISTAN_BOUNDS, { padding: [16, 16], maxZoom: 6, animate: false });
+  return true;
+}
+
 export function createSatPassMap(container: HTMLElement): L.Map {
   const map = L.map(container, {
     crs: L.CRS.EPSG4326,
-    center: [20, 0],
-    zoom: 2,
+    center: [22, 79],
+    zoom: 4,
     minZoom: 0,
     maxZoom: 8,
     worldCopyJump: false,
@@ -246,5 +258,15 @@ export function createSatPassMap(container: HTMLElement): L.Map {
     maxBoundsViscosity: 1,
   });
   ensureBaseMapPanes(map);
+  let framed = false;
+  const frame = () => {
+    if (framed) return;
+    framed = frameIndiaPakistan(map);
+  };
+  map.whenReady(() => {
+    frame();
+    window.setTimeout(frame, 60);
+    window.setTimeout(frame, 240);
+  });
   return map;
 }

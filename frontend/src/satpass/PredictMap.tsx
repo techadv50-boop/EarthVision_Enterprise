@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { addBaseMap, createSatPassMap } from './baseMap';
+import { addBaseMap, createSatPassMap, frameIndiaPakistan, INDIA_PAKISTAN_BOUNDS } from './baseMap';
 import MapGrid, { CursorReadout } from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
@@ -201,6 +201,7 @@ export default function PredictMap({
   const mapRef = useRef<L.Map | null>(null);
   const overlayRef = useRef<L.LayerGroup | null>(null);
   const fittedKeyRef = useRef<string>('');
+  const openedRef = useRef(false);
   const adminFitRef = useRef<GeoJSON.FeatureCollection | null>(null);
   const onAdminAoiRef = useRef(onAdminAoi);
   onAdminAoiRef.current = onAdminAoi;
@@ -235,11 +236,16 @@ export default function PredictMap({
       onCursor?.(`${e.latlng.lat.toFixed(4)}°, ${e.latlng.lng.toFixed(4)}°`);
     };
     map.on('mousemove', onMove);
+    let homeSet = false;
     const applyStoredFit = () => {
       map.invalidateSize();
-      const stored = lastFitRef.current;
       const size = map.getSize();
-      if (!stored || size.x < 80 || size.y < 80) return;
+      if (size.x < 80 || size.y < 80) return;
+      const stored = lastFitRef.current;
+      if (!stored) {
+        if (!homeSet) homeSet = frameIndiaPakistan(map);
+        return;
+      }
       const c = stored.bounds.getCenter();
       map.setView(c, stored.maxZoom, { animate: false });
       map.fitBounds(stored.bounds, { padding: [40, 40], maxZoom: stored.maxZoom, animate: false });
@@ -463,40 +469,39 @@ export default function PredictMap({
     const anchor = targets[0];
     const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${targets.map((area) => `${area.name}:${area.lat}:${area.lon}:${area.bufferKm ?? ''}`).join('|')}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
     if (anchor && fitKey !== fittedKeyRef.current) {
+      const opening = !openedRef.current;
+      const worldwide = visibleTracks.length > 0 && !aoiPassesOnly;
+      openedRef.current = true;
       const pts: L.LatLng[] = [];
-      for (const area of targets) {
-        const gb = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
-        if (gb.isValid()) pts.push(gb.getSouthWest(), gb.getNorthEast());
-        else pts.push(L.latLng(area.lat, area.lon));
-      }
-      for (const track of visibleTracks) {
-        for (const s of track.samples) {
-          if (Math.abs(s.lat) > 78) continue;
-          let lon = s.lon;
-          let d = lon - anchor.lon;
-          while (d > 180) {
-            lon -= 360;
-            d = lon - anchor.lon;
+      if (!opening && !worldwide) {
+        for (const area of targets) {
+          const gb = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
+          if (gb.isValid()) pts.push(gb.getSouthWest(), gb.getNorthEast());
+          else pts.push(L.latLng(area.lat, area.lon));
+        }
+        for (const track of visibleTracks) {
+          for (const s of track.samples) {
+            if (Math.abs(s.lat) > 78) continue;
+            let lon = s.lon;
+            let d = lon - anchor.lon;
+            while (d > 180) {
+              lon -= 360;
+              d = lon - anchor.lon;
+            }
+            while (d < -180) {
+              lon += 360;
+              d = lon - anchor.lon;
+            }
+            if (Math.abs(d) > 42) continue;
+            pts.push(L.latLng(s.lat, lon));
           }
-          while (d < -180) {
-            lon += 360;
-            d = lon - anchor.lon;
-          }
-          if (Math.abs(d) > 42) continue;
-          pts.push(L.latLng(s.lat, lon));
         }
       }
-      if (pts.length) {
-        const hasTrack = visibleTracks.length > 0;
-        const bounds =
-          hasTrack && !aoiPassesOnly
-            ? L.latLngBounds(
-                [85, Math.min(...pts.map((p) => p.lng), anchor.lon) - 6],
-                [-85, Math.max(...pts.map((p) => p.lng), anchor.lon) + 6],
-              )
-            : L.latLngBounds(pts);
-        const maxZoom = hasTrack && !aoiPassesOnly ? 3 : 8;
-        const padded = bounds.pad(hasTrack && !aoiPassesOnly ? 0.02 : hasTrack ? 0.25 : 0.35);
+      const countryView = opening || worldwide || !pts.length;
+      if (countryView || pts.length) {
+        const bounds = countryView ? INDIA_PAKISTAN_BOUNDS : L.latLngBounds(pts);
+        const maxZoom = countryView ? 6 : 8;
+        const padded = countryView ? bounds : bounds.pad(visibleTracks.length ? 0.25 : 0.35);
         lastFitRef.current = { bounds: padded, maxZoom };
         const apply = () => {
           map.invalidateSize();
