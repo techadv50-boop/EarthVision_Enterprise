@@ -391,7 +391,7 @@ export default function PredictView({
     });
     setError('');
     void storeSavedAreas(next).catch(() =>
-      setError('This browser kept the layer. Sign in and click Save again so every system can open it.'),
+      setError('This browser kept the layer. Sign in and click Save again so this account can open it on another computer.'),
     );
   };
 
@@ -424,7 +424,7 @@ export default function PredictView({
     });
     setError('');
     void storeSavedAreas(next).catch(() =>
-      setError('The new name stayed on this browser. Sign in and click Save again so every system can open it.'),
+      setError('The new name stayed on this browser. Sign in and click Save again so this account can open it on another computer.'),
     );
   };
 
@@ -1224,7 +1224,7 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area for everyone who uses SatPass, on every computer. Edit the name and click Save. Show draws it. Passes includes it in the satellite calculation. Hollow draws the outline only. Delete removes the layer for everyone.
+                Save layer keeps an area for this account, on every computer. Edit the name and click Save. Show draws it. Passes includes it in the satellite calculation. Hollow draws the outline only. Delete removes the layer for everyone.
               </p>
               {savedAreas.length === 0 ? (
                 <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>

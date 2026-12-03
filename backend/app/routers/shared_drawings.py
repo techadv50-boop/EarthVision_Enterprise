@@ -1,8 +1,8 @@
 """Shared Predict drawings.
 
-Event areas and saved layers are one list for the whole deployment.
-Any signed-in user can read them and replace them. Event areas are stored
-only; Predict does not read this list when it computes passes.
+Event areas are one list for the whole deployment. Saved layers belong to
+the signed-in account, so the same account sees them on every computer.
+Predict does not read event areas when it computes passes.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from app.models.user import User
 router = APIRouter(prefix="/satpass/shared", tags=["SatPass shared drawings"])
 
 EVENT_AREAS = "event-areas"
-SAVED_LAYERS = "saved-layers"
 MAX_ITEMS = 200
 
 
@@ -118,18 +117,22 @@ async def replace_event_areas(
     return await _write(db, EVENT_AREAS, items)
 
 
+def _account_layers(user: User) -> str:
+    return f"layers-{user.id}"
+
+
 @router.get("/saved-layers", response_model=list[SavedLayer])
 async def list_saved_layers(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return _kept(await _read(db, SAVED_LAYERS), SavedLayer)
+    return _kept(await _read(db, _account_layers(user)), SavedLayer)
 
 
 @router.put("/saved-layers", response_model=list[SavedLayer])
 async def replace_saved_layers(
     items: list[SavedLayer],
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _write(db, SAVED_LAYERS, items)
+    return await _write(db, _account_layers(user), items)
