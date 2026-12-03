@@ -7,6 +7,10 @@ export interface Landmark {
   minZoom: number;
   /** Cesium camera distance, in meters, beyond which the name hides. */
   maxDistance: number;
+  /** Landward side of a coast name. The name sits on this side of the shore point. */
+  side?: 'east' | 'west';
+  /** Set when the shore runs diagonally and the name must sit above the point, on the land. */
+  rise?: 'north';
 }
 
 const city = (name: string, lat: number, lon: number, minZoom: number, maxDistance: number): Landmark => ({
@@ -18,27 +22,27 @@ const city = (name: string, lat: number, lon: number, minZoom: number, maxDistan
   maxDistance,
 });
 
-/** A port named on the wide view of Pakistan and India. */
-const port = (name: string, lat: number, lon: number, minZoom = 4, maxDistance = 8_000_000): Landmark => ({
+/** A harbor name on the drawn Natural Earth shoreline. The name sits on the land side. */
+const port = (name: string, lat: number, lon: number, side?: 'east' | 'west', rise?: 'north'): Landmark => ({
   name,
   lat,
   lon,
   kind: 'port',
-  minZoom,
-  maxDistance,
+  minZoom: 0,
+  maxDistance: 22_000_000,
+  side,
+  rise,
 });
 
-/** The coastline names that stay readable on the opening view. */
-const majorPort = (name: string, lat: number, lon: number): Landmark => port(name, lat, lon, 0, 22_000_000);
-
-/** A naval air station. The mark stays on land, inland of the drawn shore. */
-const station = (name: string, lat: number, lon: number): Landmark => ({
+/** A naval air station inland of the drawn shore. */
+const station = (name: string, lat: number, lon: number, side?: 'east' | 'west'): Landmark => ({
   name,
   lat,
   lon,
   kind: 'station',
   minZoom: 0,
   maxDistance: 22_000_000,
+  side,
 });
 
 /** Cities, plus the named ports on the India coast and two naval air stations. */
@@ -80,25 +84,23 @@ export const LANDMARKS: Landmark[] = [
   city('Kolkata', 22.57, 88.36, 5, 3_000_000),
   city('Srinagar', 34.08, 74.8, 3, 5_000_000),
 
-  // Dots are placed on the Natural Earth 110m shoreline this map draws.
-  // A published harbor often falls in the water or inland of that coarse line,
-  // so each port is the nearest point on the drawn shore, nudged onto the land
-  // side of the stroke. The name may move; the dot stays on this coordinate.
-  // Pakistan coast, west to east. Same shoreline the map draws.
-  majorPort('Gwadar', 25.11, 62.33),
-  majorPort('Karachi Port', 24.824, 67.004),
-  // India, west coast, north to south.
-  majorPort('Porbandar', 21.686, 69.642),
-  majorPort('Mumbai', 18.964, 72.905),
-  majorPort('Goa', 15.48, 73.905),
-  majorPort('Karwar', 14.911, 74.283),
-  majorPort('Kochi', 9.97, 76.27),
-  // East coast. Kolkata's river is not drawn, so the dot is the Hooghly mouth.
-  majorPort('Chennai', 13.077, 80.255),
-  majorPort('Visakhapatnam', 17.76, 83.25),
-  majorPort('Rambilli', 17.46, 82.811),
-  majorPort('Kolkata', 21.719, 88.139),
-  // INS Hansa (Dabolim) and INS Rajali (Arakkonam). Both stay inland of the drawn shore.
-  station('Hansa', 15.45, 74.02),
+  // Each harbor is the nearest point on the Natural Earth 110m shore this map
+  // draws. A published harbor falls in the water or inland of that coarse line.
+  // The name sits on the land side of that point, with no marker dot.
+  // West coast, north to south. The name reads east, onto the land.
+  port('Porbandar', 21.659, 69.627, 'east', 'north'),
+  port('Mumbai', 18.948, 72.878, 'east'),
+  port('Goa', 15.465, 73.879, 'east', 'north'),
+  port('Karwar', 14.891, 74.26, 'east', 'north'),
+  port('Kochi', 9.961, 76.241, 'east'),
+  // East coast. Where the shore runs north-south the name reads west.
+  // Where it runs toward the northeast, the name also sits above the point.
+  // Kolkata's river is not drawn, so the name is the Hooghly mouth on this shore.
+  port('Chennai', 13.08, 80.285, 'west'),
+  port('Rambilli', 17.538, 82.987, 'west', 'north'),
+  port('Visakhapatnam', 17.731, 83.262, 'west', 'north'),
+  port('Kolkata', 21.7, 88.21, undefined, 'north'),
+  // INS Hansa is inland of Dabolim. INS Rajali is at Arakkonam, west of Chennai.
+  station('Hansa', 15.52, 74.1, 'east'),
   station('Rajali', 13.073, 79.678),
 ];

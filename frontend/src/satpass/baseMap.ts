@@ -12,26 +12,23 @@ const OCEANS: { name: string; lat: number; lon: number }[] = [
   { name: 'ARCTIC OCEAN', lat: 80, lon: 0 },
 ];
 
-function textIcon(text: string, style: string, rank = 8, anchor: 'center' | 'side' = 'center') {
-  const transform = anchor === 'side' ? 'translate(8px,-50%)' : 'translate(-50%,-50%)';
-  return L.divIcon({
-    className: '',
-    iconSize: [0, 0],
-    html: `<div class="satpass-place" data-rank="${rank}" data-anchor="${anchor}" style="display:inline-block;position:absolute;transform:${transform};white-space:nowrap;pointer-events:none;${style}">${text}</div>`,
-  });
+function placeTransform(anchor: string, rise: string, dx = 0, dy = 0) {
+  const x = anchor === 'east' ? `6px + ${dx}px` : anchor === 'west' ? `-100% - 6px + ${dx}px` : `-50% + ${dx}px`;
+  const y = rise === 'north' ? `-100% - 4px + ${dy}px` : `-50% + ${dy}px`;
+  return `translate(calc(${x}), calc(${y}))`;
 }
 
-/** A mark whose center is the coordinate. The name beside it can move; this dot does not. */
-function placeDot(kind: 'port' | 'station') {
-  const shape =
-    kind === 'port'
-      ? 'border-radius:50%;background:#67e8f9'
-      : 'border-radius:1px;background:#fbbf24;transform:translate(-50%,-50%) rotate(45deg);margin:0';
-  const box = kind === 'port' ? 'margin:-4px 0 0 -4px' : 'margin:0';
+function textIcon(
+  text: string,
+  style: string,
+  rank = 8,
+  anchor: 'center' | 'east' | 'west' = 'center',
+  rise = '',
+) {
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
-    html: `<div style="position:absolute;width:8px;height:8px;box-sizing:border-box;border:1px solid #041018;pointer-events:none;${box};${shape}"></div>`,
+    html: `<div class="satpass-place" data-rank="${rank}" data-anchor="${anchor}" data-rise="${rise}" style="display:inline-block;position:absolute;transform:${placeTransform(anchor, rise)};white-space:nowrap;pointer-events:none;${style}">${text}</div>`,
   });
 }
 
@@ -53,19 +50,24 @@ export function ensureBaseMapPanes(map: L.Map) {
   if (marker) marker.style.zIndex = '600';
 }
 
-function landmarkIcon(name: string, kind: 'city' | 'port' | 'station', rank: number) {
+function landmarkIcon(
+  name: string,
+  kind: 'city' | 'port' | 'station',
+  rank: number,
+  side?: 'east' | 'west',
+  rise?: 'north',
+) {
   const style =
     kind === 'port'
       ? 'color:#67e8f9;font:600 10px Inter,sans-serif;text-shadow:0 1px 2px #000'
       : kind === 'station'
         ? 'color:#fcd34d;font:600 10px Inter,sans-serif;text-shadow:0 1px 2px #000'
         : 'color:#fde68a;font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000';
-  return textIcon(name, style, rank, kind === 'city' ? 'center' : 'side');
+  return textIcon(name, style, rank, side ?? 'center', rise ?? '');
 }
 
 function labelTransform(label: HTMLElement, dx = 0, dy = 0) {
-  if (label.dataset.anchor === 'side') return `translate(calc(8px + ${dx}px), calc(-50% + ${dy}px))`;
-  return `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+  return placeTransform(label.dataset.anchor || 'center', label.dataset.rise || '', dx, dy);
 }
 
 const LABEL_SHIFTS: [number, number][] = [
@@ -135,20 +137,11 @@ export function addLandmarks(map: L.Map) {
   const layer = L.layerGroup().addTo(map);
   const items = LANDMARKS.map((mark) => ({
     mark,
-    dot:
-      mark.kind === 'city'
-        ? null
-        : L.marker([mark.lat, mark.lon], {
-            pane: 'basemapLabelsPane',
-            interactive: false,
-            keyboard: false,
-            icon: placeDot(mark.kind),
-          }).addTo(layer),
     marker: L.marker([mark.lat, mark.lon], {
       pane: 'basemapLabelsPane',
       interactive: false,
       keyboard: false,
-      icon: landmarkIcon(mark.name, mark.kind, mark.minZoom),
+      icon: landmarkIcon(mark.name, mark.kind, mark.minZoom, mark.side, mark.rise),
     }).addTo(layer),
   }));
   const paint = () => {
@@ -161,8 +154,6 @@ export function addLandmarks(map: L.Map) {
       const hidden =
         (item.mark.kind === 'port' && !showPorts) || zoom < item.mark.minZoom || (showPorts && portCovers(item.mark, zoom));
       el.style.display = hidden ? 'none' : '';
-      const dot = item.dot?.getElement();
-      if (dot) dot.style.display = hidden ? 'none' : '';
     }
     spreadMapLabels(map);
   };

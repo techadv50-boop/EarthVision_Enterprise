@@ -24,7 +24,7 @@ export function usePortsOn() {
   return [on, toggle] as const;
 }
 
-/** One switch for the Indian and Pakistani harbor names. It stays put across tabs. */
+/** One switch for the Indian harbor names. It stays put across tabs. */
 export function PortsButton({ className }: { className: string }) {
   const [on, toggle] = usePortsOn();
   return (
@@ -32,7 +32,7 @@ export function PortsButton({ className }: { className: string }) {
       type="button"
       aria-pressed={on}
       aria-label={on ? 'Hide ports' : 'Show ports'}
-      title={on ? 'Hide Indian and Pakistani ports' : 'Show Indian and Pakistani ports'}
+      title={on ? 'Hide the Indian coast ports' : 'Show the Indian coast ports'}
       onClick={toggle}
       className={`pointer-events-auto rounded px-2 py-1 text-[11px] font-semibold ring-1 ${
         on ? 'bg-cyan-600 text-white ring-cyan-400' : 'bg-gray-950/90 text-gray-200 ring-white/15 hover:bg-gray-900'

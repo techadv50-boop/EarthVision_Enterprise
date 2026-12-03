@@ -250,16 +250,6 @@ export default function HistoryMap({
       viewer.entities.add({
         id: `landmark:${mark.kind}:${mark.name}`,
         position: Cesium.Cartesian3.fromDegrees(mark.lon, mark.lat, 12_000),
-        point:
-          mark.kind === 'city'
-            ? undefined
-            : {
-                pixelSize: 6,
-                color: Cesium.Color.fromCssColorString(mark.kind === 'station' ? '#fbbf24' : '#67e8f9'),
-                outlineColor: Cesium.Color.BLACK,
-                outlineWidth: 1,
-                distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, mark.maxDistance),
-              },
         label: {
           text: mark.name,
           font: mark.kind === 'city' ? '13px sans-serif' : '11px sans-serif',
@@ -269,8 +259,14 @@ export default function HistoryMap({
           outlineColor: Cesium.Color.BLACK,
           outlineWidth: 3,
           style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-          pixelOffset: new Cesium.Cartesian2(mark.kind === 'city' ? 0 : 8, 0),
-          horizontalOrigin: mark.kind === 'city' ? Cesium.HorizontalOrigin.CENTER : Cesium.HorizontalOrigin.LEFT,
+          pixelOffset: new Cesium.Cartesian2(mark.side === 'west' ? -8 : mark.side === 'east' ? 8 : 0, mark.rise === 'north' ? -6 : 0),
+          horizontalOrigin:
+            mark.side === 'west'
+              ? Cesium.HorizontalOrigin.RIGHT
+              : mark.side === 'east'
+                ? Cesium.HorizontalOrigin.LEFT
+                : Cesium.HorizontalOrigin.CENTER,
+          verticalOrigin: mark.rise === 'north' ? Cesium.VerticalOrigin.BOTTOM : Cesium.VerticalOrigin.CENTER,
           distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, mark.maxDistance),
         },
       });
@@ -312,22 +308,20 @@ export default function HistoryMap({
         }
         const width = mark.name.length * 6.6 + (mark.kind === 'city' ? 8 : 14);
         const height = 14;
+        const x0 = mark.side === 'west' ? -8 : mark.side === 'east' ? 8 : 0;
+        const y0 = mark.rise === 'north' ? -6 : 0;
         const shifts: [number, number][] = [
-          [8, 0],
-          [8, -16],
-          [8, 16],
-          [8, -32],
-          [8, 32],
-          [-8, 0],
-          [-8, -16],
-          [-8, 16],
-          [-8, -32],
-          [-8, 32],
+          [x0, y0],
+          [x0, y0 - 16],
+          [x0, y0 + 16],
+          [x0, y0 - 32],
+          [x0, y0 + 32],
         ];
         let chosen: [number, number] | null = null;
         for (const shift of shifts) {
-          const left = windowPos.x + (shift[0] < 0 ? shift[0] - width : shift[0]);
-          const top = windowPos.y + shift[1] - height / 2;
+          const left =
+            shift[0] < 0 ? windowPos.x + shift[0] - width : shift[0] > 0 ? windowPos.x + shift[0] : windowPos.x - width / 2;
+          const top = windowPos.y + shift[1] - (mark.rise === 'north' ? height : height / 2);
           const box = { x: left, y: top, w: width, h: height };
           if (placed.some((other) => other.x < box.x + box.w + 3 && other.x + other.w + 3 > box.x && other.y < box.y + box.h + 3 && other.y + other.h + 3 > box.y)) {
             continue;
@@ -340,7 +334,10 @@ export default function HistoryMap({
         if (!chosen) continue;
         entity.label.pixelOffset = new Cesium.ConstantProperty(new Cesium.Cartesian2(chosen[0], chosen[1]));
         entity.label.horizontalOrigin = new Cesium.ConstantProperty(
-          chosen[0] < 0 ? Cesium.HorizontalOrigin.RIGHT : Cesium.HorizontalOrigin.LEFT,
+          chosen[0] < 0 ? Cesium.HorizontalOrigin.RIGHT : chosen[0] > 0 ? Cesium.HorizontalOrigin.LEFT : Cesium.HorizontalOrigin.CENTER,
+        );
+        entity.label.verticalOrigin = new Cesium.ConstantProperty(
+          mark.rise === 'north' ? Cesium.VerticalOrigin.BOTTOM : Cesium.VerticalOrigin.CENTER,
         );
       }
     };
