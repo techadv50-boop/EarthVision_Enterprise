@@ -78,6 +78,28 @@ async def test_event_areas_and_saved_layers_are_shared(client: AsyncClient, auth
     assert gone.json() == []
 
 
+def test_a_long_layer_name_survives_and_a_bad_row_does_not_blank_the_list():
+    from app.routers.shared_drawings import EventArea, SavedLayer, _kept
+
+    long_name = "North Arabian Sea watch box for the morning pass"
+    good = {
+        **LAYER,
+        "name": long_name,
+        "target": {**LAYER["target"], "name": long_name, "hollow": True},
+    }
+    old = {"id": "old-layer", "name": "Old layer", "target": LAYER["target"]}
+    kept = _kept([good, {"id": "broken"}, old], SavedLayer)
+    assert [item["name"] for item in kept] == [long_name, "Old layer"]
+    assert kept[0]["target"]["hollow"] is True
+    assert kept[1]["visible"] is True
+    assert kept[1]["compute"] is True
+
+    event = _kept([{**EVENT, "name": "A" * 400, "hollow": True}, {"id": "x"}], EventArea)
+    assert event[0]["hollow"] is True
+    assert len(event[0]["name"]) == 400
+    assert len(event) == 1
+
+
 @pytest.mark.asyncio
 async def test_shared_drawings_reject_a_bad_shape(client: AsyncClient, auth_headers):
     line = {**EVENT, "geometry": {"type": "LineString", "coordinates": [[67, 24], [68, 25]]}}

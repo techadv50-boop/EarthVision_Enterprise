@@ -257,10 +257,30 @@ async def export_report(
         )
     )
     elements.append(table)
-    doc.build(elements)
+    try:
+        doc.build(elements)
+    except Exception:
+        out = io.BytesIO()
+        from reportlab.pdfgen import canvas as pdf_canvas
+
+        sheet = pdf_canvas.Canvas(out, pagesize=landscape(A4))
+        sheet.setFont("Helvetica", 12)
+        sheet.drawString(24, 560, title[:140])
+        y = 540
+        sheet.setFont("Helvetica", 8)
+        sheet.drawString(24, y, " | ".join(headers)[:170])
+        y -= 14
+        for row in rows:
+            if y < 28:
+                sheet.showPage()
+                sheet.setFont("Helvetica", 8)
+                y = 560
+            sheet.drawString(24, y, " | ".join(str(cell) for cell in row)[:170])
+            y -= 12
+        sheet.save()
     out.seek(0)
     return StreamingResponse(
         out,
         media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'},
     )

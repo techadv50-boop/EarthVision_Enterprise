@@ -162,11 +162,21 @@ function saveBlob(blob: Blob, filename: string) {
   }, 2500);
 }
 
-function pdfEscape(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+function pdfText(value: string): string {
+  return value
+    .replace(/[^\x20-\x7e]/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
 }
 
-/** Browser-side PDF so the PDF button keeps working if the API download is blocked. */
+function asciiBytes(value: string): Uint8Array {
+  const bytes = new Uint8Array(value.length);
+  for (let i = 0; i < value.length; i += 1) bytes[i] = value.charCodeAt(i) & 0x7f;
+  return bytes;
+}
+
+/** Browser-side PDF so the PDF button still downloads a file the reader can open. */
 export function downloadPdf(filename: string, title: string, headers: string[], rows: string[][]) {
   const pageW = 842;
   const pageH = 595;
@@ -174,85 +184,73 @@ export function downloadPdf(filename: string, title: string, headers: string[], 
   const font = 8;
   const lineH = 12;
   const cols = Math.max(headers.length, 1);
-  const usable = pageW - margin * 2;
-  const colW = usable / cols;
+  const colW = (pageW - margin * 2) / cols;
   const maxRows = Math.floor((pageH - margin * 2 - 36) / lineH);
-  const pages: string[][][] = [];
   const body = [headers, ...rows];
+  const pages: string[][][] = [];
   for (let i = 0; i < body.length; i += maxRows) pages.push(body.slice(i, i + maxRows));
   if (!pages.length) pages.push([headers]);
 
   const objects: string[] = [];
-  const add = (s: string) => {
-    objects.push(s);
+  const add = (bodyText: string) => {
+    objects.push(bodyText);
     return objects.length;
   };
-  const pageIds: number[] = [];
   const contentIds: number[] = [];
-
   pages.forEach((pageRows, pi) => {
-    const cmds: string[] = [
+    const cmds = [
       'BT',
       '/F1 14 Tf',
       `1 0 0 1 ${margin} ${pageH - margin - 14} Tm`,
-      `(${pdfEscape(title)}) Tj`,
+      `(${pdfText(title)}) Tj`,
       'ET',
     ];
     pageRows.forEach((row, ri) => {
       const y = pageH - margin - 36 - ri * lineH;
       row.forEach((cell, ci) => {
         const x = margin + ci * colW;
-        const text = String(cell ?? '').slice(0, 42);
-        cmds.push('BT', `/F1 ${font} Tf`, `1 0 0 1 ${x.toFixed(1)} ${y.toFixed(1)} Tm`, `(${pdfEscape(text)}) Tj`, 'ET');
+        const text = pdfText(String(cell ?? '').slice(0, 48));
+        cmds.push('BT', `/F1 ${font} Tf`, `1 0 0 1 ${x.toFixed(1)} ${y.toFixed(1)} Tm`, `(${text}) Tj`, 'ET');
       });
     });
-    cmds.push(
-      'BT',
-      '/F1 8 Tf',
-      `1 0 0 1 ${margin} ${18} Tm`,
-      `(${pdfEscape(`Page ${pi + 1} of ${pages.length}`)}) Tj`,
-      'ET',
-    );
+    cmds.push('BT', '/F1 8 Tf', `1 0 0 1 ${margin} 18 Tm`, `(${pdfText(`Page ${pi + 1} of ${pages.length}`)}) Tj`, 'ET');
     const stream = cmds.join('\n');
-    contentIds.push(
-      add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`),
-    );
+    contentIds.push(add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`));
   });
 
-  contentIds.forEach((cid) => {
-    pageIds.push(
-      add(`<< /Type /Page /Parent 0 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Contents ${cid} 0 R /Resources << /Font << /F1 0 0 R >> >> >>`),
-    );
-  });
+  const pageIds = contentIds.map((cid) =>
+    add(
+      `<< /Type /Page /Parent @@PAGES@@ 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Contents ${cid} 0 R /Resources << /Font << /F1 @@FONT@@ 0 R >> >> >>`,
+    ),
+  );
   const fontId = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  const kids = pageIds.map((id) => `${id} 0 R`).join(' ');
-  const pagesId = add(`<< /Type /Pages /Count ${pageIds.length} /Kids [${kids}] >>`);
+  const pagesId = add(`<< /Type /Pages /Count ${pageIds.length} /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] >>`);
   const catalogId = add(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);
+  const finished = objects.map((obj) =>
+    obj.includes('@@PAGES@@') ? obj.split('@@PAGES@@').join(String(pagesId)).split('@@FONT@@').join(String(fontId)) : obj,
+  );
 
-  const patched = objects.map((obj, i) => {
-    const id = i + 1;
-    return obj
-      .replace('/Parent 0 0 R', `/Parent ${pagesId} 0 R`)
-      .replace('/F1 0 0 R', `/F1 ${fontId} 0 R`)
-      .replace(`/Pages ${pagesId} 0 R`, id === catalogId ? `/Pages ${pagesId} 0 R` : `/Pages ${pagesId} 0 R`);
-  });
-
-  let offset = 0;
-  const chunks: string[] = ['%PDF-1.4\n'];
-  offset = chunks[0].length;
-  const xref: number[] = [0];
-  patched.forEach((obj, i) => {
+  const chunks: Uint8Array[] = [asciiBytes('%PDF-1.4\n')];
+  let offset = chunks[0].length;
+  const xref = [0];
+  finished.forEach((obj, i) => {
     xref.push(offset);
-    const block = `${i + 1} 0 obj\n${obj}\nendobj\n`;
+    const block = asciiBytes(`${i + 1} 0 obj\n${obj}\nendobj\n`);
     chunks.push(block);
     offset += block.length;
   });
   const xrefStart = offset;
-  let xrefTable = `xref\n0 ${patched.length + 1}\n0000000000 65535 f \n`;
-  for (let i = 1; i < xref.length; i += 1) xrefTable += `${String(xref[i]).padStart(10, '0')} 00000 n \n`;
-  chunks.push(xrefTable);
-  chunks.push(`trailer\n<< /Size ${patched.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefStart}\n%%EOF`);
-  saveBlob(new Blob(chunks, { type: 'application/pdf' }), filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+  let table = `xref\n0 ${finished.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i < xref.length; i += 1) table += `${String(xref[i]).padStart(10, '0')} 00000 n \n`;
+  chunks.push(asciiBytes(table));
+  chunks.push(asciiBytes(`trailer\n<< /Size ${finished.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefStart}\n%%EOF`));
+  const bytes = new Uint8Array(chunks.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  chunks.forEach((part) => {
+    bytes.set(part, at);
+    at += part.length;
+  });
+  saveBlob(new Blob([bytes], { type: 'application/pdf' }), filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
 }
 
 /** Browser-side .xlsx so Excel export works even if the API is unreachable. */
@@ -324,7 +322,10 @@ export async function downloadServerReport(
     },
     body: JSON.stringify({ format, title, headers, rows }),
   });
-  if (!resp.ok) throw new Error('Export failed');
+  const type = resp.headers.get('content-type') || '';
+  if (!resp.ok || (format === 'pdf' && type && !type.includes('pdf') && !type.includes('octet-stream'))) {
+    throw new Error('Export failed');
+  }
   const blob = await resp.blob();
   const stem = fileStem(title);
   saveBlob(blob, format === 'pdf' ? `${stem}.pdf` : `${stem}.xlsx`);

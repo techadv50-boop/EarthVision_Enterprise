@@ -50,7 +50,7 @@ function areaTextIcon(text: string, color: string) {
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
-    html: `<div style="transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;color:#f8fafc;font:600 12px Inter,sans-serif;background:rgba(11,22,34,.88);border:1px solid ${color};border-radius:4px;padding:1px 6px">${escapeHtml(text)}</div>`,
+    html: `<div style="position:absolute;left:0;top:0;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:${color};border:1px solid #041018;pointer-events:none"></div><div style="position:absolute;left:0;top:0;transform:translate(-50%,-18px);white-space:nowrap;pointer-events:none;color:#f8fafc;font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${escapeHtml(text)}</div>`,
   });
 }
 
@@ -291,7 +291,7 @@ export default function PredictMap({
             color,
             weight,
             fillColor: color,
-            fillOpacity: 0.28,
+            fillOpacity: area.hollow ? 0 : 0.28,
           },
         });
         overlay.addLayer(layer);
@@ -362,7 +362,7 @@ export default function PredictMap({
       }
 
       if (showLabels && !timeHidden?.has(track.satelliteId)) {
-        const tag = pass ? `P${pass.passNumber} ` : '';
+        const tag = pass ? `${pass.satelliteName} P${pass.passNumber} ` : '';
         for (const lab of track.labels) {
           overlay.addLayer(
             L.marker([lab.lat, lab.lon], {

@@ -300,7 +300,7 @@ export async function downloadAoiMapPng(opts: {
       const q = project(s.lon, s.lat, view);
       if (!far(q.x, q.y)) continue;
       const stamp = formatInZone(new Date(s.utcMs).toISOString(), timeZone, false);
-      const tag = pass ? `P${pass.passNumber} ${stamp}` : stamp;
+      const tag = pass ? `${tr.satelliteName} P${pass.passNumber} ${stamp}` : stamp;
       labelBox(ctx, q.x + 10 + (tracks.indexOf(tr) % 3) * 8, q.y + 8 + (tracks.indexOf(tr) % 4) * 14, tag, passPaintColor(tr.passId, tr.satelliteId));
       used.push({ x: q.x, y: q.y });
     }

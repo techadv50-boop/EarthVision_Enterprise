@@ -63,5 +63,5 @@ export function areasForRole(session: PredictTarget[], saved: SavedArea[], role:
 }
 
 export function storeSavedAreas(areas: SavedArea[]) {
-  savedLayers.store(areas);
+  return savedLayers.persist(areas);
 }

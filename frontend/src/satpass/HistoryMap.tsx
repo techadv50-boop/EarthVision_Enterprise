@@ -861,7 +861,7 @@ export default function HistoryMap({
             id: `note:${note.id}:fill:${index}`,
             polygon: {
               hierarchy,
-              material: color.withAlpha(0.28),
+              material: color.withAlpha(note.hollow ? 0 : 0.28),
               outline: false,
             },
           });
@@ -872,13 +872,21 @@ export default function HistoryMap({
         viewer.entities.add({
           id: `note:${note.id}:label`,
           position: Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 40_000),
+          point: {
+            pixelSize: 8,
+            color,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 1,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
           label: {
             text: note.fixed ? `${note.name} · fixed` : note.name,
             font: '13px sans-serif',
-            fillColor: color,
+            fillColor: Cesium.Color.WHITE,
             outlineColor: Cesium.Color.BLACK,
             outlineWidth: 3,
             style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            pixelOffset: new Cesium.Cartesian2(0, -14),
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
         });

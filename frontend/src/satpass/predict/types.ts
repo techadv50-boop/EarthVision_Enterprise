@@ -34,6 +34,8 @@ export const DEFAULT_SENSOR: SensorParams = {
 export const AOI_COLORS = ['#fbbf24', '#38bdf8', '#f472b6', '#a3e635', '#c084fc', '#fb7185'];
 
 export interface PredictTarget {
+  /** Stable id so renaming the layer does not recreate the row. */
+  id?: string;
   kind: 'point' | 'area';
   name: string;
   /** WGS84 GeoJSON geometry (Point, Polygon, MultiPolygon, or GeometryCollection). */
@@ -48,6 +50,8 @@ export interface PredictTarget {
   color?: string;
   /** Outline thickness in pixels, chosen after the area was drawn. */
   weight?: number;
+  /** Outline only. The interior of the area is not filled. */
+  hollow?: boolean;
 }
 
 export type SensorSource = 'catalog' | 'fallback' | 'none';

@@ -4,6 +4,8 @@ interface SharedList<T> {
   readLocal: () => T[];
   hydrate: () => Promise<T[]>;
   store: (items: T[]) => void;
+  /** Write the list now and wait until the server has it. */
+  persist: (items: T[]) => Promise<void>;
 }
 
 function createSharedList<T>(path: string, localKey: string, parse: (value: unknown) => T[]): SharedList<T> {
@@ -28,30 +30,35 @@ function createSharedList<T>(path: string, localKey: string, parse: (value: unkn
     }
   };
 
-  const push = (items: T[]) => {
-    writeLocal(items);
+  const markDirty = () => {
     try {
       localStorage.setItem(dirtyKey, '1');
     } catch {
       /* ignore */
     }
-    api
-      .put(path, items)
-      .then(() => {
-        try {
-          localStorage.removeItem(dirtyKey);
-        } catch {
-          /* ignore */
-        }
-      })
-      .catch(() => undefined);
+  };
+
+  const clearDirty = () => {
+    try {
+      localStorage.removeItem(dirtyKey);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const push = (items: T[]) => {
+    writeLocal(items);
+    markDirty();
+    return api.put(path, items).then(() => {
+      clearDirty();
+    });
   };
 
   const schedule = (items: T[]) => {
     if (timer != null) window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       timer = null;
-      push(items);
+      void push(items).catch(() => undefined);
     }, 400);
   };
 
@@ -93,7 +100,7 @@ function createSharedList<T>(path: string, localKey: string, parse: (value: unkn
         }
         if (!remote.length && local.length) {
           hydrated = true;
-          push(local);
+          await push(local).catch(() => undefined);
           return local;
         }
         hydrated = true;
@@ -111,6 +118,16 @@ function createSharedList<T>(path: string, localKey: string, parse: (value: unkn
         return;
       }
       schedule(items);
+    },
+    persist(items: T[]) {
+      writeLocal(items);
+      if (timer != null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      pending = null;
+      if (!hydrated) hydrated = true;
+      return push(items);
     },
   };
 }

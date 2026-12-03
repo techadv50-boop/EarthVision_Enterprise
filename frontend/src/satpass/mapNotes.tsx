@@ -9,6 +9,8 @@ export interface MapNote {
   weight: number;
   /** Saved areas stay on the map after a reload and are never a Predict target. */
   fixed?: boolean;
+  /** Outline only. The interior is not filled. */
+  hollow?: boolean;
   geometry: GeoJSON.Point | GeoJSON.LineString | GeoJSON.Polygon;
 }
 
@@ -85,7 +87,7 @@ export function EventToolbar({
   onName: (name: string) => void;
   notes: MapNote[];
   onDelete: (id: string) => void;
-  onUpdate: (id: string, patch: Partial<Pick<MapNote, 'name' | 'color' | 'weight' | 'fixed'>>) => void;
+  onUpdate: (id: string, patch: Partial<Pick<MapNote, 'name' | 'color' | 'weight' | 'fixed' | 'hollow'>>) => void;
   onFinish?: () => void;
   canFinish?: boolean;
   onSave?: () => void;
@@ -182,6 +184,16 @@ export function EventToolbar({
                   className="min-w-0 flex-1 rounded bg-gray-900 px-1 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-amber-400"
                 />
                 {note.geometry.type === 'Polygon' ? (
+                  <button
+                    type="button"
+                    title="Draw the outline only"
+                    onClick={() => onUpdate(note.id, { hollow: !note.hollow })}
+                    className={note.hollow ? 'text-amber-200' : 'text-gray-300 hover:text-white'}
+                  >
+                    {note.hollow ? 'Hollow' : 'Filled'}
+                  </button>
+                ) : null}
+                {note.geometry.type === 'Polygon' ? (
                   note.fixed ? (
                     <span className="text-emerald-300" title="Saved for everyone. It is not used in the pass calculation.">
                       Saved
@@ -261,7 +273,7 @@ function noteLabel(lat: number, lon: number, note: MapNote) {
     icon: L.divIcon({
       className: '',
       iconSize: [0, 0],
-      html: `<div style="transform:translate(-50%,-130%);white-space:nowrap;pointer-events:none;color:${note.color};font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${escapeHtml(note.fixed ? `${note.name} · fixed` : note.name)}</div>`,
+      html: `<div style="position:absolute;left:0;top:0;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:${note.color};border:1px solid #041018;pointer-events:none"></div><div style="position:absolute;left:0;top:0;transform:translate(-50%,-18px);white-space:nowrap;pointer-events:none;color:#f8fafc;font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000">${escapeHtml(note.fixed ? `${note.name} · fixed` : note.name)}</div>`,
     }),
   });
 }
@@ -296,7 +308,7 @@ function drawNote(note: MapNote): L.Layer {
           color: note.color,
           weight: note.weight,
           fillColor: note.color,
-          fillOpacity: 0.18,
+          fillOpacity: note.hollow ? 0 : 0.18,
         },
       ),
     );
