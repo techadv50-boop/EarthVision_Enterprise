@@ -11,6 +11,7 @@ import {
   type SatRec,
 } from 'satellite.js';
 import { centroidOfGeometry, geometryKind, haversineKm, minDistanceToGeometryKm } from './geometry';
+import { clockInZone, spansAmAndPm } from './time';
 import { orbitSwathPolygon } from './footprint';
 import {
   classifyDayNight,
@@ -163,14 +164,78 @@ export function targetInSwath(
   return dist <= swathKm / 2;
 }
 
+const EARTH_KM = 6371;
+
 /**
- * A pass counts only when the catalog swath actually intersects the AOI.
- * Off-nadir field-of-regard is not used — that pulled in nadir tracks that
- * miss the polygon by hundreds of kilometres.
+ * Ground distance from the sub-satellite point to where a look tilted `deg`
+ * off nadir meets the Earth. Zero degrees is straight down.
  */
-function imagingReachKm(target: PredictTarget, sensor: SensorParams): number {
-  // +8 km covers 1-second LEO sampling, not off-nadir look.
-  return sensor.swathKm / 2 + (target.bufferKm || 0) + 8;
+export function offNadirGroundKm(altKm: number, deg: number): number {
+  if (!(altKm > 0) || !(deg > 0)) return 0;
+  const theta = Math.min(deg, 70) * (Math.PI / 180);
+  const radius = EARTH_KM + altKm;
+  const horizon = Math.asin(Math.min(1, EARTH_KM / radius));
+  const used = Math.min(theta, Math.max(0, horizon - 0.01));
+  const sinPsi = (radius / EARTH_KM) * Math.sin(used);
+  if (sinPsi >= 1) return EARTH_KM * (Math.PI / 2 - horizon);
+  const psi = Math.asin(sinPsi) - used;
+  return Math.max(0, EARTH_KM * psi);
+}
+
+function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const r = Math.PI / 180;
+  const y = Math.sin((lon2 - lon1) * r) * Math.cos(lat2 * r);
+  const x =
+    Math.cos(lat1 * r) * Math.sin(lat2 * r) -
+    Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lon2 - lon1) * r);
+  return (Math.atan2(y, x) * (180 / Math.PI) + 360) % 360;
+}
+
+/** Which side of the direction of travel the target sits on. */
+function lookSide(
+  sspLat: number,
+  sspLon: number,
+  aheadLat: number,
+  aheadLon: number,
+  tgtLat: number,
+  tgtLon: number,
+): 'left' | 'right' {
+  const heading = bearingDeg(sspLat, sspLon, aheadLat, aheadLon);
+  const toward = bearingDeg(sspLat, sspLon, tgtLat, tgtLon);
+  let delta = (toward - heading + 360) % 360;
+  if (delta > 180) delta -= 360;
+  return delta >= 0 ? 'right' : 'left';
+}
+
+/**
+ * Nadir: half the catalog swath. With agility, add how far a left or right roll
+ * can move the look, on the side where the target actually sits.
+ */
+/** Published off-nadir roll for this sensor, or none when OSINT does not give one. */
+function publishedAgility(
+  sensor: SensorParams,
+): { enabled: true; leftDeg: number; rightDeg: number } | undefined {
+  const raw = sensor.maxOffNadirDeg;
+  if (raw == null || !(raw > 0)) return undefined;
+  const angle = Math.min(70, Math.max(0, raw));
+  return {
+    enabled: true,
+    leftDeg: sensor.lookDirection === 'right' ? 0 : angle,
+    rightDeg: sensor.lookDirection === 'left' ? 0 : angle,
+  };
+}
+
+function imagingReachKm(
+  target: PredictTarget,
+  sensor: SensorParams,
+  agility: { enabled: boolean; leftDeg: number; rightDeg: number } | undefined,
+  altKm: number,
+  side: 'left' | 'right',
+): number {
+  const nadir = sensor.swathKm / 2 + (target.bufferKm || 0) + 8;
+  if (!agility?.enabled) return nadir;
+  const deg = side === 'left' ? agility.leftDeg : agility.rightDeg;
+  return offNadirGroundKm(altKm, deg) + nadir;
 }
 
 function covers(
@@ -178,12 +243,18 @@ function covers(
   date: Date,
   target: PredictTarget,
   sensor: SensorParams,
+  agility?: { enabled: boolean; leftDeg: number; rightDeg: number },
 ): { covered: boolean; elevationDeg: number | null; distKm: number } {
   const ssp = subpoint(satrec, date);
   const elevationDeg = lookElevationDeg(satrec, date, target.lat, target.lon);
   if (!ssp) return { covered: false, elevationDeg, distKm: Infinity };
   const distKm = minDistanceToGeometryKm(ssp.lat, ssp.lon, target.geometry);
-  const inReach = distKm <= imagingReachKm(target, sensor);
+  let side: 'left' | 'right' = 'right';
+  if (agility?.enabled) {
+    const ahead = subpoint(satrec, new Date(date.getTime() + 15_000));
+    if (ahead) side = lookSide(ssp.lat, ssp.lon, ahead.lat, ahead.lon, target.lat, target.lon);
+  }
+  const inReach = distKm <= imagingReachKm(target, sensor, agility, ssp.altKm, side);
   const highEnough = (elevationDeg ?? -90) >= sensor.minElevationDeg;
   return { covered: inReach && highEnough, elevationDeg, distKm };
 }
@@ -224,6 +295,19 @@ function contiguousRanges(flags: Flag[], pred: (f: Flag) => boolean): { a: numbe
     ranges.push({ a, b: i - 1 });
   }
   return ranges;
+}
+
+/** One overflight is one pass. A few minutes of dropout is not a second satellite. */
+const SAME_PASS_GAP_MS = 15 * 60_000;
+
+function mergeSameOverflight(flags: Flag[], windows: { a: number; b: number }[]): { a: number; b: number }[] {
+  const merged: { a: number; b: number }[] = [];
+  for (const win of windows) {
+    const prev = merged[merged.length - 1];
+    if (prev && flags[win.a].ms - flags[prev.b].ms <= SAME_PASS_GAP_MS) prev.b = win.b;
+    else merged.push({ a: win.a, b: win.b });
+  }
+  return merged;
 }
 
 function buildTrack(
@@ -363,6 +447,11 @@ export function computePasses(
 
   const passes: PassRow[] = [];
   const tracks: SatelliteTrack[] = [];
+  if (options.agility?.enabled) {
+    warnings.push(
+      'Sensor roll is on. Each satellite uses the off-nadir angle published for that sensor. A satellite with no published angle stays looking straight down.',
+    );
+  }
 
   for (const sat of satellites) {
     try {
@@ -403,10 +492,20 @@ export function computePasses(
       }
     }
 
+    const roll = options.agility?.enabled ? publishedAgility(sensor) : undefined;
+    if (options.agility?.enabled) {
+      const side =
+        sensor.lookDirection === 'left' ? 'to the left' : sensor.lookDirection === 'right' ? 'to the right' : 'either side';
+      warnings.push(
+        roll
+          ? `${sat.name}: published roll ±${sensor.maxOffNadirDeg}° ${side} of the ground track.`
+          : `${sat.name}: no published off-nadir angle, so this one stays looking straight down.`,
+      );
+    }
     const flags: Flag[] = [];
     for (let t = startMs; t <= endMs; ) {
       const date = new Date(t);
-      const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor);
+      const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor, roll);
       const sunEl = sunElevationDeg(date, target.lat, target.lon);
       const visible = (elevationDeg ?? -90) >= 0;
       flags.push({
@@ -427,7 +526,7 @@ export function computePasses(
     }
 
     // Report only imaging-eligible AOI intersections; draw each as a pole-to-pole pass.
-    const imagingWindows = contiguousRanges(flags, (f) => f.imaging);
+    const imagingWindows = mergeSameOverflight(flags, contiguousRanges(flags, (f) => f.imaging));
     let satPass = 0;
     let skippedNight = 0;
     let skippedGeometry = 0;
@@ -519,8 +618,26 @@ export function computePasses(
         footprint: orbitSwathPolygon(samples, sensor.swathKm),
         aoiSamples: aoiBuilt.samples,
         aoiLabels: aoiBuilt.labels,
-        aoiFootprint: orbitSwathPolygon(aoiBuilt.samples, sensor.swathKm),
+        aoiFootprint: orbitSwathPolygon(
+          aoiBuilt.samples,
+          roll?.enabled
+            ? sensor.swathKm +
+              offNadirGroundKm(subpoint(satrec, new Date(midMs))?.altKm ?? 500, roll.leftDeg) +
+              offNadirGroundKm(subpoint(satrec, new Date(midMs))?.altKm ?? 500, roll.rightDeg)
+            : sensor.swathKm,
+        ),
       });
+    }
+
+    const mine = passes.filter((pass) => pass.satelliteId === sat.id);
+    if (spansAmAndPm(mine.map((pass) => Date.parse(pass.startUtc)), options.timeZone)) {
+      const ids = new Set(mine.map((pass) => pass.passId));
+      for (const track of tracks) {
+        if (!ids.has(track.passId)) continue;
+        for (const label of [...track.labels, ...(track.aoiLabels ?? [])]) {
+          label.text = clockInZone(label.utcMs, options.timeZone, true, label.text.split(':').length > 2);
+        }
+      }
     }
 
     if (skippedNight) {
@@ -542,7 +659,9 @@ export function computePasses(
 
   if (!passes.length) {
     warnings.push(
-      'No imaging-eligible passes intersect the target AOI in this window. A pass is reported only when the catalog swath covers the AOI (optical: daylight only). Try a longer range.',
+      options.agility?.enabled
+        ? 'No imaging-eligible passes intersect the target in this window. With agility on, a pass still needs the area inside the left or right roll plus the swath, above the minimum elevation (optical: daylight only).'
+        : 'No imaging-eligible passes intersect the target AOI in this window. The sensor is assumed fixed at nadir, so only the catalog swath around the ground track counts (optical: daylight only).',
     );
   }
 

@@ -27,6 +27,46 @@
   .quiet-secret {
     -webkit-text-security: disc;
   }
+  .satpass-area-label {
+    background: rgba(11, 22, 34, 0.88) !important;
+    color: #f8fafc !important;
+    border: 0 !important;
+    border-radius: 4px !important;
+    padding: 1px 6px !important;
+    font: 600 12px/1.3 Inter, sans-serif !important;
+    box-shadow: none !important;
+  }
+  .satpass-area-label::before {
+    display: none !important;
+  }
+  .satpass-history-label {
+    background: rgba(11, 22, 34, 0.92) !important;
+    color: #e5e7eb !important;
+    border: 0 !important;
+    border-radius: 4px !important;
+    padding: 1px 5px !important;
+    font: 11px/1.3 sans-serif !important;
+    box-shadow: none !important;
+    white-space: nowrap;
+  }
+  .satpass-history-label::before {
+    display: none !important;
+  }
+  .satpass-history-globe .cesium-viewer-toolbar,
+  .satpass-history-globe .cesium-viewer-animationContainer,
+  .satpass-history-globe .cesium-viewer-timelineContainer {
+    display: none !important;
+  }
+  .satpass-history-globe .cesium-viewer-bottom {
+    bottom: 2px;
+    left: 4px;
+    max-width: 62%;
+  }
+  .satpass-history-globe .cesium-widget,
+  .satpass-history-globe .cesium-widget canvas {
+    width: 100%;
+    height: 100%;
+  }
 }
 
 .cesium-viewer-bottom,

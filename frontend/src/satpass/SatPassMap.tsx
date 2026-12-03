@@ -4,7 +4,9 @@ import 'leaflet/dist/leaflet.css';
 import { parseTle, getState, groundTrack, footprintRadiusMeters, compassPoint, type SatState } from './orbit';
 import { bearingDeg, destinationPoint } from './predict/footprint';
 import { addBaseMap } from './baseMap';
+import MapGrid from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
+import MapNotesLayer, { type MapNote } from './mapNotes';
 import type { SatRec } from 'satellite.js';
 
 export interface TrackedSat {
@@ -23,6 +25,8 @@ interface Props {
   onStates?: (states: Record<number, SatState>) => void;
   focusId?: number | null;
   showVisibility?: boolean;
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
 }
 
 interface SatRuntime {
@@ -51,7 +55,14 @@ function setLayerVisible(map: L.Map, layer: L.Layer, visible: boolean) {
   else if (!visible && map.hasLayer(layer)) map.removeLayer(layer);
 }
 
-export default function SatPassMap({ sats, onStates, focusId, showVisibility = false }: Props) {
+export default function SatPassMap({
+  sats,
+  onStates,
+  focusId,
+  showVisibility = false,
+  notes = [],
+  onNotes,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
@@ -250,6 +261,8 @@ export default function SatPassMap({ sats, onStates, focusId, showVisibility = f
     <>
       <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
       <MapMeasureTools map={leafletMap} />
+      <MapGrid map={leafletMap} />
+      <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} />
     </>
   );
 }

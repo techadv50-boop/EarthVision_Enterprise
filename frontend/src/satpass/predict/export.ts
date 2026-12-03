@@ -3,6 +3,7 @@ import { durationLabel, formatDateInZone, formatInZone } from './time';
 
 export function passExportRows(passes: PassRow[], timeZone: string): { headers: string[]; rows: string[][] } {
   const headers = [
+    'AOI',
     'Date',
     'Satellite name',
     'Start (entered AOI, local)',
@@ -11,6 +12,7 @@ export function passExportRows(passes: PassRow[], timeZone: string): { headers: 
     'Swath',
   ];
   const rows = passes.map((p) => [
+    p.targetName,
     formatDateInZone(p.startUtc, timeZone),
     p.satelliteName,
     formatInZone(p.startUtc, timeZone),

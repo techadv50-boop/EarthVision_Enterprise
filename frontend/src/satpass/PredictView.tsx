@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -12,9 +12,11 @@ import {
 import { aoiLayerApi, geoApi, satelliteApi, type AoiLayerDetail, type TleResult } from '@/services/api';
 import type { TrackedSat } from './SatPassMap';
 import PredictMap, { type AoiDrawMode } from './PredictMap';
+import { NOTE_WEIGHTS, type MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
-import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor } from './predict/catalog';
+import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
+import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
@@ -37,15 +39,32 @@ import {
 import {
   COMMON_TIMEZONES,
   calendarDayRange,
+  clockInZone,
   dateFromLocalInput,
+  durationLabel,
   formatUtc,
+  spansAmAndPm,
 } from './predict/time';
 import {
+  AOI_COLORS,
   type PredictResult,
   type PredictSatellite,
   type PredictTarget,
   type SatelliteKind,
 } from './predict/types';
+
+function aoiSlug(name: string) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18) || 'aoi';
+}
+
+function tagResult(out: PredictResult, name: string): PredictResult {
+  const slug = aoiSlug(name);
+  return {
+    warnings: out.warnings.map((warning) => `${name}: ${warning}`),
+    passes: out.passes.map((pass) => ({ ...pass, passId: `${slug}-${pass.passId}`, targetName: name })),
+    tracks: out.tracks.map((track) => ({ ...track, passId: `${slug}-${track.passId}` })),
+  };
+}
 
 function parseTleBlock(text: string): { name: string | null; line1: string; line2: string } | null {
   const lines = text
@@ -68,9 +87,13 @@ const DEFAULT_PREDICT_TZ = 'Asia/Karachi';
 export default function PredictView({
   trackedSats,
   layersEpoch = 0,
+  notes = [],
+  onNotes,
 }: {
   trackedSats: TrackedSat[];
   layersEpoch?: number;
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
 }) {
   const tzDefault = DEFAULT_PREDICT_TZ;
 
@@ -80,7 +103,7 @@ export default function PredictView({
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeHits, setPlaceHits] = useState<PlaceHit[]>([]);
   const [bufferKm, setBufferKm] = useState(DEFAULT_TARGET_BUFFER_KM);
-  const [target, setTarget] = useState<PredictTarget | null>(null);
+  const [targets, setTargets] = useState<PredictTarget[]>([]);
   const [fileNote, setFileNote] = useState('');
   const [layerId, setLayerId] = useState<number | null>(null);
   const [layerDetail, setLayerDetail] = useState<AoiLayerDetail | null>(null);
@@ -105,6 +128,7 @@ export default function PredictView({
   const [minEl, setMinEl] = useState(10);
   const [swathKm, setSwathKm] = useState(60);
   const [allowFallback, setAllowFallback] = useState(false);
+  const [agile, setAgile] = useState(false);
 
   const [computing, setComputing] = useState(false);
   const [error, setError] = useState('');
@@ -114,7 +138,11 @@ export default function PredictView({
   const [hiddenPasses, setHiddenPasses] = useState<Set<string>>(new Set());
   const [showLabels, setShowLabels] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
-  const [showFootprints, setShowFootprints] = useState(true);
+  const [swathOn, setSwathOn] = useState<Set<string>>(new Set());
+  const [timeHidden, setTimeHidden] = useState<Set<string>>(new Set());
+  const [savedAreas, setSavedAreas] = useState<SavedArea[]>(() => loadSavedAreas());
+  const savedAreasRef = useRef(savedAreas);
+  savedAreasRef.current = savedAreas;
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
@@ -126,13 +154,14 @@ export default function PredictView({
 
   const startDate = startLocal.slice(0, 10);
   const endDate = endLocal.slice(0, 10);
-
+  const startClock = startLocal.slice(11, 16) || '00:00';
+  const endClock = endLocal.slice(11, 16) || '23:59';
   const setStartDate = (d: string) => {
     if (!d) {
       setStartLocal('');
       return;
     }
-    setStartLocal(`${d}T00:00`);
+    setStartLocal(`${d}T${startClock}`);
     if (!endLocal) setEndLocal(`${d}T23:59`);
   };
 
@@ -141,19 +170,38 @@ export default function PredictView({
       setEndLocal('');
       return;
     }
-    setEndLocal(`${d}T23:59`);
+    setEndLocal(`${d}T${endLocal ? endClock : '23:59'}`);
+  };
+
+  const setStartClock = (clock: string) => {
+    if (!startDate || !clock) return;
+    setStartLocal(`${startDate}T${clock}`);
+  };
+
+  const setEndClock = (clock: string) => {
+    if (!endDate || !clock) return;
+    setEndLocal(`${endDate}T${clock}`);
   };
 
   const exportMap = async () => {
-    if (!target) {
+    if (!targets.length) {
       setError('Set a target AOI before exporting the map.');
       return;
     }
+    const exportTarget: PredictTarget =
+      targets.length === 1
+        ? targets[0]
+        : {
+            ...targets[0],
+            name: targets.map((item) => item.name).join(' · '),
+            kind: 'area',
+            geometry: { type: 'GeometryCollection', geometries: targets.map((item) => item.geometry) },
+          };
     setError('');
     setMapExporting(true);
     try {
       await downloadAoiMapPng({
-        target,
+        target: exportTarget,
         result: result
           ? { ...result, tracks: result.tracks.map((track) => trackAsDisplayed(track, aoiPassesOnly)) }
           : result,
@@ -246,12 +294,112 @@ export default function PredictView({
     setResult(null);
   };
 
-  const applyTarget = (t: PredictTarget) => {
+  const applyTarget = (t: PredictTarget, how: 'upsert' | 'add' = 'upsert') => {
     setError('');
     setLat(t.lat.toFixed(5));
     setLon(t.lon.toFixed(5));
     setPlace(t.name);
-    setTarget(t);
+    setTargets((prev) => {
+      if (how === 'add') {
+        const base = t.name || 'Drawn AOI';
+        let name = base;
+        if (prev.some((item) => item.name === name)) {
+          let n = 2;
+          while (prev.some((item) => item.name === `${base} ${n}`)) n += 1;
+          name = `${base} ${n}`;
+        }
+        return [...prev, { ...t, name }];
+      }
+      const idx = prev.findIndex((item) => item.name === t.name);
+      if (idx === -1) return [...prev, t];
+      const next = prev.slice();
+      next[idx] = t;
+      return next;
+    });
+  };
+
+  const patchTarget = (index: number, patch: Partial<Pick<PredictTarget, 'name' | 'color' | 'weight'>>) => {
+    const current = targets[index];
+    if (!current) return;
+    let name = current.name;
+    if (patch.name != null) {
+      const base = patch.name.trim() || 'Area';
+      name = base;
+      let n = 2;
+      while (targets.some((item, i) => i !== index && item.name === name)) {
+        name = `${base} ${n}`;
+        n += 1;
+      }
+    }
+    const updated = { ...current, ...patch, name };
+    setTargets((prev) => prev.map((item, i) => (i === index ? updated : item)));
+    if (name !== current.name) {
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              passes: prev.passes.map((pass) => (pass.targetName === current.name ? { ...pass, targetName: name } : pass)),
+            }
+          : prev,
+      );
+    }
+    if (savedAreas.some((area) => area.name === current.name)) {
+      setSavedAreas((prev) => {
+        const next = prev.map((area) =>
+          area.name === current.name ? { ...area, name, id: `saved-${name}`, target: updated } : area,
+        );
+        storeSavedAreas(next);
+        return next;
+      });
+    }
+  };
+
+  const removeTarget = (name: string) => {
+    setTargets((prev) => prev.filter((item) => item.name !== name));
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => (area.name === name ? { ...area, visible: false } : area));
+      storeSavedAreas(next);
+      return next;
+    });
+    setResult(null);
+  };
+
+  const keepArea = (item: PredictTarget) => {
+    setSavedAreas((prev) => {
+      const without = prev.filter((area) => area.name !== item.name);
+      const next = [
+        ...without,
+        { id: `saved-${item.name}`, name: item.name, visible: true, compute: true, target: item },
+      ];
+      storeSavedAreas(next);
+      return next;
+    });
+  };
+
+  const setSavedFlag = (id: string, flag: 'visible' | 'compute', value: boolean) => {
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => (area.id === id ? { ...area, [flag]: value } : area));
+      storeSavedAreas(next);
+      if (flag === 'visible' && value) {
+        const area = next.find((item) => item.id === id);
+        if (area) {
+          setTargets((cur) => (cur.some((item) => item.name === area.name) ? cur : [...cur, area.target]));
+        }
+      }
+      return next;
+    });
+    if (flag === 'compute') setResult(null);
+  };
+
+  const deleteSaved = (id: string) => {
+    const area = savedAreas.find((item) => item.id === id);
+    setSavedAreas((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      storeSavedAreas(next);
+      return next;
+    });
+    if (area) setTargets((prev) => prev.filter((item) => item.name !== area.name));
+    setResult(null);
   };
 
   const applyPoint = (la: number, lo: number, name: string) => {
@@ -270,13 +418,8 @@ export default function PredictView({
   const applyPointBufferKm = (raw: number) => {
     const next = Math.max(1, Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TARGET_BUFFER_KM);
     setBufferKm(next);
-    if (!target || !isBufferedPointTarget(target)) return;
-    if (target.bufferKm === next) return;
-    applyTarget(rebufferPointTarget(target, next));
+    setTargets((prev) => prev.map((item) => (isBufferedPointTarget(item) ? rebufferPointTarget(item, next) : item)));
     setResult(null);
-    if (target.source === 'map') {
-      setFileNote(`Point drawn on the map · ${next} km AOI`);
-    }
   };
 
   const featuresForIds = (ids: Set<string>, fc: GeoJSON.FeatureCollection | null = libraryGeojson) => {
@@ -291,11 +434,10 @@ export default function PredictView({
     if (!fc) return;
     const feats = featuresForIds(ids, fc);
     if (!feats.length) {
-      if (target?.source === 'layer') {
-        setTarget(null);
-        setFileNote('');
-        setResult(null);
-      }
+      const layerName = layerDetail?.name || 'Layer AOI';
+      setTargets((prev) => prev.filter((item) => item.name !== layerName));
+      setFileNote('');
+      setResult(null);
       if (ids.size) setError('Select one or more districts or cities from the library layer.');
       return;
     }
@@ -335,11 +477,10 @@ export default function PredictView({
 
   const clearLayerSelection = () => {
     setSelectedFeatureIds(new Set());
-    if (target?.source === 'layer') {
-      setTarget(null);
-      setFileNote('');
-      setResult(null);
-    }
+    const layerName = layerDetail?.name || 'Layer AOI';
+    setTargets((prev) => prev.filter((item) => item.name !== layerName));
+    setFileNote('');
+    setResult(null);
   };
 
   const exportSelectedAoiZip = async () => {
@@ -366,7 +507,7 @@ export default function PredictView({
   };
 
   const applyDrawnAoi = (t: PredictTarget) => {
-    applyTarget({ ...t, source: 'map' });
+    applyTarget({ ...t, source: 'map' }, 'add');
     setPlaceQuery('');
     setFileNote(
       t.kind === 'area' && t.bufferKm == null
@@ -378,8 +519,33 @@ export default function PredictView({
     setView('map');
   };
 
+  useEffect(() => {
+    let cancel = false;
+    const snapshot = savedAreasRef.current.map((area) => `${area.id}:${area.visible}:${area.compute}`).join('|');
+    hydrateSavedAreas().then((saved) => {
+      if (cancel) return;
+      const current = savedAreasRef.current;
+      const untouched = current.map((area) => `${area.id}:${area.visible}:${area.compute}`).join('|') === snapshot;
+      const next = untouched ? saved : current;
+      if (untouched) setSavedAreas(saved);
+      else storeSavedAreas(current);
+      const initial = next.filter((area) => area.visible || area.compute).map((area) => area.target);
+      if (initial.length) {
+        setTargets((prev) => (prev.length ? prev : initial));
+      }
+    });
+    return () => {
+      cancel = true;
+    };
+  }, []);
+
   const clearTarget = () => {
-    setTarget(null);
+    setTargets([]);
+    setSavedAreas((prev) => {
+      const next = prev.map((area) => ({ ...area, visible: false }));
+      storeSavedAreas(next);
+      return next;
+    });
     setLat('');
     setLon('');
     setPlace('');
@@ -399,18 +565,27 @@ export default function PredictView({
   const applyGeoJSON = (fc: GeoJSON.FeatureCollection, fallbackName: string) => {
     const feats = fc.features.filter((f) => f.geometry);
     if (!feats.length) throw new Error('No geometry in the file.');
-    const geom =
-      feats.length === 1
-        ? feats[0].geometry!
-        : {
-            type: 'GeometryCollection' as const,
-            geometries: feats.map((f) => f.geometry!),
-          };
-    const t0 = targetFromGeometry(geom, String(feats[0].properties?.name || fallbackName));
-    if (!t0) throw new Error('Could not read coordinates from the file.');
-    applyTarget(t0);
+    const pieces: { name: string; geometry: GeoJSON.Geometry }[] = [];
+    for (const feature of feats) {
+      const geometry = feature.geometry!;
+      const props = (feature.properties || {}) as Record<string, unknown>;
+      const named = String(props.name || props.NAME || props.Name || '').trim();
+      const parts = geometry.type === 'GeometryCollection' ? geometry.geometries : [geometry];
+      for (const part of parts) {
+        const alone = feats.length === 1 && parts.length === 1;
+        pieces.push({ name: named || (alone ? fallbackName : `${fallbackName} ${pieces.length + 1}`), geometry: part });
+      }
+    }
+    let added = 0;
+    for (const piece of pieces) {
+      const target = targetFromGeometry(piece.geometry, piece.name);
+      if (!target) continue;
+      applyTarget(target, 'add');
+      added += 1;
+    }
+    if (!added) throw new Error('Could not read coordinates from the file.');
     setPlaceQuery('');
-    setFileNote(`${feats.length} feature(s) · ${t0.kind === 'area' ? 'polygon kept as drawn' : 'point'}`);
+    setFileNote(`${added} area${added === 1 ? '' : 's'} kept separate for the pass calculation`);
   };
 
   const resolvePlaces = async (query: string): Promise<PlaceHit[]> => {
@@ -544,6 +719,39 @@ export default function PredictView({
     }
   };
 
+  const addAllTracked = () => {
+    const used = new Set(sats.map((sat) => sat.color));
+    const next = [...sats];
+    let added = 0;
+    for (const sat of trackedSats) {
+      if (validateTle(sat.name, sat.line1, sat.line2)) continue;
+      const norad = sat.noradId ?? noradFromLine1(sat.line1);
+      const exists =
+        norad != null && next.some((row) => (row.noradId ?? noradFromLine1(row.line1)) === norad);
+      if (exists) continue;
+      const known = knownSensor(sat.name, norad ?? null);
+      const color = colorForSatellite(sat.name, used);
+      used.add(color);
+      const kind = inferSatelliteKind(sat.name, norad ?? null);
+      next.push({
+        id: newId(),
+        name: preferredSatName(norad, sat.name),
+        line1: sat.line1.trim(),
+        line2: sat.line2.trim(),
+        color,
+        kind,
+        noradId: norad,
+        sensor: known || undefined,
+        paramsKnown: Boolean(known),
+        sensorSource: known ? 'catalog' : 'none',
+      });
+      added += 1;
+    }
+    setSats(next);
+    if (!added) setError('Every listed satellite is already in the prediction, or its TLE could not be read.');
+    else setError('');
+  };
+
   const addTrackedFresh = async (sat: { name: string; line1: string; line2: string; noradId?: number | null }) => {
     const norad = sat.noradId ?? noradFromLine1(sat.line1);
     if (!norad) {
@@ -584,64 +792,80 @@ export default function PredictView({
 
   const compute = async () => {
     setError('');
-    let t = target;
-    const q = placeQuery.trim();
-    const keepExactPolygon =
-      t != null &&
-      (t.source === 'layer' ||
-        t.source === 'upload' ||
-        (!isBufferedPointTarget(t) && t.geometry?.type !== 'Point'));
-    if (keepExactPolygon) {
-      /* keep the drawn/uploaded polygon — never replace it with a buffered centroid */
-    } else if (t && isBufferedPointTarget(t)) {
-      t = rebufferPointTarget(t, bufferKm);
-      applyTarget(t);
-    } else if (q) {
-      const hits = await searchPlace(q);
-      if (!hits || !hits.length) return;
-      t = targetFromPlace(hits[0], bufferKm);
-      applyTarget(t);
-    } else {
-      const la = Number(lat);
-      const lo = Number(lon);
-      if (!Number.isFinite(la) || !Number.isFinite(lo) || la < -90 || la > 90 || lo < -180 || lo > 180) {
-        setError('Enter a valid latitude and longitude, or upload KML/shapefile.');
+    let list = targets.map((item) => (isBufferedPointTarget(item) ? rebufferPointTarget(item, bufferKm) : item));
+    if (!list.length) {
+      const q = placeQuery.trim();
+      let created: PredictTarget | null = null;
+      if (q) {
+        const hits = await searchPlace(q);
+        if (!hits || !hits.length) return;
+        created = targetFromPlace(hits[0], bufferKm);
+      } else {
+        const la = Number(lat);
+        const lo = Number(lon);
+        if (!Number.isFinite(la) || !Number.isFinite(lo) || la < -90 || la > 90 || lo < -180 || lo > 180) {
+          setError('Add an area, or enter a valid latitude and longitude.');
+          return;
+        }
+        created = targetFromLatLon(la, lo, place || 'Point', bufferKm);
+      }
+      if (!created) {
+        setError('Set a target location or upload a polygon.');
         return;
       }
-      t = targetFromLatLon(la, lo, place || 'Point', bufferKm);
-      setTarget(t);
-    }
-    if (!t) {
-      setError('Set a target location or upload a polygon.');
-      return;
+      list = [created];
+      applyTarget(created);
+    } else {
+      setTargets(list);
     }
     if (!sats.length) {
       setError('Add at least one satellite TLE.');
       return;
     }
     if (!startLocal || !endLocal) {
-      setError('Select a start date and an end date. Times are 12:00 AM and 11:59 PM.');
+      setError('Select a start date, an end date, and the times.');
       return;
     }
-    const usedTarget = t;
     const startUtc = dateFromLocalInput(startLocal, timeZone);
     const endUtc = dateFromLocalInput(endLocal, timeZone);
     if (endUtc.getTime() <= startUtc.getTime()) {
-      setError('End date must be on or after the start date.');
+      setError('The end time must be after the start time.');
+      return;
+    }
+    const options = {
+      startUtc,
+      endUtc,
+      timeZone,
+      labelIntervalMin: labelMin,
+      allowFallback,
+      fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
+      agility: { enabled: agile, leftDeg: 0, rightDeg: 0 },
+    };
+    // Event sketches, including ones saved as fixed, are drawn only. They are not areas.
+    const areas = areasForRole(list, savedAreas, 'compute');
+    if (!areas.length) {
+      setError('Add an area, or turn on Passes for a permanent layer.');
       return;
     }
     setComputing(true);
     window.setTimeout(() => {
       try {
-        const out = computePasses(sats, usedTarget, {
-          startUtc,
-          endUtc,
-          timeZone,
-          labelIntervalMin: labelMin,
-          allowFallback,
-          fallbackSensor: allowFallback ? { swathKm, minElevationDeg: minEl } : undefined,
+        const parts = areas.map((area) => {
+          try {
+            return tagResult(computePasses(sats, area, options), area.name);
+          } catch (err) {
+            return {
+              warnings: [`${area.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`],
+              passes: [],
+              tracks: [],
+            };
+          }
         });
-        setResult(out);
+        setResult({
+          warnings: parts.flatMap((part) => part.warnings),
+          passes: parts.flatMap((part) => part.passes),
+          tracks: parts.flatMap((part) => part.tracks),
+        });
         setHiddenSats(new Set());
         setHiddenPasses(new Set());
         setView('map');
@@ -765,23 +989,22 @@ export default function PredictView({
               >
                 <Pentagon className="h-3.5 w-3.5" /> Draw polygon
               </button>
-              {target ? (
+              {targets.length ? (
                 <button
                   onClick={clearTarget}
                   className="inline-flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-[11px] text-gray-400 ring-1 ring-white/10 hover:bg-white/10 hover:text-red-300"
                 >
-                  Clear AOI
+                  Clear AOIs
                 </button>
               ) : null}
             </div>
             <p className="mt-1 text-[10px] text-gray-500">
-              Place a point or polygon anywhere on the globe. Points use the {bufferKm} km buffer.
-              Polygons stay exactly as drawn.
+              Each point or polygon is added as its own area. Compute runs them separately. The text, color, and thickness on each area change that shape after it is drawn. Event sketches are not areas.
             </p>
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Area levels</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Level 0 is the whole country, level 1 provinces, level 2 districts. Click a shape to use it as the AOI.
+                Level 0 is the whole country, level 1 provinces, level 2 districts. Click a shape to add it as another AOI.
                 Pakistan includes Kashmir.
               </p>
               <div className="mt-1 flex flex-wrap gap-1">
@@ -853,20 +1076,109 @@ export default function PredictView({
               </label>
             </div>
             {fileNote && <p className="mt-1 text-[11px] text-emerald-400">{fileNote}</p>}
-            {target && (
-              <p className="mt-1 text-[11px] text-gray-500">
-                Target: {target.name} ({target.kind}
-                {target.bufferKm ? ` · ${target.bufferKm} km buffer` : ''}
-                {target.source === 'upload'
-                  ? ' · uploaded polygon'
-                  : target.source === 'map'
-                    ? ' · drawn on map'
-                    : target.source === 'layer'
-                      ? ' · library district/city'
-                      : ''}
-                ) {target.lat.toFixed(4)}, {target.lon.toFixed(4)}
-              </p>
+            {targets.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {targets.map((item, index) => {
+                  const rows = result?.passes.filter((pass) => pass.targetName === item.name) ?? [];
+                  const satellites = new Set(rows.map((pass) => pass.satelliteName)).size;
+                  return (
+                    <li key={`${item.name}-${index}`} className="rounded bg-white/5 p-1.5 text-[11px]">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          value={item.name}
+                          aria-label={`Text on ${item.name}`}
+                          placeholder="Text on this area"
+                          onChange={(e) => patchTarget(index, { name: e.target.value })}
+                          className="min-w-0 flex-1 rounded bg-gray-900 px-1.5 py-0.5 text-[11px] text-gray-100 outline-none ring-1 ring-white/10 focus:ring-cyan-400"
+                        />
+                        {result ? (
+                          <span className="shrink-0 text-gray-500">
+                            {rows.length} passes · {satellites} sat
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {AOI_COLORS.map((swatch) => {
+                          const active = (item.color || AOI_COLORS[index % AOI_COLORS.length]) === swatch;
+                          return (
+                            <button
+                              key={swatch}
+                              type="button"
+                              aria-label={`${item.name} ${swatch}`}
+                              onClick={() => patchTarget(index, { color: swatch })}
+                              className="h-3.5 w-3.5 rounded-full"
+                              style={{ background: swatch, boxShadow: active ? '0 0 0 2px #fff' : undefined }}
+                            />
+                          );
+                        })}
+                        {NOTE_WEIGHTS.map((value) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() => patchTarget(index, { weight: value })}
+                            className={`rounded px-1 py-0.5 ${
+                              (item.weight ?? 3) === value ? 'bg-white text-black' : 'bg-black/30 text-gray-300'
+                            }`}
+                          >
+                            {value}
+                          </button>
+                        ))}
+                        <button type="button" onClick={() => keepArea(item)} className="text-cyan-300 hover:text-cyan-200">
+                          {savedAreas.some((area) => area.name === item.name) ? 'Saved' : 'Save layer'}
+                        </button>
+                        <button type="button" onClick={() => removeTarget(item.name)} className="text-gray-400 hover:text-red-300">
+                          Remove
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
+            <div className="mt-3">
+              <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
+              <p className="mt-0.5 text-[10px] text-gray-500">
+                Save layer keeps an area for everyone who uses SatPass. Show draws it. Passes includes it in the satellite calculation. The two switches are separate. Delete removes the layer for everyone.
+              </p>
+              {savedAreas.length === 0 ? (
+                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
+              ) : (
+                <ul className="mt-1 space-y-1">
+                  {savedAreas.map((area) => (
+                    <li key={area.id} className="rounded bg-white/5 px-1.5 py-1 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate text-gray-200" title={area.name}>
+                          {area.name}
+                        </span>
+                        <button type="button" onClick={() => deleteSaved(area.id)} className="text-gray-400 hover:text-red-300">
+                          Delete
+                        </button>
+                      </div>
+                      <div className="mt-1 flex items-center gap-3 text-[10px] text-gray-300">
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={area.visible}
+                            onChange={() => setSavedFlag(area.id, 'visible', !area.visible)}
+                            className="accent-cyan-500"
+                          />
+                          Show
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={area.compute}
+                            onChange={() => setSavedFlag(area.id, 'compute', !area.compute)}
+                            className="accent-amber-500"
+                          />
+                          Passes
+                        </label>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
 
           <PredictLayerLibrary
@@ -895,7 +1207,17 @@ export default function PredictView({
             </p>
             {trackedSats.length > 0 ? (
               <div className="mb-2">
-                <p className="mb-1 text-[11px] text-gray-500">From live tracker</p>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-gray-500">From live tracker</p>
+                  <button
+                    type="button"
+                    disabled={busy === 'sat'}
+                    onClick={addAllTracked}
+                    className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+                  >
+                    Add all satellites
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-1">
                   {trackedSats.map((s) => (
                     <button
@@ -1070,9 +1392,14 @@ export default function PredictView({
                   onChange={(e) => setStartDate(e.target.value)}
                   className="satpass-date w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
                 />
-                <span className="shrink-0 rounded bg-white/5 px-2 py-1.5 text-[11px] text-gray-300 ring-1 ring-white/10">
-                  12:00 AM
-                </span>
+                <input
+                  type="time"
+                  aria-label="Start time"
+                  value={startClock}
+                  disabled={!startDate}
+                  onChange={(e) => setStartClock(e.target.value)}
+                  className="shrink-0 rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10 disabled:opacity-40"
+                />
               </div>
             </label>
             <label className="mt-2 block text-[11px] text-gray-400">
@@ -1084,13 +1411,18 @@ export default function PredictView({
                   onChange={(e) => setEndDate(e.target.value)}
                   className="satpass-date w-full rounded bg-gray-900 px-2 py-1.5 text-sm outline-none ring-1 ring-white/10"
                 />
-                <span className="shrink-0 rounded bg-white/5 px-2 py-1.5 text-[11px] text-gray-300 ring-1 ring-white/10">
-                  11:59 PM
-                </span>
+                <input
+                  type="time"
+                  aria-label="End time"
+                  value={endClock}
+                  disabled={!endDate}
+                  onChange={(e) => setEndClock(e.target.value)}
+                  className="shrink-0 rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10 disabled:opacity-40"
+                />
               </div>
             </label>
             <p className="mt-1 text-[10px] text-gray-500">
-              Choose the date(s). Start is always 12:00 AM and end is always 11:59 PM in the selected time zone.
+              Set the clock as well as the date. Times use the selected time zone. Today fills 12:00 AM through 11:59 PM.
             </p>
             <div className="mt-2 flex flex-wrap gap-1">
               <button
@@ -1111,11 +1443,11 @@ export default function PredictView({
                       setError('Select a start date first, or click Today.');
                       return;
                     }
-                    const s = dateFromLocalInput(`${startDate}T00:00`, timeZone);
+                    const s = dateFromLocalInput(`${startDate}T${startClock}`, timeZone);
                     const endAt = new Date(s.getTime() + d * 86400000);
                     const endDay = calendarDayRange(timeZone, endAt);
-                    setStartLocal(`${startDate}T00:00`);
-                    setEndLocal(endDay.end);
+                    setStartLocal(`${startDate}T${startClock}`);
+                    setEndLocal(`${endDay.end.slice(0, 10)}T${endClock}`);
                     setError('');
                   }}
                   className="rounded bg-white/5 px-2 py-0.5 text-[11px] ring-1 ring-white/10 hover:bg-white/10"
@@ -1148,6 +1480,39 @@ export default function PredictView({
                 'No dates selected yet.'
               )}
             </p>
+            <div className="mt-3 rounded bg-black/30 p-2 ring-1 ring-white/10">
+              <label className="flex items-start gap-2 text-[11px] text-gray-200">
+                <input
+                  type="checkbox"
+                  checked={agile}
+                  onChange={() => setAgile((v) => !v)}
+                  className="mt-0.5 accent-cyan-500"
+                />
+                <span>Sensor can look left or right of nadir</span>
+              </label>
+              <p className="mt-1 text-[10px] leading-relaxed text-gray-500">
+                {agile
+                  ? 'Checked: the look angle is taken from the published sensor data for each satellite. There is no degree box. The area must sit on that side of the track, inside that published roll plus the swath, and above the minimum elevation. A satellite with no published angle stays looking straight down.'
+                  : 'Off: every sensor is fixed looking straight down. A pass counts only when the nadir swath covers the area.'}
+              </p>
+              {agile ? (
+                <ul className="mt-2 space-y-0.5 text-[10px] text-cyan-100">
+                  {sats.length === 0 ? (
+                    <li className="text-gray-500">Add a satellite. Its published roll is applied automatically.</li>
+                  ) : (
+                    sats.map((sat) => {
+                      const deg = knownSensor(sat.name, sat.noradId ?? noradFromLine1(sat.line1))?.maxOffNadirDeg;
+                      return (
+                        <li key={sat.id}>
+                          {sat.name}
+                          {deg != null ? ` · ±${deg}° published` : ' · no published roll, stays straight down'}
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
+              ) : null}
+            </div>
             <label className="mt-2 block text-[11px] text-gray-400">
               Track time-label interval
               <select
@@ -1237,7 +1602,7 @@ export default function PredictView({
           </button>
           <button
             onClick={() => void exportMap()}
-            disabled={mapExporting || !target}
+            disabled={mapExporting || !targets.length}
             className="inline-flex items-center gap-1 rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-40"
           >
             <ImageDown className="h-3.5 w-3.5" />
@@ -1247,11 +1612,17 @@ export default function PredictView({
         </div>
         <div className="relative z-0 min-h-0 flex-1">
           {view === 'report' ? (
-            <PredictReport passes={result?.passes || []} timeZone={timeZone} />
+            <PredictReport
+              passes={result?.passes || []}
+              timeZone={timeZone}
+              areas={areasForRole(targets, savedAreas, 'compute').map((item) => item.name)}
+            />
           ) : (
             <>
               <PredictMap
-                target={target}
+                targets={areasForRole(targets, savedAreas, 'map')}
+                notes={notes}
+                onNotes={onNotes}
                 result={result}
                 hiddenSats={hiddenSats}
                 hiddenPasses={hiddenPasses}
@@ -1262,7 +1633,8 @@ export default function PredictView({
                 onAoiDrawn={applyDrawnAoi}
                 onAoiCancel={() => setAoiDraw('off')}
                 showTarget={showTarget}
-                showFootprints={showFootprints}
+                swathOn={swathOn}
+                timeHidden={timeHidden}
                 timeZone={timeZone}
                 aoiPassesOnly={aoiPassesOnly}
                 onCursor={setCursor}
@@ -1308,12 +1680,18 @@ export default function PredictView({
                 <label className="flex items-center gap-1.5 text-gray-300">
                   <input
                     type="checkbox"
-                    checked={showFootprints}
-                    onChange={() => setShowFootprints((v) => !v)}
+                    checked={sats.length > 0 && sats.every((sat) => swathOn.has(sat.id))}
+                    onChange={() => {
+                      const allOn = sats.length > 0 && sats.every((sat) => swathOn.has(sat.id));
+                      setSwathOn(allOn ? new Set() : new Set(sats.map((sat) => sat.id)));
+                    }}
                     className="accent-cyan-500"
                   />
-                  Pass footprints
+                  Swaths
                 </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  Off shows each pass as one line. On draws that satellite’s swath corridor.
+                </p>
                 <label className="flex items-center gap-1.5 text-gray-300">
                   <input
                     type="checkbox"
@@ -1324,8 +1702,20 @@ export default function PredictView({
                   Time labels
                 </label>
                 <p className="pt-1 font-semibold uppercase tracking-wide text-gray-300">Satellites</p>
-                {sats.map((s) => {
-                  const satPasses = (result?.passes || []).filter((p) => p.satelliteId === s.id);
+                {[...sats]
+                  .map((sat, index) => ({
+                    sat,
+                    index,
+                    duration: (result?.passes || [])
+                      .filter((pass) => pass.satelliteId === sat.id)
+                      .reduce((sum, pass) => sum + pass.durationSec, 0),
+                  }))
+                  .sort((a, b) => b.duration - a.duration || a.index - b.index)
+                  .map(({ sat: s }) => {
+                  const satPasses = (result?.passes || [])
+                    .filter((p) => p.satelliteId === s.id)
+                    .sort((a, b) => b.durationSec - a.durationSec || a.startUtc.localeCompare(b.startUtc));
+                  const totalSec = satPasses.reduce((sum, pass) => sum + pass.durationSec, 0);
                   return (
                     <div key={s.id} className="space-y-0.5">
                       <label className="flex items-center gap-1.5 text-gray-200">
@@ -1342,12 +1732,55 @@ export default function PredictView({
                           }}
                           className="accent-cyan-500"
                         />
-                        <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
-                        <span className="truncate">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: s.color }} />
+                        <span className="min-w-0 flex-1 truncate">
                           {s.name} — {s.kind === 'sar' ? 'SAR' : 'Optical'}
                         </span>
+                        {satPasses.length > 0 ? (
+                          <span className="shrink-0 font-medium text-cyan-200">{durationLabel(totalSec)}</span>
+                        ) : null}
                       </label>
-                      {satPasses.map((p) => (
+                      <div className="ml-5 flex gap-3 text-[10px] text-gray-400">
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={showLabels && !timeHidden.has(s.id)}
+                            onChange={() => {
+                              setShowLabels(true);
+                              setTimeHidden((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(s.id)) next.delete(s.id);
+                                else next.add(s.id);
+                                return next;
+                              });
+                            }}
+                            className="accent-cyan-500"
+                          />
+                          Time
+                        </label>
+                        <label className="inline-flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={swathOn.has(s.id)}
+                            onChange={() => {
+                              setSwathOn((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(s.id)) next.delete(s.id);
+                                else next.add(s.id);
+                                return next;
+                              });
+                            }}
+                            className="accent-cyan-500"
+                          />
+                          Swath
+                        </label>
+                      </div>
+                      {satPasses.map((p) => {
+                        const halfDay = spansAmAndPm(
+                          satPasses.map((pass) => Date.parse(pass.startUtc)),
+                          timeZone,
+                        );
+                        return (
                         <label key={p.passId} className="ml-5 flex items-start gap-1.5 text-[10px] text-gray-400">
                           <input
                             type="checkbox"
@@ -1362,27 +1795,24 @@ export default function PredictView({
                             }}
                             className="mt-0.5 accent-cyan-500"
                           />
-                          <span>
-                            <span className="font-mono text-gray-300">P{String(p.passNumber).padStart(3, '0')}</span>
-                            {' — '}
-                            {p.passDateUtc}
-                            {' — '}
-                            {new Intl.DateTimeFormat('en-GB', {
-                              timeZone,
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            }).format(new Date(p.startUtc))}
-                            –
-                            {new Intl.DateTimeFormat('en-GB', {
-                              timeZone,
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            }).format(new Date(p.endUtc))}
+                          <span className="min-w-0 flex-1 leading-tight">
+                            <span className="flex items-baseline justify-between gap-2">
+                              <span>
+                                <span
+                                  className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
+                                  style={{ background: passPaintColor(p.passId, p.satelliteId) }}
+                                />
+                                <span className="font-mono text-gray-300">P{String(p.passNumber).padStart(3, '0')}</span>
+                              </span>
+                              <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
+                            </span>
+                            <span className="block pl-2.5 text-gray-500">
+                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay)}
+                            </span>
                           </span>
                         </label>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })}

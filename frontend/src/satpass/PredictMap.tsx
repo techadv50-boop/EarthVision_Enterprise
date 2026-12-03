@@ -2,23 +2,69 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
+import MapGrid from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
-import type { PassRow, PredictResult, PredictTarget } from './predict/types';
-import { formatPassPopup, leafletDashArray } from './predict/catalog';
+import MapNotesLayer, { type MapNote } from './mapNotes';
+import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from './predict/types';
+import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/catalog';
 import { durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon';
 
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] || ch);
+}
+
+function ringCenter(coords: number[][]): [number, number] | null {
+  let lon = 0;
+  let lat = 0;
+  let count = 0;
+  coords.forEach(([x, y], index) => {
+    const closing = index === coords.length - 1 && x === coords[0]?.[0] && y === coords[0]?.[1];
+    if (closing || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    lon += x;
+    lat += y;
+    count += 1;
+  });
+  return count ? [lat / count, lon / count] : null;
+}
+
+/** [lat, lon] inside the area, where its text is drawn. */
+function areaLabelPoint(geometry: GeoJSON.Geometry): [number, number] | null {
+  if (geometry.type === 'Point') return [geometry.coordinates[1], geometry.coordinates[0]];
+  if (geometry.type === 'LineString') return ringCenter(geometry.coordinates);
+  if (geometry.type === 'Polygon') return ringCenter(geometry.coordinates[0] || []);
+  if (geometry.type === 'MultiPolygon') return ringCenter(geometry.coordinates[0]?.[0] || []);
+  if (geometry.type === 'GeometryCollection') {
+    for (const part of geometry.geometries) {
+      const at = areaLabelPoint(part);
+      if (at) return at;
+    }
+  }
+  return null;
+}
+
+function areaTextIcon(text: string, color: string) {
+  return L.divIcon({
+    className: '',
+    iconSize: [0, 0],
+    html: `<div style="transform:translate(-50%,-50%);white-space:nowrap;pointer-events:none;color:#f8fafc;font:600 12px Inter,sans-serif;background:rgba(11,22,34,.88);border:1px solid ${color};border-radius:4px;padding:1px 6px">${escapeHtml(text)}</div>`,
+  });
+}
+
 interface Props {
-  target: PredictTarget | null;
+  targets?: PredictTarget[];
   result: PredictResult | null;
   hiddenSats: Set<string>;
   hiddenPasses: Set<string>;
   showLabels: boolean;
   showTarget: boolean;
-  showFootprints: boolean;
+  /** Satellite ids whose swath corridor is drawn. Empty shows the ground track only. */
+  swathOn?: Set<string>;
+  /** Satellite ids whose clock labels are hidden. */
+  timeHidden?: Set<string>;
   timeZone: string;
   aoiDraw?: AoiDrawMode;
   bufferKm?: number;
@@ -32,6 +78,8 @@ interface Props {
   onCursor?: (text: string) => void;
   onAoiDrawn?: (target: PredictTarget) => void;
   onAoiCancel?: () => void;
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
   /** Add-on. Off keeps the full pole-to-pole ground track. */
   aoiPassesOnly?: boolean;
 }
@@ -44,8 +92,8 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
-function timeIcon(text: string, color: string, side: 'left' | 'right') {
-  const shift = side === 'left' ? 'translate(-108%,-50%)' : 'translate(8%,-50%)';
+function timeIcon(text: string, color: string, side: 'left' | 'right', yOffset = 0) {
+  const shift = side === 'left' ? `translate(-108%,calc(-50% + ${yOffset}px))` : `translate(8%,calc(-50% + ${yOffset}px))`;
   return L.divIcon({
     className: '',
     iconSize: [0, 0],
@@ -79,13 +127,14 @@ function popupHtml(pass: PassRow | undefined, timeZone: string, fallback: string
 }
 
 export default function PredictMap({
-  target,
+  targets = [],
   result,
   hiddenSats,
   hiddenPasses,
   showLabels,
   showTarget,
-  showFootprints,
+  swathOn,
+  timeHidden,
   timeZone,
   aoiDraw = 'off',
   bufferKm = 20,
@@ -100,6 +149,8 @@ export default function PredictMap({
   onAoiDrawn,
   onAoiCancel,
   aoiPassesOnly = false,
+  notes = [],
+  onNotes,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -173,7 +224,7 @@ export default function PredictMap({
         pane: 'overlayPane',
         style: (feat) => {
           const name = String((feat?.properties as { name?: string } | null)?.name || '');
-          const on = Boolean(target && name && name === target.name);
+          const on = Boolean(name && targets.some((area) => area.name === name));
           return {
             color: on ? '#fbbf24' : '#67e8f9',
             weight: on ? 2.5 : 1,
@@ -221,53 +272,72 @@ export default function PredictMap({
       overlay.addLayer(lib);
     }
 
-    if (target && showTarget) {
-      const layer = L.geoJSON(target.geometry as GeoJSON.GeoJsonObject, {
-        pane: 'overlayPane',
-        pointToLayer: (_f, latlng) =>
-          L.circleMarker(latlng, {
-            pane: 'overlayPane',
-            radius: 7,
-            color: '#fbbf24',
-            fillColor: '#fbbf24',
-            fillOpacity: 0.9,
-            weight: 2,
-          }),
-        style: {
-          color: '#fbbf24',
-          weight: 3,
-          fillColor: '#fbbf24',
-          fillOpacity: 0.35,
-        },
-      }).bindTooltip(target.name, { sticky: true, permanent: true, direction: 'top', offset: [0, -8] });
-      overlay.addLayer(layer);
+    if (showTarget) {
+      targets.forEach((area, index) => {
+        const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
+        const weight = area.weight ?? 3;
+        const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject, {
+          pane: 'overlayPane',
+          pointToLayer: (_f, latlng) =>
+            L.circleMarker(latlng, {
+              pane: 'overlayPane',
+              radius: 7,
+              color,
+              fillColor: color,
+              fillOpacity: 0.9,
+              weight,
+            }),
+          style: {
+            color,
+            weight,
+            fillColor: color,
+            fillOpacity: 0.28,
+          },
+        });
+        overlay.addLayer(layer);
+        const at = area.name.trim() ? areaLabelPoint(area.geometry) : null;
+        if (at) {
+          overlay.addLayer(
+            L.marker(at, {
+              pane: 'markerPane',
+              interactive: false,
+              keyboard: false,
+              icon: areaTextIcon(area.name, color),
+            }),
+          );
+        }
+      });
     }
 
     const visibleTracks = (result?.tracks || [])
       .filter((tr) => !hiddenSats.has(tr.satelliteId) && !hiddenPasses.has(tr.passId))
       .map((tr) => trackAsDisplayed(tr, aoiPassesOnly));
-    const labeledPassId = visibleTracks[0]?.passId;
 
     const pinPass = (passId: string) => (ev: L.LeafletEvent) => {
       L.DomEvent.stopPropagation(ev);
       setPinnedPassId(passId);
     };
 
-    for (const track of visibleTracks) {
+    visibleTracks.forEach((track, index) => {
       const pass = passById.get(track.passId);
       const dash = leafletDashArray(track.dash);
       const selected = track.passId === pinnedPassId;
       const fillOpacity = 0.22 + ((pass?.passNumber ?? 1) % 3) * 0.06;
       const trackOpacity = pass?.imagingEligible === false ? 0.55 : 0.95;
 
-      if (showFootprints && track.footprint) {
+      const paint = passPaintColor(track.passId, track.satelliteId);
+      const slot = index % 6;
+      const side = slot % 2 === 0 ? 'right' : 'left';
+      const yOffset = (Math.floor(slot / 2) - 1) * 16;
+
+      if (swathOn?.has(track.satelliteId) && track.footprint) {
         const poly = L.geoJSON(track.footprint as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           style: {
-            color: track.color,
+            color: paint,
             weight: selected ? 3 : 2,
             dashArray: dash,
-            fillColor: track.color,
+            fillColor: paint,
             fillOpacity: selected ? Math.min(0.45, fillOpacity + 0.12) : fillOpacity,
           },
         });
@@ -281,7 +351,7 @@ export default function PredictMap({
           seg.map((p) => L.latLng(p.lat, p.lon)),
           {
             pane: 'overlayPane',
-            color: track.color,
+            color: paint,
             weight: selected ? 5 : 2.5,
             opacity: trackOpacity,
             dashArray: dash,
@@ -291,40 +361,41 @@ export default function PredictMap({
         overlay.addLayer(line);
       }
 
-      if (showLabels && track.passId === labeledPassId) {
+      if (showLabels && !timeHidden?.has(track.satelliteId)) {
+        const tag = pass ? `P${pass.passNumber} ` : '';
         for (const lab of track.labels) {
           overlay.addLayer(
             L.marker([lab.lat, lab.lon], {
               pane: 'markerPane',
               interactive: false,
-              icon: timeIcon(`${lab.text}`, track.color, 'right'),
+              icon: timeIcon(`${tag}${lab.text}`, paint, side, yOffset),
             }),
           );
         }
       }
-    }
+    });
 
-    const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${target?.kind}:${target?.name}:${target?.lat}:${target?.lon}:${target?.bufferKm ?? ''}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
-    if (target && fitKey !== fittedKeyRef.current) {
+    const anchor = targets[0];
+    const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${targets.map((area) => `${area.name}:${area.lat}:${area.lon}:${area.bufferKm ?? ''}`).join('|')}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
+    if (anchor && fitKey !== fittedKeyRef.current) {
       const pts: L.LatLng[] = [];
-      const gb = L.geoJSON(target.geometry as GeoJSON.GeoJsonObject).getBounds();
-      if (gb.isValid()) {
-        pts.push(gb.getSouthWest(), gb.getNorthEast());
-      } else {
-        pts.push(L.latLng(target.lat, target.lon));
+      for (const area of targets) {
+        const gb = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
+        if (gb.isValid()) pts.push(gb.getSouthWest(), gb.getNorthEast());
+        else pts.push(L.latLng(area.lat, area.lon));
       }
       for (const track of visibleTracks) {
         for (const s of track.samples) {
           if (Math.abs(s.lat) > 78) continue;
           let lon = s.lon;
-          let d = lon - target.lon;
+          let d = lon - anchor.lon;
           while (d > 180) {
             lon -= 360;
-            d = lon - target.lon;
+            d = lon - anchor.lon;
           }
           while (d < -180) {
             lon += 360;
-            d = lon - target.lon;
+            d = lon - anchor.lon;
           }
           if (Math.abs(d) > 42) continue;
           pts.push(L.latLng(s.lat, lon));
@@ -335,8 +406,8 @@ export default function PredictMap({
         const bounds =
           hasTrack && !aoiPassesOnly
             ? L.latLngBounds(
-                [85, Math.min(...pts.map((p) => p.lng), target.lon) - 6],
-                [-85, Math.max(...pts.map((p) => p.lng), target.lon) + 6],
+                [85, Math.min(...pts.map((p) => p.lng), anchor.lon) - 6],
+                [-85, Math.max(...pts.map((p) => p.lng), anchor.lon) + 6],
               )
             : L.latLngBounds(pts);
         const maxZoom = hasTrack && !aoiPassesOnly ? 3 : 8;
@@ -361,13 +432,14 @@ export default function PredictMap({
       if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
     }
   }, [
-    target,
+    targets,
     result,
     hiddenSats,
     hiddenPasses,
     showLabels,
     showTarget,
-    showFootprints,
+    swathOn,
+    timeHidden,
     timeZone,
     leafletMap,
     libraryGeojson,
@@ -470,6 +542,8 @@ export default function PredictMap({
     <>
       <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
       <MapMeasureTools map={leafletMap} disabled={drawing} />
+      <MapGrid map={leafletMap} />
+      <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} suspended={drawing} />
       {drawing ? (
         <div className="pointer-events-auto absolute bottom-3 left-1/2 z-[1100] flex -translate-x-1/2 items-center gap-2 rounded bg-gray-950/90 px-3 py-1.5 text-[11px] text-amber-200 ring-1 ring-amber-500/40">
           <span>
@@ -497,7 +571,7 @@ export default function PredictMap({
       ) : null}
       {pinnedPass ? (
         <div
-          className="pointer-events-auto absolute bottom-3 left-3 z-[1000] max-h-[min(70%,28rem)] w-72 overflow-y-auto rounded bg-gray-950/95 p-2.5 text-gray-100 shadow-lg ring-1 ring-cyan-500/50"
+          className="pointer-events-auto absolute bottom-3 right-3 z-[1000] max-h-[min(70%,28rem)] w-72 overflow-y-auto rounded bg-gray-950/95 p-2.5 text-gray-100 shadow-lg ring-1 ring-cyan-500/50"
           dangerouslySetInnerHTML={{ __html: popupHtml(pinnedPass, timeZone, pinnedPass.passId) }}
         />
       ) : null}

@@ -188,13 +188,21 @@ async function readIdb(): Promise<{ at: number; text: string } | null> {
   }
 }
 
-async function readSnapshot(): Promise<ActiveSat[] | null> {
+async function catalogText(bytes: Uint8Array): Promise<string | null> {
+  const gzip = bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (!gzip) return new TextDecoder().decode(bytes);
   if (typeof DecompressionStream === 'undefined') return null;
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+
+async function readSnapshot(): Promise<ActiveSat[] | null> {
   try {
     const resp = await fetch('/catalog/active.tle.gz');
-    if (!resp.ok || !resp.body) return null;
-    const text = await new Response(resp.body.pipeThrough(new DecompressionStream('gzip'))).text();
-    if (!text.trim() || isCelestrakStub(text)) return null;
+    if (!resp.ok) return null;
+    // The file is gzipped. A server that also sets Content-Encoding: gzip
+    // has already unpacked it, so the body is plain TLE text.
+    const text = await catalogText(new Uint8Array(await resp.arrayBuffer()));
+    if (!text?.trim() || isCelestrakStub(text)) return null;
     const sats = parseTleCatalog(text);
     return sats.length ? sats : null;
   } catch {

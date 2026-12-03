@@ -31,6 +31,8 @@ export const DEFAULT_SENSOR: SensorParams = {
   minElevationDeg: 10,
 };
 
+export const AOI_COLORS = ['#fbbf24', '#38bdf8', '#f472b6', '#a3e635', '#c084fc', '#fb7185'];
+
 export interface PredictTarget {
   kind: 'point' | 'area';
   name: string;
@@ -42,6 +44,10 @@ export interface PredictTarget {
   /** Geodesic buffer applied around a place/point, if any. */
   bufferKm?: number;
   source?: 'place' | 'coordinates' | 'upload' | 'map' | 'layer';
+  /** Outline color chosen after the area was drawn. */
+  color?: string;
+  /** Outline thickness in pixels, chosen after the area was drawn. */
+  weight?: number;
 }
 
 export type SensorSource = 'catalog' | 'fallback' | 'none';
@@ -122,6 +128,15 @@ export interface PredictResult {
   tracks: SatelliteTrack[];
 }
 
+/** How far the sensor may roll off straight-down, in degrees. */
+export interface SensorAgility {
+  enabled: boolean;
+  /** Degrees the sensor can look to the left of the ground track. */
+  leftDeg: number;
+  /** Degrees the sensor can look to the right of the ground track. */
+  rightDeg: number;
+}
+
 export interface ComputeOptions {
   startUtc: Date;
   endUtc: Date;
@@ -130,4 +145,6 @@ export interface ComputeOptions {
   /** Emergency fallback for satellites with no catalog parameters. */
   fallbackSensor?: SensorParams;
   allowFallback?: boolean;
+  /** Off when the sensor is fixed at nadir. On, a pass may use the left or right roll. */
+  agility?: SensorAgility;
 }

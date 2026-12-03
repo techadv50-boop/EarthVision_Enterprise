@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import WatchMap, { type WatchLayer, type WatchTrackLine, type WatchTrackMotion } from './WatchMap';
+import type { MapNote } from './mapNotes';
 import { getState, groundTrack, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { bearingDeg, corridorPolygon } from './predict/footprint';
@@ -97,7 +98,13 @@ const RELATION_LABEL: Record<WatchRelation, string> = {
   'in-view': 'Above the horizon',
 };
 
-export default function WatchView() {
+export default function WatchView({
+  notes = [],
+  onNotes,
+}: {
+  notes?: MapNote[];
+  onNotes?: (notes: MapNote[]) => void;
+}) {
   const [level, setLevel] = useState<BoundaryLevel>(1);
   const [countries, setCountries] = useState<GeoJSON.FeatureCollection | null>(null);
   const [packs, setPacks] = useState<Record<string, CountryPack>>({});
@@ -870,6 +877,8 @@ export default function WatchView() {
           onHighlight={chooseHighlight}
           showNational={showNational}
           scanning={scanning}
+          notes={notes}
+          onNotes={onNotes}
         />
       </div>
     </div>

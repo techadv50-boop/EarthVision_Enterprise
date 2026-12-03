@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Satellite,
@@ -19,6 +19,8 @@ import SatPassUsersModal from './SatPassUsersModal';
 import SatPassLayersModal from './SatPassLayersModal';
 import PredictView from './PredictView';
 import WatchView from './WatchView';
+import HistoryView from './HistoryView';
+import { hydrateFixedEventAreas, loadFixedEventAreas, storeFixedEventAreas, type MapNote } from './mapNotes';
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
@@ -89,7 +91,37 @@ function parseTleBlock(text: string): { name: string | null; line1: string; line
 }
 
 export default function SatPassPage() {
-  const [mode, setMode] = useState<'track' | 'predict' | 'watch'>('predict');
+  const [mode, setMode] = useState<'track' | 'predict' | 'watch' | 'history'>('predict');
+  const [notes, setNotes] = useState<MapNote[]>(() => loadFixedEventAreas());
+  const notesRef = useRef(notes);
+  const notesReady = useRef(false);
+  const hydratedNotes = useRef<string | null>(null);
+  notesRef.current = notes;
+  useEffect(() => {
+    let cancel = false;
+    const snapshot = notesRef.current.map((note) => note.id).join('|');
+    hydrateFixedEventAreas().then((areas) => {
+      if (cancel) return;
+      notesReady.current = true;
+      hydratedNotes.current = JSON.stringify(areas);
+      const current = notesRef.current;
+      const untouched = current.map((note) => note.id).join('|') === snapshot;
+      if (untouched) setNotes(areas);
+      else storeFixedEventAreas(current);
+    });
+    return () => {
+      cancel = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!notesReady.current) return;
+    const fixed = notes.filter((note) => note.fixed && note.geometry.type === 'Polygon');
+    if (hydratedNotes.current != null && JSON.stringify(fixed) === hydratedNotes.current) {
+      hydratedNotes.current = null;
+      return;
+    }
+    storeFixedEventAreas(notes);
+  }, [notes]);
   const [sats, setSats] = useState<TrackedSat[]>([]);
   const [states, setStates] = useState<Record<number, SatState>>({});
   const [focusId, setFocusId] = useState<number | null>(null);
@@ -248,7 +280,7 @@ export default function SatPassPage() {
     }
   };
 
-  const tabBtn = (id: 'track' | 'predict' | 'watch', label: string) => (
+  const tabBtn = (id: 'track' | 'predict' | 'watch' | 'history', label: string) => (
     <button
       onClick={() => setMode(id)}
       className={`whitespace-nowrap rounded px-2.5 py-1.5 text-[13px] font-medium ${
@@ -270,13 +302,16 @@ export default function SatPassPage() {
           {tabBtn('track', 'Track')}
           {tabBtn('predict', 'Predict')}
           {tabBtn('watch', 'Who is overhead')}
+          {tabBtn('history', 'History')}
         </nav>
         <p className="hidden truncate text-[11px] text-gray-500 lg:block">
           {mode === 'predict'
             ? 'When will this satellite pass over a location or area?'
             : mode === 'watch'
               ? 'Which active satellites are overhead a selected country right now?'
-              : 'satpass.xdgen.com · live satellite tracker'}
+              : mode === 'history'
+                ? 'When do Pakistani and Indian satellites cross an area through the day?'
+                : 'satpass.xdgen.com · live satellite tracker'}
         </p>
         <div className="ml-auto flex items-center gap-1">
           {admin && (
@@ -311,9 +346,17 @@ export default function SatPassPage() {
       </header>
 
       {mode === 'predict' ? (
-        <PredictView key={user?.id ?? 'predict'} trackedSats={sats} layersEpoch={layersEpoch} />
+        <PredictView
+          key={user?.id ?? 'predict'}
+          trackedSats={sats}
+          layersEpoch={layersEpoch}
+          notes={notes}
+          onNotes={setNotes}
+        />
       ) : mode === 'watch' ? (
-        <WatchView />
+        <WatchView notes={notes} onNotes={setNotes} />
+      ) : mode === 'history' ? (
+        <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Control panel (sidebar) */}
@@ -545,6 +588,8 @@ export default function SatPassPage() {
           onStates={handleStates}
           focusId={focusId}
           showVisibility={showVisibility}
+          notes={notes}
+          onNotes={setNotes}
         />
       </div>
         </div>
