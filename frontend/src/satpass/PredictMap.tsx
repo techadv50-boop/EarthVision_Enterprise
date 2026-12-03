@@ -3,14 +3,14 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
 import MapGrid, { CursorReadout } from './mapGrid';
-import { placeCallout } from './timeCallouts';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
 import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from './predict/types';
 import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/catalog';
-import { durationLabel, formatInZone, formatUtc } from './predict/time';
+import { clockInZone, durationLabel, formatInZone, formatUtc, spansAmAndPm } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
+import { nameClearOfArea, planPassLabels, trackHeadingDeg } from './passLabels';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
 
@@ -126,26 +126,23 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
-function timeIcon(text: string, color: string, dx: number, dy: number) {
+function timeIcon(text: string, color: string) {
   const safe = escapeHtml(text);
-  const len = Math.hypot(dx, dy) || 1;
-  const ux = dx / len;
-  const uy = dy / len;
-  const reach = Math.max(0, len - 12);
-  const hx = ux * reach;
-  const hy = uy * reach;
-  const ex = ux * (reach + 7);
-  const ey = uy * (reach + 7);
-  const px = -uy * 3.4;
-  const py = ux * 3.4;
-  const leader =
-    len > 20
-      ? `<svg style="position:absolute;left:0;top:0;overflow:visible;pointer-events:none" width="1" height="1"><line x1="0" y1="0" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}" stroke="${color}" stroke-width="1.25"/><polygon points="${ex.toFixed(1)},${ey.toFixed(1)} ${(hx + px).toFixed(1)},${(hy + py).toFixed(1)} ${(hx - px).toFixed(1)},${(hy - py).toFixed(1)}" fill="${color}"/></svg>`
-      : '';
   return L.divIcon({
     className: '',
-    iconSize: [0, 0],
-    html: `<div style="position:absolute;left:0;top:0;pointer-events:none">${leader}<div style="position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:${color};border:1px solid #041018"></div><div style="position:absolute;left:${dx.toFixed(1)}px;top:${dy.toFixed(1)}px;transform:translate(-50%,-50%);white-space:nowrap;color:${color};font:600 10px Inter,sans-serif;background:rgba(7,12,18,.94);padding:2px 7px;border-radius:11px;border:1px solid ${color};box-shadow:0 1px 3px #000">${safe}</div></div>`,
+    iconSize: [64, 16],
+    iconAnchor: [32, 16],
+    html: `<div style="width:64px;height:16px;display:flex;align-items:flex-end;justify-content:center;cursor:grab;color:${color};font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap">${safe}</div>`,
+  });
+}
+
+function trackNameIcon(text: string, angle: number) {
+  const safe = escapeHtml(text);
+  return L.divIcon({
+    className: '',
+    iconSize: [160, 18],
+    iconAnchor: [80, 9],
+    html: `<div style="width:160px;height:18px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:#f8fafc;font:700 12px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -216,6 +213,7 @@ export default function PredictMap({
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
   const [labelEpoch, setLabelEpoch] = useState(0);
+  const draggedLabels = useRef(new Map<string, { lat: number; lon: number }>());
   const pinnedPass = (result?.passes || []).find((p) => p.passId === pinnedPassId) ?? null;
   useEffect(() => {
     if (pinnedPassId && !result?.passes.some((p) => p.passId === pinnedPassId)) setPinnedPassId(null);
@@ -358,16 +356,16 @@ export default function PredictMap({
       });
     }
 
-    const visibleTracks = (result?.tracks || [])
-      .filter((tr) => !hiddenSats.has(tr.satelliteId) && !hiddenPasses.has(tr.passId))
-      .map((tr) => trackAsDisplayed(tr, aoiPassesOnly));
+    const sourceTracks = (result?.tracks || []).filter(
+      (tr) => !hiddenSats.has(tr.satelliteId) && !hiddenPasses.has(tr.passId),
+    );
+    const visibleTracks = sourceTracks.map((tr) => trackAsDisplayed(tr, aoiPassesOnly));
 
     const pinPass = (passId: string) => (ev: L.LeafletEvent) => {
       L.DomEvent.stopPropagation(ev);
       setPinnedPassId(passId);
     };
 
-    const pendingLabels: { lat: number; lon: number; text: string; color: string }[] = [];
     visibleTracks.forEach((track) => {
       const pass = passById.get(track.passId);
       const dash = leafletDashArray(track.dash);
@@ -407,34 +405,60 @@ export default function PredictMap({
         line.on('click', pinPass(track.passId));
         overlay.addLayer(line);
       }
-
-      if (showLabels && !timeHidden?.has(track.satelliteId)) {
-        const tag = pass ? `${pass.satelliteName} P${pass.passNumber} ` : '';
-        for (const lab of track.labels) {
-          pendingLabels.push({
-            lat: lab.lat,
-            lon: lab.lon,
-            text: `${tag}${lab.text}`,
-            color: paint,
-          });
-        }
-      }
     });
 
-    const placed: { x: number; y: number; w: number; h: number }[] = [];
-    const view = map.getSize();
-    pendingLabels.forEach((lab, index) => {
-      const anchor = map.latLngToContainerPoint([lab.lat, lab.lon]);
-      const spot = placeCallout(anchor, lab.text, placed, { w: view.x, h: view.y }, index);
-      placed.push(spot.box);
-      overlay.addLayer(
-        L.marker([lab.lat, lab.lon], {
+    if (showLabels) {
+      const origin = map.latLngToContainerPoint([0, 0]);
+      const oneDeg = map.latLngToContainerPoint([0, 1]);
+      const pxPerDeg = Math.hypot(oneDeg.x - origin.x, oneDeg.y - origin.y) || 1;
+      const addDragLabel = (key: string, lat: number, lon: number, icon: L.DivIcon) => {
+        const saved = draggedLabels.current.get(key);
+        const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
           pane: 'markerPane',
-          interactive: false,
-          icon: timeIcon(lab.text, lab.color, spot.dx, spot.dy),
-        }),
-      );
-    });
+          draggable: true,
+          autoPan: true,
+          icon,
+          zIndexOffset: 800,
+        });
+        marker.on('dragend', () => {
+          const at = marker.getLatLng();
+          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng });
+        });
+        overlay.addLayer(marker);
+      };
+      sourceTracks.forEach((track) => {
+        if (timeHidden?.has(track.satelliteId)) return;
+        const pass = passById.get(track.passId);
+        const plan = planPassLabels(track.samples, track.aoiSamples, targets);
+        if (!plan) return;
+        const paint = passPaintColor(track.passId, track.satelliteId);
+        const meridiem = spansAmAndPm(
+          (result?.passes || [])
+            .filter((item) => item.satelliteId === track.satelliteId)
+            .map((item) => Date.parse(item.startUtc)),
+          timeZone,
+        );
+        const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
+        const shifted = nameClearOfArea(plan.nameAt, plan.nameNear, name.length * 7.2, pxPerDeg);
+        const heading =
+          plan.nameAt.utcMs <= plan.nameNear.utcMs
+            ? trackHeadingDeg(plan.nameAt, plan.nameNear)
+            : trackHeadingDeg(plan.nameNear, plan.nameAt);
+        addDragLabel(`${track.passId}:name`, shifted.lat, shifted.lon, trackNameIcon(name, heading));
+        addDragLabel(
+          `${track.passId}:enter`,
+          plan.enter.lat,
+          plan.enter.lon,
+          timeIcon(clockInZone(plan.enter.utcMs, timeZone, meridiem), paint),
+        );
+        addDragLabel(
+          `${track.passId}:leave`,
+          plan.leave.lat,
+          plan.leave.lon,
+          timeIcon(clockInZone(plan.leave.utcMs, timeZone, meridiem), paint),
+        );
+      });
+    }
 
     const anchor = targets[0];
     const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${targets.map((area) => `${area.name}:${area.lat}:${area.lon}:${area.bufferKm ?? ''}`).join('|')}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
