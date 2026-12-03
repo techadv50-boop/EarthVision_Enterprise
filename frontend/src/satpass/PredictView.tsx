@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -16,7 +16,7 @@ import { NOTE_WEIGHTS, type MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
-import { areasForRole, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
+import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
@@ -141,6 +141,8 @@ export default function PredictView({
   const [swathOn, setSwathOn] = useState<Set<string>>(new Set());
   const [timeHidden, setTimeHidden] = useState<Set<string>>(new Set());
   const [savedAreas, setSavedAreas] = useState<SavedArea[]>(() => loadSavedAreas());
+  const savedAreasRef = useRef(savedAreas);
+  savedAreasRef.current = savedAreas;
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
@@ -518,10 +520,23 @@ export default function PredictView({
   };
 
   useEffect(() => {
-    const saved = loadSavedAreas();
-    setSavedAreas(saved);
-    const initial = saved.filter((area) => area.visible || area.compute).map((area) => area.target);
-    if (initial.length) setTargets(initial);
+    let cancel = false;
+    const snapshot = savedAreasRef.current.map((area) => `${area.id}:${area.visible}:${area.compute}`).join('|');
+    hydrateSavedAreas().then((saved) => {
+      if (cancel) return;
+      const current = savedAreasRef.current;
+      const untouched = current.map((area) => `${area.id}:${area.visible}:${area.compute}`).join('|') === snapshot;
+      const next = untouched ? saved : current;
+      if (untouched) setSavedAreas(saved);
+      else storeSavedAreas(current);
+      const initial = next.filter((area) => area.visible || area.compute).map((area) => area.target);
+      if (initial.length) {
+        setTargets((prev) => (prev.length ? prev : initial));
+      }
+    });
+    return () => {
+      cancel = true;
+    };
   }, []);
 
   const clearTarget = () => {
@@ -1123,7 +1138,7 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area in this browser. Show draws it. Passes includes it in the satellite calculation. The two switches are separate. Delete removes the layer.
+                Save layer keeps an area for everyone who uses SatPass. Show draws it. Passes includes it in the satellite calculation. The two switches are separate. Delete removes the layer for everyone.
               </p>
               {savedAreas.length === 0 ? (
                 <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>

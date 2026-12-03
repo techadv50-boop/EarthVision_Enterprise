@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import { sharedList } from './sharedDrawings';
 
 export interface MapNote {
   id: string;
@@ -26,26 +27,25 @@ function isFixedArea(value: unknown): value is MapNote {
   );
 }
 
+function fixedAreas(value: unknown): MapNote[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isFixedArea).map((note) => ({ ...note, fixed: true }));
+}
+
+const eventAreas = sharedList<MapNote>('/satpass/shared/event-areas', FIXED_AREAS_KEY, fixedAreas);
+
 /** Areas the Event panel has saved. They are drawn only; Predict never reads this list. */
 export function loadFixedEventAreas(): MapNote[] {
-  try {
-    const raw = localStorage.getItem(FIXED_AREAS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isFixedArea).map((note) => ({ ...note, fixed: true }));
-  } catch {
-    return [];
-  }
+  return eventAreas.readLocal();
+}
+
+/** Load the shared event areas. Every signed-in user sees this same list. */
+export function hydrateFixedEventAreas(): Promise<MapNote[]> {
+  return eventAreas.hydrate();
 }
 
 export function storeFixedEventAreas(notes: MapNote[]) {
-  try {
-    const areas = notes.filter((note) => note.fixed && note.geometry.type === 'Polygon');
-    localStorage.setItem(FIXED_AREAS_KEY, JSON.stringify(areas));
-  } catch {
-    /* Storage can be unavailable in private mode. The area still shows this session. */
-  }
+  eventAreas.store(notes.filter((note) => note.fixed && note.geometry.type === 'Polygon'));
 }
 
 export const NOTE_COLORS = ['#f87171', '#fb923c', '#facc15', '#4ade80', '#38bdf8', '#c084fc', '#ffffff'];
@@ -99,7 +99,7 @@ export function EventToolbar({
       <div className="flex flex-wrap items-center gap-0.5">
         <span
           className="mr-0.5 font-semibold uppercase tracking-wide text-amber-200"
-          title="Sketches are not used by Predict. Save keeps an area on the map and leaves it out of the pass calculation."
+          title="Save keeps an area for everyone who uses SatPass. It is drawn on the map and left out of the pass calculation."
         >
           Event
         </span>
@@ -124,7 +124,7 @@ export function EventToolbar({
           <button
             type="button"
             onClick={onSave}
-            title="Keep this area on the map. It is not used in the pass calculation."
+            title="Save this area for everyone. It stays on the map and is not used in the pass calculation."
             className="rounded bg-emerald-500 px-1 py-0 font-medium text-black"
           >
             Save
@@ -166,7 +166,7 @@ export function EventToolbar({
       {suspended ? <p className="mt-1 text-[10px] text-amber-200">Finish the area drawing first.</p> : null}
       {tool !== 'off' && !suspended ? (
         <p className="mt-1 text-[10px] text-gray-400">
-          {tool === 'point' ? 'Click the map to drop a mark.' : 'Click points, then Save. Saved areas stay off the pass calculation.'}
+          {tool === 'point' ? 'Click the map to drop a mark.' : 'Click points, then Save. Saved areas are shared and stay off the pass calculation.'}
         </p>
       ) : null}
       {notes.length > 0 ? (
@@ -183,13 +183,13 @@ export function EventToolbar({
                 />
                 {note.geometry.type === 'Polygon' ? (
                   note.fixed ? (
-                    <span className="text-emerald-300" title="This area stays on the map and is not used in the pass calculation.">
+                    <span className="text-emerald-300" title="Saved for everyone. It is not used in the pass calculation.">
                       Saved
                     </span>
                   ) : (
                     <button
                       type="button"
-                      title="Keep this area on the map. It is not used in the pass calculation."
+                      title="Save this area for everyone. It stays on the map and is not used in the pass calculation."
                       onClick={() => onUpdate(note.id, { fixed: true })}
                       className="text-amber-200 hover:text-amber-100"
                     >

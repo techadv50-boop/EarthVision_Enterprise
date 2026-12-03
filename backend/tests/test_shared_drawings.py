@@ -1,0 +1,91 @@
+"""Event areas and saved Predict layers are one list for every signed-in user."""
+
+from __future__ import annotations
+
+import pytest
+from httpx import AsyncClient
+
+
+POLYGON = {
+    "type": "Polygon",
+    "coordinates": [[[67.0, 24.8], [67.2, 24.8], [67.2, 25.0], [67.0, 25.0], [67.0, 24.8]]],
+}
+
+EVENT = {
+    "id": "note-1",
+    "name": "Watch box",
+    "color": "#f87171",
+    "weight": 2,
+    "fixed": True,
+    "geometry": POLYGON,
+}
+
+LAYER = {
+    "id": "saved-Karachi",
+    "name": "Karachi",
+    "visible": True,
+    "compute": False,
+    "target": {
+        "kind": "area",
+        "name": "Karachi",
+        "lat": 24.9,
+        "lon": 67.1,
+        "geometry": POLYGON,
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_shared_drawings_require_login(client: AsyncClient):
+    listed = await client.get("/api/v1/satpass/shared/event-areas")
+    assert listed.status_code == 401
+
+
+@pytest.fixture
+async def admin_headers(client: AsyncClient) -> dict[str, str]:
+    resp = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "Admin@123456"},
+    )
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+@pytest.mark.asyncio
+async def test_event_areas_and_saved_layers_are_shared(client: AsyncClient, auth_headers, admin_headers):
+    empty = await client.get("/api/v1/satpass/shared/event-areas", headers=auth_headers)
+    assert empty.status_code == 200
+    assert empty.json() == []
+
+    saved = await client.put("/api/v1/satpass/shared/event-areas", headers=auth_headers, json=[EVENT])
+    assert saved.status_code == 200, saved.text
+    assert saved.json()[0]["name"] == "Watch box"
+
+    seen = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
+    assert seen.status_code == 200
+    assert seen.json()[0]["id"] == "note-1"
+    assert seen.json()[0]["geometry"]["type"] == "Polygon"
+
+    layers = await client.put("/api/v1/satpass/shared/saved-layers", headers=admin_headers, json=[LAYER])
+    assert layers.status_code == 200, layers.text
+    other = await client.get("/api/v1/satpass/shared/saved-layers", headers=auth_headers)
+    assert other.json()[0]["name"] == "Karachi"
+    assert other.json()[0]["compute"] is False
+
+    cleared = await client.put("/api/v1/satpass/shared/event-areas", headers=auth_headers, json=[])
+    assert cleared.json() == []
+    gone = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
+    assert gone.json() == []
+
+
+@pytest.mark.asyncio
+async def test_shared_drawings_reject_a_bad_shape(client: AsyncClient, auth_headers):
+    line = {**EVENT, "geometry": {"type": "LineString", "coordinates": [[67, 24], [68, 25]]}}
+    rejected = await client.put("/api/v1/satpass/shared/event-areas", headers=auth_headers, json=[line])
+    assert rejected.status_code == 422
+
+    nameless = {**LAYER, "target": {"kind": "area", "name": "", "geometry": POLYGON}}
+    rejected_layer = await client.put(
+        "/api/v1/satpass/shared/saved-layers", headers=auth_headers, json=[nameless]
+    )
+    assert rejected_layer.status_code == 422

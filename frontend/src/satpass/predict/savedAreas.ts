@@ -1,3 +1,4 @@
+import { sharedList } from '../sharedDrawings';
 import type { PredictTarget } from './types';
 
 const KEY = 'satpass.predict.permanent-areas';
@@ -31,16 +32,20 @@ function normalize(item: StoredArea): SavedArea | null {
   };
 }
 
+function parseSaved(value: unknown): SavedArea[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => normalize(item as StoredArea)).filter((item): item is SavedArea => item != null);
+}
+
+const savedLayers = sharedList<SavedArea>('/satpass/shared/saved-layers', KEY, parseSaved);
+
 export function loadSavedAreas(): SavedArea[] {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as StoredArea[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map(normalize).filter((item): item is SavedArea => item != null);
-  } catch {
-    return [];
-  }
+  return savedLayers.readLocal();
+}
+
+/** Load the shared permanent layers. Every signed-in user sees this same list. */
+export function hydrateSavedAreas(): Promise<SavedArea[]> {
+  return savedLayers.hydrate();
 }
 
 /** Session areas always count. A saved layer counts only when its own switch is on. */
@@ -58,5 +63,5 @@ export function areasForRole(session: PredictTarget[], saved: SavedArea[], role:
 }
 
 export function storeSavedAreas(areas: SavedArea[]) {
-  localStorage.setItem(KEY, JSON.stringify(areas));
+  savedLayers.store(areas);
 }
