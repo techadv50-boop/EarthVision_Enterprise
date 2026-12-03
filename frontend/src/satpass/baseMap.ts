@@ -1,6 +1,5 @@
 import L from 'leaflet';
 import { LANDMARKS } from './landmarks';
-import { portsAreOn, subscribePorts } from './portsLayer';
 
 const OCEANS: { name: string; lat: number; lon: number }[] = [
   { name: 'NORTH PACIFIC OCEAN', lat: 25, lon: -160 },
@@ -123,15 +122,7 @@ function spreadMapLabels(map: L.Map) {
   }
 }
 
-function portCovers(mark: { lat: number; lon: number; kind: 'city' | 'port' | 'station' }, zoom: number) {
-  if (mark.kind !== 'city' || zoom < 4) return false;
-  return LANDMARKS.some(
-    (port) =>
-      port.kind === 'port' && Math.abs(port.lat - mark.lat) < 1.1 && Math.abs(port.lon - mark.lon) < 1.1,
-  );
-}
-
-/** Cities from the wide view. Ports replace a nearby city once the coastline is close. */
+/** Cities from the wide view. A name appears once the map is close enough. */
 export function addLandmarks(map: L.Map) {
   ensureBaseMapPanes(map);
   const layer = L.layerGroup().addTo(map);
@@ -147,13 +138,10 @@ export function addLandmarks(map: L.Map) {
   const paint = () => {
     if (!map.getContainer()?.isConnected) return;
     const zoom = map.getZoom();
-    const showPorts = portsAreOn();
     for (const item of items) {
       const el = item.marker.getElement();
       if (!el) continue;
-      const hidden =
-        (item.mark.kind === 'port' && !showPorts) || zoom < item.mark.minZoom || (showPorts && portCovers(item.mark, zoom));
-      el.style.display = hidden ? 'none' : '';
+      el.style.display = zoom < item.mark.minZoom ? 'none' : '';
     }
     spreadMapLabels(map);
   };
@@ -162,9 +150,7 @@ export function addLandmarks(map: L.Map) {
     window.requestAnimationFrame(paint);
   });
   map.on('zoomend', paint);
-  const stopPorts = subscribePorts(paint);
   map.on('unload', () => {
-    stopPorts();
     map.off('zoomend', paint);
   });
   document.fonts?.ready.then(() => {

@@ -22,18 +22,6 @@ const city = (name: string, lat: number, lon: number, minZoom: number, maxDistan
   maxDistance,
 });
 
-/** A harbor name on the drawn Natural Earth shoreline. The name sits on the land side. */
-const port = (name: string, lat: number, lon: number, side?: 'east' | 'west', rise?: 'north'): Landmark => ({
-  name,
-  lat,
-  lon,
-  kind: 'port',
-  minZoom: 0,
-  maxDistance: 22_000_000,
-  side,
-  rise,
-});
-
 /** A naval air station inland of the drawn shore. */
 const station = (name: string, lat: number, lon: number, side?: 'east' | 'west'): Landmark => ({
   name,
@@ -45,7 +33,7 @@ const station = (name: string, lat: number, lon: number, side?: 'east' | 'west')
   side,
 });
 
-/** Cities, the named India-coast ports, and two naval air stations. */
+/** Cities and two naval air stations. Harbor names are not drawn. */
 export const LANDMARKS: Landmark[] = [
   city('London', 51.51, -0.13, 0, 22_000_000),
   city('Paris', 48.86, 2.35, 0, 22_000_000),
@@ -84,22 +72,6 @@ export const LANDMARKS: Landmark[] = [
   city('Kolkata', 22.57, 88.36, 5, 3_000_000),
   city('Srinagar', 34.08, 74.8, 3, 5_000_000),
 
-  // Each harbor is the nearest point on the Natural Earth 110m shore this map
-  // draws. A published harbor falls in the water or inland of that coarse line.
-  // The name sits on the land side of that point, with no marker dot.
-  // West coast, north to south. The name reads east, onto the land.
-  port('Porbandar', 21.659, 69.627, 'east', 'north'),
-  port('Mumbai', 18.948, 72.878, 'east'),
-  port('Goa', 15.465, 73.879, 'east', 'north'),
-  port('Karwar', 14.891, 74.26, 'east', 'north'),
-  port('Kochi', 9.961, 76.241, 'east'),
-  // East coast. Where the shore runs north-south the name reads west.
-  // Where it runs toward the northeast, the name also sits above the point.
-  // Kolkata's river is not drawn, so the name is the Hooghly mouth on this shore.
-  port('Chennai', 13.08, 80.285, 'west'),
-  port('Rambilli', 17.538, 82.987, 'west', 'north'),
-  port('Visakhapatnam', 17.731, 83.262, 'west', 'north'),
-  port('Kolkata', 21.7, 88.21, undefined, 'north'),
   // INS Hansa is inland of Dabolim. INS Rajali is at Arakkonam, west of Chennai.
   station('Hansa', 15.52, 74.1, 'east'),
   station('Rajali', 13.073, 79.678),

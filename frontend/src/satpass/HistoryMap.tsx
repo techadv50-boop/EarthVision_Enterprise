@@ -4,7 +4,6 @@ import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { readBoundaryPayload, shiftGeometry } from './history/areas';
 import type { DrawTool, HistoryArea, HistoryMotion, HistoryPath } from './history/types';
 import { LANDMARKS } from './landmarks';
-import { portsAreOn, PortsButton, subscribePorts } from './portsLayer';
 import { EventToolbar, type MapNote, type NoteTool } from './mapNotes';
 import { formatCursorDeg, formatGridDeg, GridButton, gridIsMajor, gridStep, gridTicks, useGridOn } from './mapGrid';
 import { centroidOfGeometry, geodesicCirclePolygon, haversineKm } from './predict/geometry';
@@ -278,19 +277,7 @@ export default function HistoryMap({
         const entity = viewer.entities.getById(`landmark:${mark.kind}:${mark.name}`);
         if (!entity?.label || !entity.position) continue;
         const cartesian = entity.position.getValue(viewer.clock.currentTime);
-        if (mark.kind === 'port' && !portsAreOn()) {
-          entity.label.show = new Cesium.ConstantProperty(false);
-          if (entity.point) entity.point.show = new Cesium.ConstantProperty(false);
-          continue;
-        }
-        const nearPort =
-          mark.kind === 'city' &&
-          portsAreOn() &&
-          LANDMARKS.some(
-            (port) =>
-              port.kind === 'port' && Math.abs(port.lat - mark.lat) < 1.1 && Math.abs(port.lon - mark.lon) < 1.1,
-          );
-        if (!cartesian || nearPort) {
+        if (!cartesian) {
           entity.label.show = new Cesium.ConstantProperty(false);
           continue;
         }
@@ -343,7 +330,6 @@ export default function HistoryMap({
     };
     spreadLabels();
     viewer.camera.moveEnd.addEventListener(spreadLabels);
-    const stopPorts = subscribePorts(spreadLabels);
     viewerRef.current = viewer;
     setReady(true);
 
@@ -526,7 +512,6 @@ export default function HistoryMap({
       window.clearTimeout(t2);
       observer.disconnect();
       handler.destroy();
-      stopPorts();
       viewer.camera.moveEnd.removeEventListener(spreadLabels);
       finishDrawRef.current = null;
       viewer.destroy();
@@ -997,7 +982,6 @@ export default function HistoryMap({
         className="pointer-events-none absolute z-[1250] rounded bg-gray-950/90 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-white shadow"
         style={{ display: 'none' }}
       />
-      <PortsButton className="absolute bottom-3 right-36 z-10" />
       <GridButton className="absolute bottom-3 right-20 z-10" />
       <button
         type="button"
