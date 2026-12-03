@@ -10,7 +10,7 @@ import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/cat
 import { clockInZone, durationLabel, formatInZone, formatUtc, spansAmAndPm } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
-import { nameClearOfArea, planPassLabels, trackHeadingDeg } from './passLabels';
+import { planPassLabels, trackHeadingDeg } from './passLabels';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
 
@@ -126,14 +126,32 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
-function timeIcon(text: string, color: string) {
+function timeIcon(text: string, color: string, side: 'above' | 'below') {
   const safe = escapeHtml(text);
+  const anchor: [number, number] = side === 'above' ? [36, 16] : [36, 0];
   return L.divIcon({
     className: '',
-    iconSize: [64, 16],
-    iconAnchor: [32, 16],
-    html: `<div style="width:64px;height:16px;display:flex;align-items:flex-end;justify-content:center;cursor:grab;color:${color};font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap">${safe}</div>`,
+    iconSize: [72, 16],
+    iconAnchor: anchor,
+    html: `<div style="width:72px;height:16px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${color};font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap">${safe}</div>`,
   });
+}
+
+function areaFrame(areas: PredictTarget[]): L.LatLngBounds | null {
+  let bounds: L.LatLngBounds | null = null;
+  for (const area of areas) {
+    let next: L.LatLngBounds;
+    if (area.kind === 'point' || area.geometry.type === 'Point') {
+      const dLat = (area.bufferKm ?? 20) / 110.574;
+      const dLon = dLat / Math.max(0.2, Math.cos((area.lat * Math.PI) / 180));
+      next = L.latLngBounds([area.lat - dLat, area.lon - dLon], [area.lat + dLat, area.lon + dLon]);
+    } else {
+      next = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
+    }
+    if (!next.isValid()) continue;
+    bounds = bounds ? bounds.extend(next) : next;
+  }
+  return bounds;
 }
 
 function trackNameIcon(text: string, angle: number) {
@@ -414,9 +432,6 @@ export default function PredictMap({
     });
 
     if (showLabels) {
-      const origin = map.latLngToContainerPoint([0, 0]);
-      const oneDeg = map.latLngToContainerPoint([0, 1]);
-      const pxPerDeg = Math.hypot(oneDeg.x - origin.x, oneDeg.y - origin.y) || 1;
       const addDragLabel = (key: string, lat: number, lon: number, icon: L.DivIcon) => {
         const saved = draggedLabels.current.get(key);
         const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
@@ -445,24 +460,27 @@ export default function PredictMap({
           timeZone,
         );
         const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
-        const shifted = nameClearOfArea(plan.nameAt, plan.nameNear, name.length * 7.2, pxPerDeg);
         const heading =
           plan.nameAt.utcMs <= plan.nameNear.utcMs
             ? trackHeadingDeg(plan.nameAt, plan.nameNear)
             : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(`${track.passId}:name`, shifted.lat, shifted.lon, trackNameIcon(name, heading));
-        addDragLabel(
-          `${track.passId}:enter`,
-          plan.enter.lat,
-          plan.enter.lon,
-          timeIcon(clockInZone(plan.enter.utcMs, timeZone, meridiem), paint),
-        );
-        addDragLabel(
-          `${track.passId}:leave`,
-          plan.leave.lat,
-          plan.leave.lon,
-          timeIcon(clockInZone(plan.leave.utcMs, timeZone, meridiem), paint),
-        );
+        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, trackNameIcon(name, heading));
+        const named = targets.filter((area) => area.name === pass?.targetName);
+        const frame = areaFrame(named.length ? named : targets);
+        const stagger = (sourceTracks.indexOf(track) % 5) * 26;
+        let above = L.latLng(plan.enter.lat, plan.enter.lon);
+        let below = L.latLng(plan.leave.lat, plan.leave.lon);
+        if (frame) {
+          const midLon = (frame.getWest() + frame.getEast()) / 2;
+          const top = map.latLngToContainerPoint([frame.getNorth(), midLon]);
+          const bottom = map.latLngToContainerPoint([frame.getSouth(), midLon]);
+          above = map.containerPointToLatLng(L.point(top.x + stagger, top.y - 4));
+          below = map.containerPointToLatLng(L.point(bottom.x + stagger, bottom.y + 4));
+        }
+        const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem);
+        const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem);
+        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, timeIcon(enterText, paint, 'above'));
+        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, timeIcon(leaveText, paint, 'below'));
       });
     }
 

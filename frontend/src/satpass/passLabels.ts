@@ -5,9 +5,9 @@ import type { TrackSample } from './predict/types';
 export interface PassLabelPlan {
   enter: TrackSample;
   leave: TrackSample;
-  /** A point on the track outside the area. The name is shifted further along `away` so the letters miss the area. */
+  /** A point on the track, outside the area, where the satellite name lies along the line. */
   nameAt: TrackSample;
-  /** The AOI edge this name sits beside, used to push the letters away from the area. */
+  /** The AOI edge nearest that name, used to turn the letters along the flight. */
   nameNear: TrackSample;
 }
 
@@ -74,18 +74,4 @@ export function trackHeadingDeg(from: { lat: number; lon: number }, to: { lat: n
   if (deg > 90) deg -= 180;
   if (deg < -90) deg += 180;
   return deg;
-}
-
-/** Move the name far enough outside that its letters do not reach the area edge. */
-export function nameClearOfArea(
-  nameAt: { lat: number; lon: number },
-  near: { lat: number; lon: number },
-  textPx: number,
-  pxPerDeg: number,
-): { lat: number; lon: number } {
-  const dx = nameAt.lon - near.lon;
-  const dy = nameAt.lat - near.lat;
-  const len = Math.hypot(dx, dy) || 1;
-  const extra = textPx / 2 / Math.max(pxPerDeg, 1);
-  return { lat: nameAt.lat + (dy / len) * extra, lon: nameAt.lon + (dx / len) * extra };
 }
