@@ -45,7 +45,7 @@ const station = (name: string, lat: number, lon: number, side?: 'east' | 'west')
   side,
 });
 
-/** Cities, the Indian and Pakistani port names, and two naval air stations. */
+/** Cities, the named India-coast ports, and two naval air stations. */
 export const LANDMARKS: Landmark[] = [
   city('London', 51.51, -0.13, 0, 22_000_000),
   city('Paris', 48.86, 2.35, 0, 22_000_000),
@@ -87,11 +87,7 @@ export const LANDMARKS: Landmark[] = [
   // Each harbor is the nearest point on the Natural Earth 110m shore this map
   // draws. A published harbor falls in the water or inland of that coarse line.
   // The name sits on the land side of that point, with no marker dot.
-  // Pakistan, west to east. Each point is on the drawn shore, and the name sits inland.
-  port('Gwadar', 25.12, 62.316, undefined, 'north'),
-  port('Karachi Port', 24.842, 66.98, 'east', 'north'),
-  port('Port Qasim', 24.765, 67.329, 'east', 'north'),
-  // India, west coast, north to south. The name reads east, onto the land.
+  // West coast, north to south. The name reads east, onto the land.
   port('Porbandar', 21.659, 69.627, 'east', 'north'),
   port('Mumbai', 18.948, 72.878, 'east'),
   port('Goa', 15.465, 73.879, 'east', 'north'),

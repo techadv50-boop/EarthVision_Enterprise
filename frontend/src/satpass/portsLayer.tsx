@@ -24,15 +24,15 @@ export function usePortsOn() {
   return [on, toggle] as const;
 }
 
-/** Add or remove the Indian and Pakistani port names. The choice stays across tabs. */
+/** Add or remove the named ports on the India coast. The choice stays across tabs. */
 export function PortsButton({ className }: { className: string }) {
   const [on, toggle] = usePortsOn();
   return (
     <button
       type="button"
       aria-pressed={on}
-      aria-label={on ? 'Remove the Indian and Pakistani port names' : 'Add the Indian and Pakistani port names'}
-      title={on ? 'Remove the Indian and Pakistani port names' : 'Add the Indian and Pakistani port names'}
+      aria-label={on ? 'Remove the India coast port names' : 'Add the India coast port names'}
+      title={on ? 'Remove Porbandar, Mumbai, Goa, Karwar, Kochi, Chennai, Visakhapatnam, Kolkata, and Rambilli' : 'Add Porbandar, Mumbai, Goa, Karwar, Kochi, Chennai, Visakhapatnam, Kolkata, and Rambilli'}
       onClick={toggle}
       className={`pointer-events-auto rounded px-2 py-1 text-[11px] font-semibold ring-1 ${
         on ? 'bg-cyan-600 text-white ring-cyan-400' : 'bg-gray-950/90 text-gray-200 ring-white/15 hover:bg-gray-900'
