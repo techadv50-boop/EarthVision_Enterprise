@@ -1,22 +1,16 @@
 import type { PassRow } from './types';
-import { durationLabel, formatDateInZone, formatInZone } from './time';
+import { clockInZone, durationLabel } from './time';
+
+function clockOnly(isoUtc: string, timeZone: string): string {
+  return clockInZone(Date.parse(isoUtc), timeZone, false, true);
+}
 
 export function passExportRows(passes: PassRow[], timeZone: string): { headers: string[]; rows: string[][] } {
-  const headers = [
-    'AOI',
-    'Date',
-    'Satellite name',
-    'Start (entered AOI, local)',
-    'End (Left AOI, local)',
-    'Duration',
-    'Swath',
-  ];
+  const headers = ['Satellite name', 'Enter', 'Left', 'Duration', 'Swath'];
   const rows = passes.map((p) => [
-    p.targetName,
-    formatDateInZone(p.startUtc, timeZone),
     p.satelliteName,
-    formatInZone(p.startUtc, timeZone),
-    formatInZone(p.endUtc, timeZone),
+    clockOnly(p.startUtc, timeZone),
+    clockOnly(p.endUtc, timeZone),
     durationLabel(p.durationSec),
     p.swathKm == null ? '' : `${p.swathKm} km`,
   ]);
