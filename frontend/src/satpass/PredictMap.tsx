@@ -128,12 +128,12 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
 
 function timeIcon(text: string, color: string, side: 'above' | 'below') {
   const safe = escapeHtml(text);
-  const anchor: [number, number] = side === 'above' ? [36, 16] : [36, 0];
+  const anchor: [number, number] = side === 'above' ? [48, 18] : [48, 0];
   return L.divIcon({
     className: '',
-    iconSize: [72, 16],
+    iconSize: [96, 18],
     iconAnchor: anchor,
-    html: `<div style="width:72px;height:16px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${color};font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="Drag to move. Double-click to edit." style="min-width:72px;height:18px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${color};font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap;padding:0 4px">${safe}</div>`,
   });
 }
 
@@ -158,9 +158,9 @@ function trackNameIcon(text: string, angle: number) {
   const safe = escapeHtml(text);
   return L.divIcon({
     className: '',
-    iconSize: [160, 18],
-    iconAnchor: [80, 9],
-    html: `<div style="width:160px;height:18px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:#f8fafc;font:700 12px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap">${safe}</div>`,
+    iconSize: [180, 22],
+    iconAnchor: [90, 11],
+    html: `<div data-pass-label title="Drag to move. Double-click to edit." style="min-width:80px;height:22px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:#f8fafc;font:700 12px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap;padding:0 6px">${safe}</div>`,
   });
 }
 
@@ -232,7 +232,7 @@ export default function PredictMap({
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
   const [labelEpoch, setLabelEpoch] = useState(0);
-  const draggedLabels = useRef(new Map<string, { lat: number; lon: number }>());
+  const draggedLabels = useRef(new Map<string, { lat: number; lon: number; text?: string }>());
   const pinnedPass = (result?.passes || []).find((p) => p.passId === pinnedPassId) ?? null;
   useEffect(() => {
     if (pinnedPassId && !result?.passes.some((p) => p.passId === pinnedPassId)) setPinnedPassId(null);
@@ -432,18 +432,77 @@ export default function PredictMap({
     });
 
     if (showLabels) {
-      const addDragLabel = (key: string, lat: number, lon: number, icon: L.DivIcon) => {
+      const addDragLabel = (key: string, lat: number, lon: number, text: string, iconFor: (value: string) => L.DivIcon) => {
         const saved = draggedLabels.current.get(key);
+        const shown = saved?.text ?? text;
         const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
           pane: 'markerPane',
           draggable: true,
           autoPan: true,
-          icon,
+          icon: iconFor(shown),
           zIndexOffset: 800,
+        });
+        marker.on('add', () => {
+          const root = marker.getElement();
+          const el = root?.querySelector('[data-pass-label]') as HTMLElement | null;
+          if (!root || !el) return;
+          L.DomEvent.disableScrollPropagation(root);
+          L.DomEvent.on(el, 'dblclick', (ev: Event) => {
+            L.DomEvent.stop(ev);
+            if (el.isContentEditable) return;
+            marker.dragging?.disable();
+            const before = el.textContent || shown;
+            el.contentEditable = 'true';
+            el.style.cursor = 'text';
+            el.style.background = 'rgba(7,12,18,.92)';
+            el.style.outline = '1px solid #e2e8f0';
+            el.focus();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(range);
+            const hold = (event: Event) => event.stopPropagation();
+            el.addEventListener('mousedown', hold);
+            el.addEventListener('pointerdown', hold);
+            let closed = false;
+            const finish = (keep: boolean) => {
+              if (closed) return;
+              closed = true;
+              const next = (el.textContent || '').replace(/\s+/g, ' ').trim();
+              const value = keep && next ? next : before;
+              el.textContent = value;
+              el.contentEditable = 'false';
+              el.style.cursor = 'grab';
+              el.style.background = '';
+              el.style.outline = '';
+              el.removeEventListener('mousedown', hold);
+              el.removeEventListener('pointerdown', hold);
+              marker.dragging?.enable();
+              const at = marker.getLatLng();
+              draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: value });
+              el.removeEventListener('blur', onBlur);
+              el.removeEventListener('keydown', onKey);
+            };
+            const onBlur = () => finish(true);
+            const onKey = (event: KeyboardEvent) => {
+              event.stopPropagation();
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                el.blur();
+              } else if (event.key === 'Escape') {
+                el.textContent = before;
+                finish(false);
+              }
+            };
+            el.addEventListener('blur', onBlur);
+            el.addEventListener('keydown', onKey);
+          });
         });
         marker.on('dragend', () => {
           const at = marker.getLatLng();
-          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng });
+          const prev = draggedLabels.current.get(key);
+          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: prev?.text });
         });
         overlay.addLayer(marker);
       };
@@ -464,7 +523,7 @@ export default function PredictMap({
           plan.nameAt.utcMs <= plan.nameNear.utcMs
             ? trackHeadingDeg(plan.nameAt, plan.nameNear)
             : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, trackNameIcon(name, heading));
+        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, (value) => trackNameIcon(value, heading));
         const named = targets.filter((area) => area.name === pass?.targetName);
         const frame = areaFrame(named.length ? named : targets);
         const stagger = (sourceTracks.indexOf(track) % 5) * 26;
@@ -479,8 +538,8 @@ export default function PredictMap({
         }
         const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem);
         const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem);
-        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, timeIcon(enterText, paint, 'above'));
-        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, timeIcon(leaveText, paint, 'below'));
+        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, (value) => timeIcon(value, paint, 'above'));
+        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, (value) => timeIcon(value, paint, 'below'));
       });
     }
 
