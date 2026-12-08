@@ -140,6 +140,7 @@ export default function PredictView({
   const [hiddenPasses, setHiddenPasses] = useState<Set<string>>(new Set());
   const [showLabels, setShowLabels] = useState(true);
   const [showLandmarks, setShowLandmarks] = useState(true);
+  const [showCountryNames, setShowCountryNames] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
   const [swathOn, setSwathOn] = useState<Set<string>>(new Set());
   const [timeHidden, setTimeHidden] = useState<Set<string>>(new Set());
@@ -1772,6 +1773,7 @@ export default function PredictView({
                 hiddenPasses={hiddenPasses}
                 showLabels={showLabels}
                 showLandmarks={showLandmarks}
+                showCountryNames={showCountryNames}
                 aoiDraw={aoiDraw}
                 bufferKm={bufferKm}
                 aoiName={place}
@@ -1803,6 +1805,18 @@ export default function PredictView({
                 </label>
                 <p className="text-[10px] leading-snug text-gray-500">
                   City names. Turn off to clear them, and on again when you want them back.
+                </p>
+                <label className="flex items-center gap-1.5 text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={showCountryNames}
+                    onChange={() => setShowCountryNames((v) => !v)}
+                    className="accent-cyan-500"
+                  />
+                  Country names
+                </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  Names such as Pakistan and India. Borders stay on the map.
                 </p>
                 <label className="flex items-start gap-1.5 text-gray-300">
                   <input

@@ -123,6 +123,29 @@ function spreadMapLabels(map: L.Map) {
 }
 
 const landmarkControls = new WeakMap<L.Map, { layer: L.LayerGroup; paint: () => void }>();
+const countryNameControls = new WeakMap<L.Map, { layer: L.LayerGroup; visible: boolean }>();
+
+function countryNameControl(map: L.Map) {
+  let control = countryNameControls.get(map);
+  if (!control) {
+    control = { layer: L.layerGroup(), visible: true };
+    countryNameControls.set(map, control);
+    control.layer.addTo(map);
+  }
+  return control;
+}
+
+/** Show or hide country names. Borders, oceans, and city names stay. */
+export function setCountryNamesVisible(map: L.Map, visible: boolean) {
+  const control = countryNameControl(map);
+  control.visible = visible;
+  if (visible) {
+    if (!map.hasLayer(control.layer)) control.layer.addTo(map);
+  } else if (map.hasLayer(control.layer)) {
+    map.removeLayer(control.layer);
+  }
+  if (map.getContainer()?.isConnected) spreadMapLabels(map);
+}
 
 /** Show or hide the city names. Country names and borders stay. */
 export function setLandmarksVisible(map: L.Map, visible: boolean) {
@@ -212,6 +235,7 @@ export function addBaseMap(map: L.Map) {
         },
       ).addTo(map);
 
+      const names = countryNameControl(map);
       for (const f of geo.features) {
         const p = (f.properties || {}) as Record<string, unknown>;
         const rank = Number(p.LABELRANK);
@@ -227,8 +251,9 @@ export function addBaseMap(map: L.Map) {
             name.toUpperCase(),
             'color:#c7d4e0;font:600 10px Inter,sans-serif;letter-spacing:0.5px;text-shadow:0 1px 2px #000',
           ),
-        }).addTo(map);
+        }).addTo(names.layer);
       }
+      if (!names.visible && map.hasLayer(names.layer)) map.removeLayer(names.layer);
 
       for (const o of OCEANS) {
         L.marker([o.lat, o.lon], {
