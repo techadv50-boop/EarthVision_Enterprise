@@ -253,6 +253,7 @@ export default function PredictView({
   }, [layerId]);
 
   const usedColors = useMemo(() => new Set(sats.map((s) => s.color)), [sats]);
+  const mapTargets = useMemo(() => areasForRole(targets, savedAreas, 'map'), [targets, savedAreas]);
 
   useEffect(() => {
     if (!adminCountry || adminLevel == null) {
@@ -1762,7 +1763,7 @@ export default function PredictView({
           ) : (
             <>
               <PredictMap
-                targets={areasForRole(targets, savedAreas, 'map')}
+                targets={mapTargets}
                 notes={notes}
                 onNotes={onNotes}
                 result={result}

@@ -239,6 +239,11 @@ export default function PredictMap({
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
   const [labelEpoch, setLabelEpoch] = useState(0);
   const draggedLabels = useRef(new Map<string, { lat: number; lon: number; text?: string; color?: string }>());
+  const overlaySigRef = useRef<{ key: string; library: GeoJSON.FeatureCollection | null | undefined; admin: GeoJSON.FeatureCollection | null | undefined }>({
+    key: '',
+    library: undefined,
+    admin: undefined,
+  });
   const labelMarkers = useRef(
     new Map<string, { marker: L.Marker; iconFor: (text: string, color: string) => L.DivIcon; arm: () => void }>(),
   );
@@ -297,6 +302,7 @@ export default function PredictMap({
       map.remove();
       mapRef.current = null;
       overlayRef.current = null;
+      overlaySigRef.current = { key: '', library: undefined, admin: undefined };
       lastFitRef.current = null;
       setLeafletMap(null);
     };
@@ -306,7 +312,40 @@ export default function PredictMap({
     const map = mapRef.current;
     const overlay = overlayRef.current;
     if (!map || !overlay) return;
-    overlay.clearLayers();
+    const drawKey = [
+      targets
+        .map(
+          (area) =>
+            `${area.id ?? ''}|${area.name}|${area.lat}|${area.lon}|${area.color ?? ''}|${area.weight ?? ''}|${area.bufferKm ?? ''}|${area.hollow ?? ''}|${area.label ?? ''}|${area.kind}|${JSON.stringify(area.geometry)}`,
+        )
+        .join(';'),
+      (result?.passes || []).map((pass) => `${pass.passId}:${pass.startUtc}:${pass.endUtc}:${pass.satelliteName}`).join(';'),
+      (result?.tracks || [])
+        .map(
+          (track) =>
+            `${track.passId}:${track.samples.length}:${track.aoiSamples?.length ?? 0}:${track.samples[0]?.lat ?? ''}:${track.samples[track.samples.length - 1]?.lat ?? ''}`,
+        )
+        .join(';'),
+      [...hiddenSats].sort().join(','),
+      [...hiddenPasses].sort().join(','),
+      showLabels ? '1' : '0',
+      showTarget ? '1' : '0',
+      swathOn ? [...swathOn].sort().join(',') : '',
+      timeHidden ? [...timeHidden].sort().join(',') : '',
+      timeZone,
+      showLibrary ? '1' : '0',
+      selectedFeatureIds ? [...selectedFeatureIds].sort().join(',') : '',
+      aoiDraw,
+      aoiPassesOnly ? '1' : '0',
+      pinnedPassId ?? '',
+      String(labelEpoch),
+    ].join('\n');
+    const drawSame =
+      drawKey === overlaySigRef.current.key &&
+      libraryGeojson === overlaySigRef.current.library &&
+      adminGeojson === overlaySigRef.current.admin;
+    if (!drawSame) {
+      overlay.clearLayers();
     const passById = new Map((result?.passes || []).map((p) => [p.passId, p]));
 
     if (aoiDraw === 'off' && adminGeojson?.features?.length) {
@@ -476,11 +515,18 @@ export default function PredictMap({
           const root = marker.getElement();
           if (!root || root.dataset.passArmed) return;
           root.dataset.passArmed = '1';
+          root.style.touchAction = 'none';
           L.DomEvent.disableScrollPropagation(root);
           // Bound after Leaflet's own drag listener, so the label moves and the map stays still.
           L.DomEvent.on(root, 'mousedown touchstart dblclick', L.DomEvent.stopPropagation);
         };
         marker.on('add', arm);
+        const remember = () => {
+          const at = marker.getLatLng();
+          const prev = draggedLabels.current.get(key);
+          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: prev?.text, color: prev?.color });
+          return at;
+        };
         marker.on('click', (ev) => {
           L.DomEvent.stop(ev);
           const at = marker.getLatLng();
@@ -499,10 +545,13 @@ export default function PredictMap({
             y: pt.y,
           });
         });
+        marker.on('dragstart', () => {
+          map.dragging.disable();
+        });
+        marker.on('drag', remember);
         marker.on('dragend', () => {
-          const at = marker.getLatLng();
-          const prev = draggedLabels.current.get(key);
-          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: prev?.text, color: prev?.color });
+          map.dragging.enable();
+          const at = remember();
           const pt = map.latLngToContainerPoint(at);
           setLabelEditor((current) => (current && current.key === key ? { ...current, x: pt.x, y: pt.y } : current));
         });
@@ -535,11 +584,15 @@ export default function PredictMap({
         let above = L.latLng(plan.enter.lat, plan.enter.lon);
         let below = L.latLng(plan.leave.lat, plan.leave.lon);
         if (frame) {
-          const midLon = (frame.getWest() + frame.getEast()) / 2;
-          const top = map.latLngToContainerPoint([frame.getNorth(), midLon]);
-          const bottom = map.latLngToContainerPoint([frame.getSouth(), midLon]);
-          above = map.containerPointToLatLng(L.point(top.x + stagger, top.y - 4));
-          below = map.containerPointToLatLng(L.point(bottom.x + stagger, bottom.y + 4));
+          try {
+            const midLon = (frame.getWest() + frame.getEast()) / 2;
+            const top = map.latLngToContainerPoint([frame.getNorth(), midLon]);
+            const bottom = map.latLngToContainerPoint([frame.getSouth(), midLon]);
+            above = map.containerPointToLatLng(L.point(top.x + stagger, top.y - 4));
+            below = map.containerPointToLatLng(L.point(bottom.x + stagger, bottom.y + 4));
+          } catch {
+            /* The map pane is not ready; keep the times on the track ends. */
+          }
         }
         const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem);
         const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem);
@@ -590,10 +643,14 @@ export default function PredictMap({
         const padded = countryView ? bounds : bounds.pad(visibleTracks.length ? 0.25 : 0.35);
         lastFitRef.current = { bounds: padded, maxZoom };
         const apply = () => {
-          map.invalidateSize();
-          const size = map.getSize();
-          if (size.x < 80 || size.y < 80) return;
-          map.fitBounds(padded, { padding: [28, 28], maxZoom, animate: false });
+          try {
+            map.invalidateSize();
+            const size = map.getSize();
+            if (size.x < 80 || size.y < 80) return;
+            map.fitBounds(padded, { padding: [28, 28], maxZoom, animate: false });
+          } catch {
+            /* Pane position is not ready on the first paint. */
+          }
         };
         apply();
         window.setTimeout(apply, 80);
@@ -602,25 +659,37 @@ export default function PredictMap({
       fittedKeyRef.current = fitKey;
     }
 
+    if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
+      adminFitRef.current = adminGeojson;
+      const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
+      if (bounds.isValid()) {
+        try {
+          map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
+        } catch {
+          /* Pane position is not ready on the first paint. */
+        }
+      }
+    }
+      overlaySigRef.current = { key: drawKey, library: libraryGeojson ?? null, admin: adminGeojson ?? null };
+    }
+
     const placeEditor = () => {
       setLabelEditor((current) => {
         if (!current) return current;
         const slot = labelMarkers.current.get(current.key);
         if (!slot) return current;
-        const pt = map.latLngToContainerPoint(slot.marker.getLatLng());
-        if (Math.abs(pt.x - current.x) < 0.5 && Math.abs(pt.y - current.y) < 0.5) return current;
-        return { ...current, x: pt.x, y: pt.y };
+        try {
+          const pt = map.latLngToContainerPoint(slot.marker.getLatLng());
+          if (Math.abs(pt.x - current.x) < 0.5 && Math.abs(pt.y - current.y) < 0.5) return current;
+          return { ...current, x: pt.x, y: pt.y };
+        } catch {
+          return current;
+        }
       });
     };
     const closeEditor = () => setLabelEditor(null);
     map.on('move', placeEditor);
     map.on('click', closeEditor);
-
-    if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
-      adminFitRef.current = adminGeojson;
-      const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
-      if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
-    }
     return () => {
       map.off('move', placeEditor);
       map.off('click', closeEditor);
