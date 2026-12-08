@@ -139,6 +139,7 @@ export default function PredictView({
   const [hiddenSats, setHiddenSats] = useState<Set<string>>(new Set());
   const [hiddenPasses, setHiddenPasses] = useState<Set<string>>(new Set());
   const [showLabels, setShowLabels] = useState(true);
+  const [showLandmarks, setShowLandmarks] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
   const [swathOn, setSwathOn] = useState<Set<string>>(new Set());
   const [timeHidden, setTimeHidden] = useState<Set<string>>(new Set());
@@ -1770,6 +1771,7 @@ export default function PredictView({
                 hiddenSats={hiddenSats}
                 hiddenPasses={hiddenPasses}
                 showLabels={showLabels}
+                showLandmarks={showLandmarks}
                 aoiDraw={aoiDraw}
                 bufferKm={bufferKm}
                 aoiName={place}
@@ -1790,6 +1792,18 @@ export default function PredictView({
               />
               <div className="pointer-events-auto absolute right-3 top-3 z-[1000] max-h-[calc(100%-1.5rem)] w-64 overflow-y-auto space-y-2 rounded bg-gray-950/90 p-2 text-[11px] ring-1 ring-white/10">
                 <p className="font-semibold uppercase tracking-wide text-gray-300">Layers</p>
+                <label className="flex items-center gap-1.5 text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={showLandmarks}
+                    onChange={() => setShowLandmarks((v) => !v)}
+                    className="accent-cyan-500"
+                  />
+                  Landmarks
+                </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  City names. Turn off to clear them, and on again when you want them back.
+                </p>
                 <label className="flex items-start gap-1.5 text-gray-300">
                   <input
                     type="checkbox"

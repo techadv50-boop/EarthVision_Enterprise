@@ -122,6 +122,21 @@ function spreadMapLabels(map: L.Map) {
   }
 }
 
+const landmarkControls = new WeakMap<L.Map, { layer: L.LayerGroup; paint: () => void }>();
+
+/** Show or hide the city names. Country names and borders stay. */
+export function setLandmarksVisible(map: L.Map, visible: boolean) {
+  const control = landmarkControls.get(map);
+  if (!control) return;
+  const { layer, paint } = control;
+  if (visible) {
+    if (!map.hasLayer(layer)) layer.addTo(map);
+    paint();
+  } else if (map.hasLayer(layer)) {
+    map.removeLayer(layer);
+  }
+}
+
 /** Cities from the wide view. A name appears once the map is close enough. */
 export function addLandmarks(map: L.Map) {
   ensureBaseMapPanes(map);
@@ -149,9 +164,11 @@ export function addLandmarks(map: L.Map) {
     paint();
     window.requestAnimationFrame(paint);
   });
+  landmarkControls.set(map, { layer, paint });
   map.on('zoomend', paint);
   map.on('unload', () => {
     map.off('zoomend', paint);
+    landmarkControls.delete(map);
   });
   document.fonts?.ready.then(() => {
     if (map.getContainer()?.isConnected) paint();

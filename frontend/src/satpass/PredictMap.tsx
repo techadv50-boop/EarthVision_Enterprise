@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { addBaseMap, createSatPassMap, frameIndiaPakistan, INDIA_PAKISTAN_BOUNDS } from './baseMap';
+import { addBaseMap, createSatPassMap, frameIndiaPakistan, INDIA_PAKISTAN_BOUNDS, setLandmarksVisible } from './baseMap';
 import MapGrid, { CursorReadout } from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
@@ -62,6 +62,8 @@ interface Props {
   hiddenPasses: Set<string>;
   showLabels: boolean;
   showTarget: boolean;
+  /** City names. Country names stay either way. */
+  showLandmarks?: boolean;
   /** Satellite ids whose swath corridor is drawn. Empty shows the ground track only. */
   swathOn?: Set<string>;
   /** Satellite ids whose clock labels are hidden. */
@@ -202,6 +204,7 @@ export default function PredictMap({
   hiddenPasses,
   showLabels,
   showTarget,
+  showLandmarks = true,
   swathOn,
   timeHidden,
   timeZone,
@@ -307,6 +310,12 @@ export default function PredictMap({
       setLeafletMap(null);
     };
   }, [onCursor]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    setLandmarksVisible(map, showLandmarks);
+  }, [leafletMap, showLandmarks]);
 
   useEffect(() => {
     const map = mapRef.current;
