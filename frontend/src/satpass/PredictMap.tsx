@@ -126,14 +126,19 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
+function cssColor(value: string, fallback: string) {
+  return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
+}
+
 function timeIcon(text: string, color: string, side: 'above' | 'below') {
   const safe = escapeHtml(text);
-  const anchor: [number, number] = side === 'above' ? [48, 18] : [48, 0];
+  const paint = cssColor(color, '#38bdf8');
+  const anchor: [number, number] = side === 'above' ? [56, 20] : [56, 0];
   return L.divIcon({
     className: '',
-    iconSize: [96, 18],
+    iconSize: [112, 20],
     iconAnchor: anchor,
-    html: `<div data-pass-label title="Drag to move. Double-click to edit." style="min-width:72px;height:18px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${color};font:600 11px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap;padding:0 4px">${safe}</div>`,
+    html: `<div data-pass-label title="Drag to move. Click to edit the time and color." style="min-width:88px;height:20px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap;padding:0 6px">${safe}</div>`,
   });
 }
 
@@ -154,13 +159,14 @@ function areaFrame(areas: PredictTarget[]): L.LatLngBounds | null {
   return bounds;
 }
 
-function trackNameIcon(text: string, angle: number) {
+function trackNameIcon(text: string, angle: number, color: string) {
   const safe = escapeHtml(text);
+  const paint = cssColor(color, '#f8fafc');
   return L.divIcon({
     className: '',
-    iconSize: [180, 22],
-    iconAnchor: [90, 11],
-    html: `<div data-pass-label title="Drag to move. Double-click to edit." style="min-width:80px;height:22px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:#f8fafc;font:700 12px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap;padding:0 6px">${safe}</div>`,
+    iconSize: [180, 24],
+    iconAnchor: [90, 12],
+    html: `<div data-pass-label title="Drag to move. Click to edit the name and color." style="min-width:80px;height:24px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 13px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap;padding:0 6px">${safe}</div>`,
   });
 }
 
@@ -232,7 +238,20 @@ export default function PredictMap({
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
   const [labelEpoch, setLabelEpoch] = useState(0);
-  const draggedLabels = useRef(new Map<string, { lat: number; lon: number; text?: string }>());
+  const draggedLabels = useRef(new Map<string, { lat: number; lon: number; text?: string; color?: string }>());
+  const labelMarkers = useRef(
+    new Map<string, { marker: L.Marker; iconFor: (text: string, color: string) => L.DivIcon; arm: () => void }>(),
+  );
+  const [labelEditor, setLabelEditor] = useState<{
+    key: string;
+    kind: 'name' | 'time';
+    text: string;
+    color: string;
+    openedText: string;
+    openedColor: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const pinnedPass = (result?.passes || []).find((p) => p.passId === pinnedPassId) ?? null;
   useEffect(() => {
     if (pinnedPassId && !result?.passes.some((p) => p.passId === pinnedPassId)) setPinnedPassId(null);
@@ -432,78 +451,62 @@ export default function PredictMap({
     });
 
     if (showLabels) {
-      const addDragLabel = (key: string, lat: number, lon: number, text: string, iconFor: (value: string) => L.DivIcon) => {
+      labelMarkers.current.clear();
+      const addDragLabel = (
+        key: string,
+        lat: number,
+        lon: number,
+        text: string,
+        color: string,
+        kind: 'name' | 'time',
+        iconFor: (value: string, paint: string) => L.DivIcon,
+      ) => {
         const saved = draggedLabels.current.get(key);
         const shown = saved?.text ?? text;
+        const paint = cssColor(saved?.color || color, color);
         const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
           pane: 'markerPane',
           draggable: true,
           autoPan: true,
-          icon: iconFor(shown),
-          zIndexOffset: 800,
+          bubblingMouseEvents: false,
+          icon: iconFor(shown, paint),
+          zIndexOffset: 900,
         });
-        marker.on('add', () => {
+        const arm = () => {
           const root = marker.getElement();
-          const el = root?.querySelector('[data-pass-label]') as HTMLElement | null;
-          if (!root || !el) return;
+          if (!root || root.dataset.passArmed) return;
+          root.dataset.passArmed = '1';
           L.DomEvent.disableScrollPropagation(root);
-          L.DomEvent.on(el, 'dblclick', (ev: Event) => {
-            L.DomEvent.stop(ev);
-            if (el.isContentEditable) return;
-            marker.dragging?.disable();
-            const before = el.textContent || shown;
-            el.contentEditable = 'true';
-            el.style.cursor = 'text';
-            el.style.background = 'rgba(7,12,18,.92)';
-            el.style.outline = '1px solid #e2e8f0';
-            el.focus();
-            const range = document.createRange();
-            range.selectNodeContents(el);
-            const sel = window.getSelection();
-            sel?.removeAllRanges();
-            sel?.addRange(range);
-            const hold = (event: Event) => event.stopPropagation();
-            el.addEventListener('mousedown', hold);
-            el.addEventListener('pointerdown', hold);
-            let closed = false;
-            const finish = (keep: boolean) => {
-              if (closed) return;
-              closed = true;
-              const next = (el.textContent || '').replace(/\s+/g, ' ').trim();
-              const value = keep && next ? next : before;
-              el.textContent = value;
-              el.contentEditable = 'false';
-              el.style.cursor = 'grab';
-              el.style.background = '';
-              el.style.outline = '';
-              el.removeEventListener('mousedown', hold);
-              el.removeEventListener('pointerdown', hold);
-              marker.dragging?.enable();
-              const at = marker.getLatLng();
-              draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: value });
-              el.removeEventListener('blur', onBlur);
-              el.removeEventListener('keydown', onKey);
-            };
-            const onBlur = () => finish(true);
-            const onKey = (event: KeyboardEvent) => {
-              event.stopPropagation();
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                el.blur();
-              } else if (event.key === 'Escape') {
-                el.textContent = before;
-                finish(false);
-              }
-            };
-            el.addEventListener('blur', onBlur);
-            el.addEventListener('keydown', onKey);
+          // Bound after Leaflet's own drag listener, so the label moves and the map stays still.
+          L.DomEvent.on(root, 'mousedown touchstart dblclick', L.DomEvent.stopPropagation);
+        };
+        marker.on('add', arm);
+        marker.on('click', (ev) => {
+          L.DomEvent.stop(ev);
+          const at = marker.getLatLng();
+          const current = draggedLabels.current.get(key);
+          const words = current?.text ?? text;
+          const ink = cssColor(current?.color || color, color);
+          const pt = map.latLngToContainerPoint(at);
+          setLabelEditor({
+            key,
+            kind,
+            text: words,
+            color: ink,
+            openedText: words,
+            openedColor: ink,
+            x: pt.x,
+            y: pt.y,
           });
         });
         marker.on('dragend', () => {
           const at = marker.getLatLng();
           const prev = draggedLabels.current.get(key);
-          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: prev?.text });
+          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: prev?.text, color: prev?.color });
+          const pt = map.latLngToContainerPoint(at);
+          setLabelEditor((current) => (current && current.key === key ? { ...current, x: pt.x, y: pt.y } : current));
         });
+        labelMarkers.current.set(key, { marker, iconFor, arm });
         overlay.addLayer(marker);
       };
       sourceTracks.forEach((track) => {
@@ -523,7 +526,9 @@ export default function PredictMap({
           plan.nameAt.utcMs <= plan.nameNear.utcMs
             ? trackHeadingDeg(plan.nameAt, plan.nameNear)
             : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, (value) => trackNameIcon(value, heading));
+        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, '#f8fafc', 'name', (value, ink) =>
+          trackNameIcon(value, heading, ink),
+        );
         const named = targets.filter((area) => area.name === pass?.targetName);
         const frame = areaFrame(named.length ? named : targets);
         const stagger = (sourceTracks.indexOf(track) % 5) * 26;
@@ -538,8 +543,12 @@ export default function PredictMap({
         }
         const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem);
         const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem);
-        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, (value) => timeIcon(value, paint, 'above'));
-        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, (value) => timeIcon(value, paint, 'below'));
+        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, paint, 'time', (value, ink) =>
+          timeIcon(value, ink, 'above'),
+        );
+        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, paint, 'time', (value, ink) =>
+          timeIcon(value, ink, 'below'),
+        );
       });
     }
 
@@ -593,11 +602,29 @@ export default function PredictMap({
       fittedKeyRef.current = fitKey;
     }
 
+    const placeEditor = () => {
+      setLabelEditor((current) => {
+        if (!current) return current;
+        const slot = labelMarkers.current.get(current.key);
+        if (!slot) return current;
+        const pt = map.latLngToContainerPoint(slot.marker.getLatLng());
+        if (Math.abs(pt.x - current.x) < 0.5 && Math.abs(pt.y - current.y) < 0.5) return current;
+        return { ...current, x: pt.x, y: pt.y };
+      });
+    };
+    const closeEditor = () => setLabelEditor(null);
+    map.on('move', placeEditor);
+    map.on('click', closeEditor);
+
     if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
       adminFitRef.current = adminGeojson;
       const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
       if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
     }
+    return () => {
+      map.off('move', placeEditor);
+      map.off('click', closeEditor);
+    };
   }, [
     targets,
     result,
@@ -770,6 +797,20 @@ export default function PredictMap({
 
   const drawing = aoiDraw !== 'off';
 
+  const updateLabel = (key: string, text: string, color: string, fallback: string) => {
+    const ink = cssColor(color, fallback);
+    const slot = labelMarkers.current.get(key);
+    const at = slot?.marker.getLatLng();
+    const prev = draggedLabels.current.get(key);
+    if (at) draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text, color: ink });
+    else if (prev) draggedLabels.current.set(key, { ...prev, text, color: ink });
+    if (slot) {
+      slot.marker.setIcon(slot.iconFor(text.trim() ? text : ' ', ink));
+      slot.arm();
+    }
+    setLabelEditor((current) => (current && current.key === key ? { ...current, text, color: ink } : current));
+  };
+
   return (
     <>
       <div ref={containerRef} className="absolute inset-0 h-full w-full" style={{ background: '#0b1622' }} />
@@ -805,6 +846,55 @@ export default function PredictMap({
             Cancel
           </button>
         </div>
+      ) : null}
+      {labelEditor ? (
+        <form
+          className="pointer-events-auto absolute z-[1300] w-56 rounded bg-gray-950/95 p-2 text-gray-100 shadow-lg ring-1 ring-white/25"
+          style={{ left: Math.max(8, labelEditor.x - 16), top: labelEditor.y + 16 }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const text = labelEditor.text.trim();
+            updateLabel(
+              labelEditor.key,
+              text || labelEditor.openedText,
+              labelEditor.color,
+              labelEditor.openedColor,
+            );
+            setLabelEditor(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            updateLabel(labelEditor.key, labelEditor.openedText, labelEditor.openedColor, labelEditor.openedColor);
+            setLabelEditor(null);
+          }}
+        >
+          <div className="mb-1 text-[10px] uppercase tracking-wide text-gray-400">
+            {labelEditor.kind === 'name' ? 'Satellite name' : 'Pass time'}
+          </div>
+          <input
+            autoFocus
+            value={labelEditor.text}
+            aria-label={labelEditor.kind === 'name' ? 'Satellite name' : 'Pass time'}
+            onChange={(event) => updateLabel(labelEditor.key, event.target.value, labelEditor.color, labelEditor.openedColor)}
+            className="mb-2 w-full rounded bg-gray-900 px-2 py-1 text-sm outline-none ring-1 ring-white/15"
+          />
+          <label className="flex items-center gap-2 text-xs text-gray-300">
+            Color
+            <input
+              type="color"
+              aria-label={labelEditor.kind === 'name' ? 'Name color' : 'Time color'}
+              value={labelEditor.color}
+              onChange={(event) =>
+                updateLabel(labelEditor.key, labelEditor.text, event.target.value, labelEditor.openedColor)
+              }
+              className="h-7 w-10 cursor-pointer bg-transparent"
+            />
+          </label>
+          <p className="mt-1 text-[10px] leading-4 text-gray-500">Drag the label to move it. Enter keeps this. Escape restores it.</p>
+        </form>
       ) : null}
       {pinnedPass ? (
         <div
