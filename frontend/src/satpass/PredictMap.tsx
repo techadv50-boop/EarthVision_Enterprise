@@ -1170,7 +1170,7 @@ export default function PredictMap({
       ) : null}
       {labelEditor ? (
         <form
-          className="pointer-events-auto absolute z-[1300] w-56 rounded bg-gray-950/95 p-2 text-gray-100 shadow-lg ring-1 ring-white/25"
+          className="pointer-events-auto absolute z-[1300] max-h-[min(70vh,24rem)] w-56 overflow-y-auto rounded bg-gray-950/95 p-2 text-gray-100 shadow-lg ring-1 ring-white/25"
           style={{
             left: Math.max(8, Math.min(labelEditor.x, (containerRef.current?.clientWidth ?? 320) - 232)),
             top: Math.max(8, Math.min(labelEditor.y + 12, (containerRef.current?.clientHeight ?? 360) - 280)),
@@ -1246,6 +1246,43 @@ export default function PredictMap({
               className="h-7 w-10 cursor-pointer bg-transparent"
             />
           </label>
+          <label className="mt-2 flex items-center gap-2 text-xs text-gray-300">
+            Outline color
+            <input
+              type="color"
+              aria-label="Outline color"
+              value={labelEditor.outlineColor}
+              onChange={(event) =>
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  labelEditor.color,
+                  labelEditor.openedColor,
+                  labelEditor.size,
+                  true,
+                  event.target.value,
+                )
+              }
+              className="h-7 w-10 cursor-pointer bg-transparent"
+            />
+            <button
+              type="button"
+              onClick={() =>
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  labelEditor.color,
+                  labelEditor.openedColor,
+                  labelEditor.size,
+                  !labelEditor.outline,
+                  labelEditor.outlineColor,
+                )
+              }
+              className={`ml-auto rounded px-1.5 py-0.5 text-[10px] ${labelEditor.outline ? 'bg-cyan-600 text-white' : 'bg-white/10 text-gray-300'}`}
+            >
+              {labelEditor.outline ? 'On' : 'Off'}
+            </button>
+          </label>
           <div className="mt-2 flex items-center gap-2 text-xs text-gray-300">
             Size
             <button
@@ -1297,43 +1334,6 @@ export default function PredictMap({
           >
             {labelEditor.text.trim() || ' '}
           </div>
-          <label className="mt-2 flex items-center gap-2 text-xs text-gray-300">
-            <input
-              type="checkbox"
-              checked={labelEditor.outline}
-              onChange={(event) =>
-                updateLabel(
-                  labelEditor.key,
-                  labelEditor.text,
-                  labelEditor.color,
-                  labelEditor.openedColor,
-                  labelEditor.size,
-                  event.target.checked,
-                  labelEditor.outlineColor,
-                )
-              }
-              className="accent-cyan-500"
-            />
-            Outline
-            <input
-              type="color"
-              aria-label="Outline color"
-              value={labelEditor.outlineColor}
-              disabled={!labelEditor.outline}
-              onChange={(event) =>
-                updateLabel(
-                  labelEditor.key,
-                  labelEditor.text,
-                  labelEditor.color,
-                  labelEditor.openedColor,
-                  labelEditor.size,
-                  true,
-                  event.target.value,
-                )
-              }
-              className="ml-auto h-7 w-10 cursor-pointer bg-transparent disabled:opacity-40"
-            />
-          </label>
           <p className="mt-1 text-[10px] leading-4 text-gray-500">Drag the label to move it. Enter keeps this. Escape restores it.</p>
         </form>
       ) : null}
