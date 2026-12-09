@@ -284,7 +284,7 @@ export function frameIndiaPakistan(map: L.Map): boolean {
   return true;
 }
 
-export function createSatPassMap(container: HTMLElement): L.Map {
+export function createSatPassMap(container: HTMLElement, options?: L.MapOptions): L.Map {
   const map = L.map(container, {
     crs: L.CRS.EPSG4326,
     center: [22, 79],
@@ -298,6 +298,7 @@ export function createSatPassMap(container: HTMLElement): L.Map {
       [90, 180],
     ],
     maxBoundsViscosity: 1,
+    ...options,
   });
   ensureBaseMapPanes(map);
   let framed = false;

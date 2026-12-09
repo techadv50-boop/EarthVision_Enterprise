@@ -94,6 +94,8 @@ interface Props {
   onNotes?: (notes: MapNote[]) => void;
   /** Add-on. Off keeps the full pole-to-pole ground track. */
   aoiPassesOnly?: boolean;
+  /** False while another SatPass tab is open, so this map can stay in memory. */
+  active?: boolean;
 }
 
 function rectanglePolygon(a: L.LatLng, b: L.LatLng): GeoJSON.Polygon | null {
@@ -141,15 +143,56 @@ function cssColor(value: string, fallback: string) {
   return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
 }
 
-function timeIcon(text: string, color: string, side: 'above' | 'below') {
+const LABEL_EDITS_KEY = 'satpass.predict.labels';
+
+type LabelSpot = { lat: number; lon: number; text?: string; color?: string; size?: number };
+
+function clampLabelSize(value: number | undefined, fallback: number) {
+  const n = value == null ? fallback : value;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(32, Math.max(8, Math.round(n)));
+}
+
+function readLabelEdits(): Map<string, LabelSpot> {
+  try {
+    const raw = sessionStorage.getItem(LABEL_EDITS_KEY);
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw) as Record<string, LabelSpot>;
+    const spots = new Map<string, LabelSpot>();
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!value || !Number.isFinite(value.lat) || !Number.isFinite(value.lon)) continue;
+      spots.set(key, value);
+    }
+    return spots;
+  } catch {
+    return new Map();
+  }
+}
+
+function writeLabelEdits(spots: Map<string, LabelSpot>) {
+  const stored: Record<string, LabelSpot> = {};
+  spots.forEach((value, key) => {
+    stored[key] = value;
+  });
+  try {
+    sessionStorage.setItem(LABEL_EDITS_KEY, JSON.stringify(stored));
+  } catch {
+    /* The browser refused the write. The labels still stay for this visit. */
+  }
+}
+
+function timeIcon(text: string, color: string, side: 'above' | 'below', size = 12) {
   const safe = escapeHtml(text);
   const paint = cssColor(color, '#38bdf8');
-  const anchor: [number, number] = side === 'above' ? [56, 20] : [56, 0];
+  const px = clampLabelSize(size, 12);
+  const height = px + 8;
+  const width = Math.max(108, Math.ceil(text.length * px * 0.62) + 16);
+  const anchor: [number, number] = side === 'above' ? [Math.round(width / 2), height] : [Math.round(width / 2), 0];
   return L.divIcon({
     className: '',
-    iconSize: [112, 20],
+    iconSize: [width, height],
     iconAnchor: anchor,
-    html: `<div data-pass-label title="Drag to move. Click to edit the time and color." style="min-width:88px;height:20px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 12px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap;padding:0 6px">${safe}</div>`,
+    html: `<div data-pass-label title="Drag to move. Click to edit the time, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 ${px}px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -170,14 +213,17 @@ function areaFrame(areas: PredictTarget[]): L.LatLngBounds | null {
   return bounds;
 }
 
-function trackNameIcon(text: string, angle: number, color: string) {
+function trackNameIcon(text: string, angle: number, color: string, size = 13) {
   const safe = escapeHtml(text);
   const paint = cssColor(color, '#f8fafc');
+  const px = clampLabelSize(size, 13);
+  const height = px + 10;
+  const width = Math.max(88, Math.ceil(text.length * px * 0.64) + 16);
   return L.divIcon({
     className: '',
-    iconSize: [180, 24],
-    iconAnchor: [90, 12],
-    html: `<div data-pass-label title="Drag to move. Click to edit the name and color." style="min-width:80px;height:24px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 13px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap;padding:0 6px">${safe}</div>`,
+    iconSize: [width, height],
+    iconAnchor: [Math.round(width / 2), Math.round(height / 2)],
+    html: `<div data-pass-label title="Drag to move. Click to edit the name, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 ${px}px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -233,6 +279,7 @@ export default function PredictMap({
   aoiPassesOnly = false,
   notes = [],
   onNotes,
+  active = true,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -250,23 +297,24 @@ export default function PredictMap({
   onAoiCancelRef.current = onAoiCancel;
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
-  const [labelEpoch, setLabelEpoch] = useState(0);
-  const draggedLabels = useRef(new Map<string, { lat: number; lon: number; text?: string; color?: string }>());
+  const draggedLabels = useRef(readLabelEdits());
   const overlaySigRef = useRef<{ key: string; library: GeoJSON.FeatureCollection | null | undefined; admin: GeoJSON.FeatureCollection | null | undefined }>({
     key: '',
     library: undefined,
     admin: undefined,
   });
   const labelMarkers = useRef(
-    new Map<string, { marker: L.Marker; iconFor: (text: string, color: string) => L.DivIcon; arm: () => void }>(),
+    new Map<string, { marker: L.Marker; iconFor: (text: string, color: string, size: number) => L.DivIcon; arm: () => void }>(),
   );
   const [labelEditor, setLabelEditor] = useState<{
     key: string;
     kind: 'name' | 'time';
     text: string;
     color: string;
+    size: number;
     openedText: string;
     openedColor: string;
+    openedSize: number;
     x: number;
     y: number;
   } | null>(null);
@@ -279,7 +327,11 @@ export default function PredictMap({
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    const map = createSatPassMap(containerRef.current);
+    const map = createSatPassMap(containerRef.current, {
+      zoomAnimation: false,
+      fadeAnimation: false,
+      markerZoomAnimation: false,
+    });
     map.setMaxZoom(12);
     mapRef.current = map;
     fittedKeyRef.current = '';
@@ -322,6 +374,20 @@ export default function PredictMap({
   }, [onCursor]);
 
   useEffect(() => {
+    if (!active) return;
+    const map = mapRef.current;
+    if (!map) return;
+    const restore = () => {
+      const center = map.getCenter();
+      const zoom = map.getZoom();
+      map.invalidateSize();
+      map.setView(center, zoom, { animate: false });
+    };
+    const id = window.setTimeout(restore, 30);
+    return () => window.clearTimeout(id);
+  }, [active, leafletMap]);
+
+  useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     setLandmarksVisible(map, showLandmarks);
@@ -358,7 +424,6 @@ export default function PredictMap({
       aoiDraw,
       aoiPassesOnly ? '1' : '0',
       pinnedPassId ?? '',
-      String(labelEpoch),
     ].join('\n');
     const drawSame =
       drawKey === overlaySigRef.current.key &&
@@ -518,17 +583,18 @@ export default function PredictMap({
         text: string,
         color: string,
         kind: 'name' | 'time',
-        iconFor: (value: string, paint: string) => L.DivIcon,
+        iconFor: (value: string, paint: string, size: number) => L.DivIcon,
       ) => {
         const saved = draggedLabels.current.get(key);
         const shown = saved?.text ?? text;
         const paint = cssColor(saved?.color || color, color);
+        const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
         const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
           pane: 'markerPane',
           draggable: true,
           autoPan: true,
           bubblingMouseEvents: false,
-          icon: iconFor(shown, paint),
+          icon: iconFor(shown, paint, px),
           zIndexOffset: 900,
         });
         const arm = () => {
@@ -541,10 +607,17 @@ export default function PredictMap({
           L.DomEvent.on(root, 'mousedown touchstart dblclick', L.DomEvent.stopPropagation);
         };
         marker.on('add', arm);
-        const remember = () => {
+        const remember = (persist: boolean) => {
           const at = marker.getLatLng();
           const prev = draggedLabels.current.get(key);
-          draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text: prev?.text, color: prev?.color });
+          draggedLabels.current.set(key, {
+            lat: at.lat,
+            lon: at.lng,
+            text: prev?.text,
+            color: prev?.color,
+            size: prev?.size,
+          });
+          if (persist) writeLabelEdits(draggedLabels.current);
           return at;
         };
         marker.on('click', (ev) => {
@@ -553,14 +626,17 @@ export default function PredictMap({
           const current = draggedLabels.current.get(key);
           const words = current?.text ?? text;
           const ink = cssColor(current?.color || color, color);
+          const chosen = clampLabelSize(current?.size, kind === 'name' ? 13 : 12);
           const pt = map.latLngToContainerPoint(at);
           setLabelEditor({
             key,
             kind,
             text: words,
             color: ink,
+            size: chosen,
             openedText: words,
             openedColor: ink,
+            openedSize: chosen,
             x: pt.x,
             y: pt.y,
           });
@@ -568,10 +644,10 @@ export default function PredictMap({
         marker.on('dragstart', () => {
           map.dragging.disable();
         });
-        marker.on('drag', remember);
+        marker.on('drag', () => remember(false));
         marker.on('dragend', () => {
           map.dragging.enable();
-          const at = remember();
+          const at = remember(true);
           const pt = map.latLngToContainerPoint(at);
           setLabelEditor((current) => (current && current.key === key ? { ...current, x: pt.x, y: pt.y } : current));
         });
@@ -595,8 +671,8 @@ export default function PredictMap({
           plan.nameAt.utcMs <= plan.nameNear.utcMs
             ? trackHeadingDeg(plan.nameAt, plan.nameNear)
             : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, '#f8fafc', 'name', (value, ink) =>
-          trackNameIcon(value, heading, ink),
+        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, '#f8fafc', 'name', (value, ink, size) =>
+          trackNameIcon(value, heading, ink, size),
         );
         const named = targets.filter((area) => area.name === pass?.targetName);
         const frame = areaFrame(named.length ? named : targets);
@@ -614,13 +690,13 @@ export default function PredictMap({
             /* The map pane is not ready; keep the times on the track ends. */
           }
         }
-        const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem);
-        const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem);
-        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, paint, 'time', (value, ink) =>
-          timeIcon(value, ink, 'above'),
+        const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem, true);
+        const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem, true);
+        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, paint, 'time', (value, ink, size) =>
+          timeIcon(value, ink, 'above', size),
         );
-        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, paint, 'time', (value, ink) =>
-          timeIcon(value, ink, 'below'),
+        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, paint, 'time', (value, ink, size) =>
+          timeIcon(value, ink, 'below', size),
         );
       });
     }
@@ -732,17 +808,7 @@ export default function PredictMap({
     aoiDraw,
     aoiPassesOnly,
     pinnedPassId,
-    labelEpoch,
   ]);
-
-  useEffect(() => {
-    if (!leafletMap) return;
-    const bump = () => setLabelEpoch((value) => value + 1);
-    leafletMap.on('zoomend', bump);
-    return () => {
-      leafletMap.off('zoomend', bump);
-    };
-  }, [leafletMap]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -886,18 +952,21 @@ export default function PredictMap({
 
   const drawing = aoiDraw !== 'off';
 
-  const updateLabel = (key: string, text: string, color: string, fallback: string) => {
+  const updateLabel = (key: string, text: string, color: string, fallback: string, size: number) => {
     const ink = cssColor(color, fallback);
+    const px = clampLabelSize(size, 12);
     const slot = labelMarkers.current.get(key);
     const at = slot?.marker.getLatLng();
     const prev = draggedLabels.current.get(key);
-    if (at) draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, text, color: ink });
-    else if (prev) draggedLabels.current.set(key, { ...prev, text, color: ink });
+    const spot = { text, color: ink, size: px };
+    if (at) draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, ...spot });
+    else if (prev) draggedLabels.current.set(key, { ...prev, ...spot });
+    writeLabelEdits(draggedLabels.current);
     if (slot) {
-      slot.marker.setIcon(slot.iconFor(text.trim() ? text : ' ', ink));
+      slot.marker.setIcon(slot.iconFor(text.trim() ? text : ' ', ink, px));
       slot.arm();
     }
-    setLabelEditor((current) => (current && current.key === key ? { ...current, text, color: ink } : current));
+    setLabelEditor((current) => (current && current.key === key ? { ...current, text, color: ink, size: px } : current));
   };
 
   return (
@@ -950,13 +1019,20 @@ export default function PredictMap({
               text || labelEditor.openedText,
               labelEditor.color,
               labelEditor.openedColor,
+              labelEditor.size,
             );
             setLabelEditor(null);
           }}
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return;
             event.preventDefault();
-            updateLabel(labelEditor.key, labelEditor.openedText, labelEditor.openedColor, labelEditor.openedColor);
+            updateLabel(
+              labelEditor.key,
+              labelEditor.openedText,
+              labelEditor.openedColor,
+              labelEditor.openedColor,
+              labelEditor.openedSize,
+            );
             setLabelEditor(null);
           }}
         >
@@ -967,7 +1043,9 @@ export default function PredictMap({
             autoFocus
             value={labelEditor.text}
             aria-label={labelEditor.kind === 'name' ? 'Satellite name' : 'Pass time'}
-            onChange={(event) => updateLabel(labelEditor.key, event.target.value, labelEditor.color, labelEditor.openedColor)}
+            onChange={(event) =>
+              updateLabel(labelEditor.key, event.target.value, labelEditor.color, labelEditor.openedColor, labelEditor.size)
+            }
             className="mb-2 w-full rounded bg-gray-900 px-2 py-1 text-sm outline-none ring-1 ring-white/15"
           />
           <label className="flex items-center gap-2 text-xs text-gray-300">
@@ -977,11 +1055,47 @@ export default function PredictMap({
               aria-label={labelEditor.kind === 'name' ? 'Name color' : 'Time color'}
               value={labelEditor.color}
               onChange={(event) =>
-                updateLabel(labelEditor.key, labelEditor.text, event.target.value, labelEditor.openedColor)
+                updateLabel(labelEditor.key, labelEditor.text, event.target.value, labelEditor.openedColor, labelEditor.size)
               }
               className="h-7 w-10 cursor-pointer bg-transparent"
             />
           </label>
+          <div className="mt-2 flex items-center gap-2 text-xs text-gray-300">
+            Size
+            <button
+              type="button"
+              aria-label="Smaller text"
+              onClick={() =>
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  labelEditor.color,
+                  labelEditor.openedColor,
+                  labelEditor.size - 1,
+                )
+              }
+              className="h-6 w-6 rounded bg-white/10 text-sm leading-none hover:bg-white/20"
+            >
+              −
+            </button>
+            <span className="w-6 text-center tabular-nums">{labelEditor.size}</span>
+            <button
+              type="button"
+              aria-label="Larger text"
+              onClick={() =>
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  labelEditor.color,
+                  labelEditor.openedColor,
+                  labelEditor.size + 1,
+                )
+              }
+              className="h-6 w-6 rounded bg-white/10 text-sm leading-none hover:bg-white/20"
+            >
+              +
+            </button>
+          </div>
           <p className="mt-1 text-[10px] leading-4 text-gray-500">Drag the label to move it. Enter keeps this. Escape restores it.</p>
         </form>
       ) : null}

@@ -86,16 +86,36 @@ function newId() {
 
 const DEFAULT_PREDICT_TZ = 'Asia/Karachi';
 
+const PREDICT_WINDOW_KEY = 'satpass.predict.window';
+
+function readPredictWindow(fallbackZone: string) {
+  try {
+    const raw = sessionStorage.getItem(PREDICT_WINDOW_KEY);
+    if (!raw) return { start: '', end: '', zone: fallbackZone };
+    const parsed = JSON.parse(raw) as { start?: unknown; end?: unknown; zone?: unknown };
+    return {
+      start: typeof parsed.start === 'string' ? parsed.start : '',
+      end: typeof parsed.end === 'string' ? parsed.end : '',
+      zone: typeof parsed.zone === 'string' && parsed.zone ? parsed.zone : fallbackZone,
+    };
+  } catch {
+    return { start: '', end: '', zone: fallbackZone };
+  }
+}
+
 export default function PredictView({
   trackedSats,
   layersEpoch = 0,
   notes = [],
   onNotes,
+  active = true,
 }: {
   trackedSats: TrackedSat[];
   layersEpoch?: number;
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
+  /** False while another SatPass tab is showing. The predict page stays mounted. */
+  active?: boolean;
 }) {
   const tzDefault = DEFAULT_PREDICT_TZ;
 
@@ -123,9 +143,9 @@ export default function PredictView({
   const [searchHits, setSearchHits] = useState<TleResult[]>([]);
   const [pendingKind, setPendingKind] = useState<'auto' | SatelliteKind>('auto');
 
-  const [startLocal, setStartLocal] = useState('');
-  const [endLocal, setEndLocal] = useState('');
-  const [timeZone, setTimeZone] = useState(tzDefault);
+  const [startLocal, setStartLocal] = useState(() => readPredictWindow(tzDefault).start);
+  const [endLocal, setEndLocal] = useState(() => readPredictWindow(tzDefault).end);
+  const [timeZone, setTimeZone] = useState(() => readPredictWindow(tzDefault).zone);
   const [labelMin, setLabelMin] = useState<1 | 2 | 5 | 10>(5);
   const [minEl, setMinEl] = useState(10);
   const [swathKm, setSwathKm] = useState(60);
@@ -158,6 +178,14 @@ export default function PredictView({
   const [adminLevel, setAdminLevel] = useState<0 | 1 | 2 | null>(null);
   const [adminGeojson, setAdminGeojson] = useState<GeoJSON.FeatureCollection | null>(null);
   const [aoiPassesOnly, setAoiPassesOnly] = useState(false);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(PREDICT_WINDOW_KEY, JSON.stringify({ start: startLocal, end: endLocal, zone: timeZone }));
+    } catch {
+      /* The browser refused the write. The window still stays while this page is open. */
+    }
+  }, [startLocal, endLocal, timeZone]);
 
   const startDate = startLocal.slice(0, 10);
   const endDate = endLocal.slice(0, 10);
@@ -1783,6 +1811,7 @@ export default function PredictView({
                 swathOn={swathOn}
                 timeHidden={timeHidden}
                 timeZone={timeZone}
+                active={active}
                 aoiPassesOnly={aoiPassesOnly}
                 onCursor={setCursor}
                 libraryGeojson={libraryGeojson}
@@ -1980,7 +2009,7 @@ export default function PredictView({
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
                             </span>
                             <span className="block pl-2.5 text-gray-500">
-                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay)}
+                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay, true)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay, true)}
                             </span>
                           </span>
                         </label>

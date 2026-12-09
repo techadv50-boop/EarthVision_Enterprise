@@ -345,15 +345,17 @@ export default function SatPassPage() {
         </div>
       </header>
 
-      {mode === 'predict' ? (
+      <div style={mode === 'predict' ? { display: 'contents' } : { display: 'none' }}>
         <PredictView
           key={user?.id ?? 'predict'}
+          active={mode === 'predict'}
           trackedSats={sats}
           layersEpoch={layersEpoch}
           notes={notes}
           onNotes={setNotes}
         />
-      ) : mode === 'watch' ? (
+      </div>
+      {mode === 'predict' ? null : mode === 'watch' ? (
         <WatchView notes={notes} onNotes={setNotes} />
       ) : mode === 'history' ? (
         <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
