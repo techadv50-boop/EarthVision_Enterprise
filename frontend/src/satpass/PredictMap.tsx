@@ -100,8 +100,11 @@ interface Props {
   /** Chosen swath and track colors, keyed by pass id. */
   passColors?: Record<string, string>;
   onPassColor?: (passId: string, color: string) => void;
-  /** Sidebar, layers, and the event window are hidden, so the map box changes size. */
+  /** The event window is hidden. Marks already on the map stay. */
   chromeHidden?: boolean;
+  /** The sidebar is hidden, so the map box changes width. */
+  sidebarHidden?: boolean;
+  onHideEvent?: () => void;
   /** Dark or colored edge around satellite names and pass times. */
   wordOutline?: boolean;
   outlineColor?: string;
@@ -368,6 +371,8 @@ export default function PredictMap({
   passColors,
   onPassColor,
   chromeHidden = false,
+  sidebarHidden = false,
+  onHideEvent,
   wordOutline = true,
   outlineColor = '#041018',
 }: Props) {
@@ -475,7 +480,7 @@ export default function PredictMap({
     };
     const id = window.setTimeout(restore, 30);
     return () => window.clearTimeout(id);
-  }, [active, leafletMap, chromeHidden]);
+  }, [active, leafletMap, chromeHidden, sidebarHidden]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1132,6 +1137,7 @@ export default function PredictMap({
         onChange={onNotes ?? (() => undefined)}
         suspended={drawing}
         chromeHidden={chromeHidden}
+        onHide={onHideEvent}
       />
       {drawing ? (
         <div className="pointer-events-auto absolute bottom-3 left-1/2 z-[1100] flex -translate-x-1/2 items-center gap-2 rounded bg-gray-950/90 px-3 py-1.5 text-[11px] text-amber-200 ring-1 ring-amber-500/40">

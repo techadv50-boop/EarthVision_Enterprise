@@ -103,6 +103,32 @@ function readPredictWindow(fallbackZone: string) {
   }
 }
 
+const WINDOWS_KEY = 'satpass.predict.windows';
+
+function readClosedWindows() {
+  const open = { sidebar: false, layers: false, event: false };
+  try {
+    const raw = sessionStorage.getItem(WINDOWS_KEY);
+    if (!raw) return open;
+    const parsed = JSON.parse(raw) as { sidebar?: unknown; layers?: unknown; event?: unknown };
+    return {
+      sidebar: parsed.sidebar === true,
+      layers: parsed.layers === true,
+      event: parsed.event === true,
+    };
+  } catch {
+    return open;
+  }
+}
+
+function writeClosedWindows(value: { sidebar: boolean; layers: boolean; event: boolean }) {
+  try {
+    sessionStorage.setItem(WINDOWS_KEY, JSON.stringify(value));
+  } catch {
+    /* this browser session can still hide the windows */
+  }
+}
+
 export default function PredictView({
   trackedSats,
   layersEpoch = 0,
@@ -180,7 +206,22 @@ export default function PredictView({
   const [adminLevel, setAdminLevel] = useState<0 | 1 | 2 | null>(null);
   const [adminGeojson, setAdminGeojson] = useState<GeoJSON.FeatureCollection | null>(null);
   const [aoiPassesOnly, setAoiPassesOnly] = useState(false);
-  const [panelsHidden, setPanelsHidden] = useState(false);
+  const [closed, setClosed] = useState(() => readClosedWindows());
+  const allClosed = closed.sidebar && closed.layers && closed.event;
+  const setWindow = (key: 'sidebar' | 'layers' | 'event', hidden: boolean) => {
+    setClosed((current) => {
+      const next = { ...current, [key]: hidden };
+      writeClosedWindows(next);
+      return next;
+    });
+  };
+  const toggleAllWindows = () => {
+    const next = allClosed
+      ? { sidebar: false, layers: false, event: false }
+      : { sidebar: true, layers: true, event: true };
+    writeClosedWindows(next);
+    setClosed(next);
+  };
   const [passColors, setPassColors] = useState<Record<string, string>>(() => {
     try {
       const raw = sessionStorage.getItem('satpass.predict.pass-colors');
@@ -1022,7 +1063,17 @@ export default function PredictView({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className={`${panelsHidden ? 'hidden' : 'flex'} h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950`}>
+      <aside className={`${closed.sidebar ? 'hidden' : 'flex'} h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950`}>
+        <div className="flex items-center justify-between border-b border-white/10 px-4 py-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Sidebar</span>
+          <button
+            type="button"
+            onClick={() => setWindow('sidebar', true)}
+            className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-gray-100 hover:bg-white/20"
+          >
+            Hide
+          </button>
+        </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
@@ -1811,11 +1862,27 @@ export default function PredictView({
           </button>
           <button
             type="button"
-            onClick={() => setPanelsHidden((value) => !value)}
-            className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10"
+            onClick={toggleAllWindows}
+            title="Hide the sidebar, the Layers list, and the Event window so the map fills the screen"
+            className="rounded bg-cyan-700 px-2 py-1 font-semibold text-white hover:bg-cyan-600"
           >
-            {panelsHidden ? 'Show panels' : 'Hide panels'}
+            {allClosed ? 'Show windows' : 'Hide windows'}
           </button>
+          {closed.sidebar ? (
+            <button type="button" onClick={() => setWindow('sidebar', false)} className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10">
+              Sidebar
+            </button>
+          ) : null}
+          {closed.layers ? (
+            <button type="button" onClick={() => setWindow('layers', false)} className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10">
+              Layers
+            </button>
+          ) : null}
+          {closed.event ? (
+            <button type="button" onClick={() => setWindow('event', false)} className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10">
+              Event
+            </button>
+          ) : null}
           <span className="ml-auto font-mono text-gray-500">{cursor}</span>
         </div>
         <div className="relative z-0 min-h-0 flex-1">
@@ -1849,7 +1916,9 @@ export default function PredictView({
                 timeHidden={timeHidden}
                 timeZone={timeZone}
                 active={active}
-                chromeHidden={panelsHidden}
+                chromeHidden={closed.event}
+                sidebarHidden={closed.sidebar}
+                onHideEvent={() => setWindow('event', true)}
                 passColors={passColors}
                 onPassColor={setPassColor}
                 aoiPassesOnly={aoiPassesOnly}
@@ -1861,9 +1930,18 @@ export default function PredictView({
                 adminGeojson={adminGeojson}
                 onAdminAoi={applyAdminFeature}
               />
-              {panelsHidden ? null : (
+              {closed.layers ? null : (
               <div className="pointer-events-auto absolute right-3 top-3 z-[1000] max-h-[calc(100%-1.5rem)] w-64 overflow-y-auto space-y-2 rounded bg-gray-950/90 p-2 text-[11px] ring-1 ring-white/10">
-                <p className="font-semibold uppercase tracking-wide text-gray-300">Layers</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold uppercase tracking-wide text-gray-300">Layers</p>
+                  <button
+                    type="button"
+                    onClick={() => setWindow('layers', true)}
+                    className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-gray-100 hover:bg-white/20"
+                  >
+                    Hide
+                  </button>
+                </div>
                 <label className="flex items-center gap-1.5 text-gray-300">
                   <input
                     type="checkbox"

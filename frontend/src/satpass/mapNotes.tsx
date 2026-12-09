@@ -77,6 +77,7 @@ export function EventToolbar({
   onSave,
   canSave = false,
   suspended = false,
+  onHide,
 }: {
   tool: NoteTool;
   onTool: (tool: NoteTool) => void;
@@ -94,6 +95,7 @@ export function EventToolbar({
   onSave?: () => void;
   canSave?: boolean;
   suspended?: boolean;
+  onHide?: () => void;
 }) {
   const active = (id: NoteTool) =>
     tool === id ? 'bg-amber-400 text-black' : 'bg-white/5 text-gray-200 hover:bg-white/10';
@@ -131,6 +133,16 @@ export function EventToolbar({
             className="rounded bg-emerald-500 px-1 py-0 font-medium text-black"
           >
             Save
+          </button>
+        ) : null}
+        {onHide ? (
+          <button
+            type="button"
+            onClick={onHide}
+            title="Hide the event window"
+            className="ml-auto rounded bg-white/10 px-1 py-0 text-gray-100 hover:bg-white/20"
+          >
+            Hide
           </button>
         ) : null}
       </div>
@@ -327,6 +339,7 @@ export default function MapNotesLayer({
   onChange,
   suspended = false,
   chromeHidden = false,
+  onHide,
 }: {
   map: L.Map | null;
   notes: MapNote[];
@@ -334,6 +347,7 @@ export default function MapNotesLayer({
   suspended?: boolean;
   /** Hide the event window. Marks already on the map stay. */
   chromeHidden?: boolean;
+  onHide?: () => void;
 }) {
   const [tool, setTool] = useState<NoteTool>('off');
   const [color, setColor] = useState(NOTE_COLORS[0]);
@@ -522,6 +536,7 @@ export default function MapNotesLayer({
           notes.some((note) => note.geometry.type === 'Polygon' && !note.fixed)
         }
         suspended={suspended}
+        onHide={onHide}
       />
       )}
     </>
