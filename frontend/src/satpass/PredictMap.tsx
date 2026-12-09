@@ -102,6 +102,9 @@ interface Props {
   onPassColor?: (passId: string, color: string) => void;
   /** Sidebar, layers, and the event window are hidden, so the map box changes size. */
   chromeHidden?: boolean;
+  /** Dark or colored edge around satellite names and pass times. */
+  wordOutline?: boolean;
+  outlineColor?: string;
 }
 
 function rectanglePolygon(a: L.LatLng, b: L.LatLng): GeoJSON.Polygon | null {
@@ -187,18 +190,33 @@ function writeLabelEdits(spots: Map<string, LabelSpot>) {
   }
 }
 
-function timeIcon(text: string, color: string, side: 'above' | 'below', size = 12) {
+function wordEdge(px: number, outline: boolean, outlineColor: string) {
+  if (!outline) return 'text-shadow:0 1px 2px #000,0 0 2px #000';
+  const ink = cssColor(outlineColor, '#041018');
+  const stroke = Math.max(1, Math.round(px / 7));
+  return `-webkit-text-stroke:${stroke}px ${ink};paint-order:stroke fill;text-shadow:0 0 0 ${ink}`;
+}
+
+function timeIcon(
+  text: string,
+  color: string,
+  side: 'above' | 'below',
+  size = 12,
+  outline = true,
+  outlineColor = '#041018',
+) {
   const safe = escapeHtml(text);
   const paint = cssColor(color, '#38bdf8');
   const px = clampLabelSize(size, 12);
-  const height = px + 8;
-  const width = Math.max(108, Math.ceil(text.length * px * 0.62) + 16);
+  const pad = outline ? Math.max(2, Math.round(px / 7)) : 0;
+  const height = px + 8 + pad * 2;
+  const width = Math.max(108, Math.ceil(text.length * px * 0.62) + 16 + pad * 2);
   const anchor: [number, number] = side === 'above' ? [Math.round(width / 2), height] : [Math.round(width / 2), 0];
   return L.divIcon({
     className: '',
     iconSize: [width, height],
     iconAnchor: anchor,
-    html: `<div data-pass-label title="Drag to move. Click to edit the time, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 ${px}px Inter,sans-serif;text-shadow:0 1px 2px #000,0 0 2px #000;white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="Drag to move. Click to edit the time, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 ${px}px Inter,sans-serif;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -219,17 +237,25 @@ function areaFrame(areas: PredictTarget[]): L.LatLngBounds | null {
   return bounds;
 }
 
-function trackNameIcon(text: string, angle: number, color: string, size = 13) {
+function trackNameIcon(
+  text: string,
+  angle: number,
+  color: string,
+  size = 13,
+  outline = true,
+  outlineColor = '#041018',
+) {
   const safe = escapeHtml(text);
   const paint = cssColor(color, '#f8fafc');
   const px = clampLabelSize(size, 13);
-  const height = px + 10;
-  const width = Math.max(88, Math.ceil(text.length * px * 0.64) + 16);
+  const pad = outline ? Math.max(2, Math.round(px / 7)) : 0;
+  const height = px + 10 + pad * 2;
+  const width = Math.max(88, Math.ceil(text.length * px * 0.64) + 16 + pad * 2);
   return L.divIcon({
     className: '',
     iconSize: [width, height],
     iconAnchor: [Math.round(width / 2), Math.round(height / 2)],
-    html: `<div data-pass-label title="Drag to move. Click to edit the name, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 ${px}px Inter,sans-serif;letter-spacing:0.2px;text-shadow:0 1px 2px #000,0 0 3px #000;white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="Drag to move. Click to edit the name, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -317,6 +343,8 @@ export default function PredictMap({
   passColors,
   onPassColor,
   chromeHidden = false,
+  wordOutline = true,
+  outlineColor = '#041018',
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -448,6 +476,7 @@ export default function PredictMap({
       [...hiddenSats].sort().join(','),
       [...hiddenPasses].sort().join(','),
       showLabels ? '1' : '0',
+      wordOutline ? `outline:${outlineColor}` : 'outline:off',
       showTarget ? '1' : '0',
       swathOn ? [...swathOn].sort().join(',') : '',
       timeHidden ? [...timeHidden].sort().join(',') : '',
@@ -722,7 +751,7 @@ export default function PredictMap({
             ? trackHeadingDeg(plan.nameAt, plan.nameNear)
             : trackHeadingDeg(plan.nameNear, plan.nameAt);
         addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, '#f8fafc', 'name', (value, ink, size) =>
-          trackNameIcon(value, heading, ink, size),
+          trackNameIcon(value, heading, ink, size, wordOutline, outlineColor),
         );
         const named = targets.filter((area) => area.name === pass?.targetName);
         const frame = areaFrame(named.length ? named : targets);
@@ -743,10 +772,10 @@ export default function PredictMap({
         const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem, true);
         const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem, true);
         addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, paint, 'time', (value, ink, size) =>
-          timeIcon(value, ink, 'above', size),
+          timeIcon(value, ink, 'above', size, wordOutline, outlineColor),
         );
         addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, paint, 'time', (value, ink, size) =>
-          timeIcon(value, ink, 'below', size),
+          timeIcon(value, ink, 'below', size, wordOutline, outlineColor),
         );
       });
     }
@@ -846,6 +875,8 @@ export default function PredictMap({
     hiddenSats,
     hiddenPasses,
     showLabels,
+    wordOutline,
+    outlineColor,
     showTarget,
     swathOn,
     timeHidden,

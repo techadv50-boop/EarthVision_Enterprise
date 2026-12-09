@@ -159,6 +159,8 @@ export default function PredictView({
   const [hiddenSats, setHiddenSats] = useState<Set<string>>(new Set());
   const [hiddenPasses, setHiddenPasses] = useState<Set<string>>(new Set());
   const [showLabels, setShowLabels] = useState(true);
+  const [wordOutline, setWordOutline] = useState(true);
+  const [outlineColor, setOutlineColor] = useState('#041018');
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [showCountryNames, setShowCountryNames] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
@@ -1833,6 +1835,8 @@ export default function PredictView({
                 hiddenSats={hiddenSats}
                 hiddenPasses={hiddenPasses}
                 showLabels={showLabels}
+                wordOutline={wordOutline}
+                outlineColor={outlineColor}
                 showLandmarks={showLandmarks}
                 showCountryNames={showCountryNames}
                 aoiDraw={aoiDraw}
@@ -1938,6 +1942,26 @@ export default function PredictView({
                   />
                   Time labels
                 </label>
+                <label className="flex items-center gap-1.5 text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={wordOutline}
+                    onChange={() => setWordOutline((value) => !value)}
+                    className="accent-cyan-500"
+                  />
+                  <span className="min-w-0 flex-1">Word outline</span>
+                  <input
+                    type="color"
+                    aria-label="Outline color"
+                    value={outlineColor}
+                    disabled={!wordOutline}
+                    onChange={(event) => setOutlineColor(event.target.value)}
+                    className="h-4 w-5 cursor-pointer bg-transparent disabled:opacity-40"
+                  />
+                </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  A colored edge around satellite names and pass times, so they stay readable on the swath.
+                </p>
                 <p className="pt-1 font-semibold uppercase tracking-wide text-gray-300">Satellites</p>
                 {[...sats]
                   .map((sat, index) => ({
