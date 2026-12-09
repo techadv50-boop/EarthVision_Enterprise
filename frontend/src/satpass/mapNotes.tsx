@@ -326,11 +326,14 @@ export default function MapNotesLayer({
   notes,
   onChange,
   suspended = false,
+  chromeHidden = false,
 }: {
   map: L.Map | null;
   notes: MapNote[];
   onChange: (notes: MapNote[]) => void;
   suspended?: boolean;
+  /** Hide the event window. Marks already on the map stay. */
+  chromeHidden?: boolean;
 }) {
   const [tool, setTool] = useState<NoteTool>('off');
   const [color, setColor] = useState(NOTE_COLORS[0]);
@@ -491,6 +494,7 @@ export default function MapNotesLayer({
   return (
     <>
       <CursorReadout map={map} active={capturing} />
+      {chromeHidden ? null : (
       <EventToolbar
         tool={tool}
         onTool={(next) => {
@@ -519,6 +523,7 @@ export default function MapNotesLayer({
         }
         suspended={suspended}
       />
+      )}
     </>
   );
 }

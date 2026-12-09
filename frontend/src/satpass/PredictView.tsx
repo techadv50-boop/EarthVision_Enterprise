@@ -178,6 +178,32 @@ export default function PredictView({
   const [adminLevel, setAdminLevel] = useState<0 | 1 | 2 | null>(null);
   const [adminGeojson, setAdminGeojson] = useState<GeoJSON.FeatureCollection | null>(null);
   const [aoiPassesOnly, setAoiPassesOnly] = useState(false);
+  const [panelsHidden, setPanelsHidden] = useState(false);
+  const [passColors, setPassColors] = useState<Record<string, string>>(() => {
+    try {
+      const raw = sessionStorage.getItem('satpass.predict.pass-colors');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const colors: Record<string, string> = {};
+      for (const [id, color] of Object.entries(parsed)) {
+        if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) colors[id] = color.toLowerCase();
+      }
+      return colors;
+    } catch {
+      return {};
+    }
+  });
+  const setPassColor = (passId: string, color: string) => {
+    setPassColors((prev) => {
+      const next = { ...prev, [passId]: color };
+      try {
+        sessionStorage.setItem('satpass.predict.pass-colors', JSON.stringify(next));
+      } catch {
+        /* The color still applies until this page is closed. */
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     try {
@@ -994,7 +1020,7 @@ export default function PredictView({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="flex h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950">
+      <aside className={`${panelsHidden ? 'hidden' : 'flex'} h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950`}>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
@@ -1781,6 +1807,13 @@ export default function PredictView({
             <ImageDown className="h-3.5 w-3.5" />
             {mapExporting ? 'Exporting…' : 'Export map'}
           </button>
+          <button
+            type="button"
+            onClick={() => setPanelsHidden((value) => !value)}
+            className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10"
+          >
+            {panelsHidden ? 'Show panels' : 'Hide panels'}
+          </button>
           <span className="ml-auto font-mono text-gray-500">{cursor}</span>
         </div>
         <div className="relative z-0 min-h-0 flex-1">
@@ -1812,6 +1845,9 @@ export default function PredictView({
                 timeHidden={timeHidden}
                 timeZone={timeZone}
                 active={active}
+                chromeHidden={panelsHidden}
+                passColors={passColors}
+                onPassColor={setPassColor}
                 aoiPassesOnly={aoiPassesOnly}
                 onCursor={setCursor}
                 libraryGeojson={libraryGeojson}
@@ -1821,6 +1857,7 @@ export default function PredictView({
                 adminGeojson={adminGeojson}
                 onAdminAoi={applyAdminFeature}
               />
+              {panelsHidden ? null : (
               <div className="pointer-events-auto absolute right-3 top-3 z-[1000] max-h-[calc(100%-1.5rem)] w-64 overflow-y-auto space-y-2 rounded bg-gray-950/90 p-2 text-[11px] ring-1 ring-white/10">
                 <p className="font-semibold uppercase tracking-wide text-gray-300">Layers</p>
                 <label className="flex items-center gap-1.5 text-gray-300">
@@ -1998,9 +2035,13 @@ export default function PredictView({
                           <span className="min-w-0 flex-1 leading-tight">
                             <span className="flex items-baseline justify-between gap-2">
                               <span>
-                                <span
-                                  className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
-                                  style={{ background: passPaintColor(p.passId, p.satelliteId) }}
+                                <input
+                                  type="color"
+                                  aria-label={`Swath color for ${p.satelliteName} pass ${p.passNumber}`}
+                                  value={passColors[p.passId] ?? passPaintColor(p.passId, p.satelliteId)}
+                                  onClick={(event) => event.preventDefault()}
+                                  onChange={(event) => setPassColor(p.passId, event.target.value)}
+                                  className="mr-1 inline-block h-3.5 w-4 cursor-pointer bg-transparent align-middle"
                                 />
                                 <span className="font-mono text-gray-300">
                                   {p.satelliteName} P{p.passNumber}
@@ -2020,6 +2061,7 @@ export default function PredictView({
                 })}
                 {sats.length === 0 && <p className="text-gray-500">Add satellites to see tracks.</p>}
               </div>
+              )}
             </>
           )}
         </div>

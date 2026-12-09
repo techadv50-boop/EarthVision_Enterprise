@@ -122,6 +122,32 @@ function spreadMapLabels(map: L.Map) {
   }
 }
 
+const canvasByPane = new WeakMap<L.Map, Map<string, L.Canvas>>();
+
+/** One canvas for a pane. Zoom then moves that picture instead of every outline. */
+export function paneCanvas(map: L.Map, pane: string): L.Canvas {
+  let panes = canvasByPane.get(map);
+  if (!panes) {
+    panes = new Map();
+    canvasByPane.set(map, panes);
+  }
+  let renderer = panes.get(pane);
+  if (!renderer) {
+    renderer = L.canvas({ pane });
+    const canvas = renderer as L.Canvas & {
+      _ctx?: CanvasRenderingContext2D;
+      _redraw?: () => void;
+    };
+    const redraw = canvas._redraw?.bind(canvas);
+    canvas._redraw = () => {
+      if (!canvas._ctx || !redraw) return;
+      redraw();
+    };
+    panes.set(pane, renderer);
+  }
+  return renderer;
+}
+
 const landmarkControls = new WeakMap<L.Map, { layer: L.LayerGroup; paint: () => void }>();
 const countryNameControls = new WeakMap<L.Map, { layer: L.LayerGroup; visible: boolean }>();
 
@@ -216,11 +242,13 @@ export function addBaseMap(map: L.Map) {
     .then((geo: GeoJSON.FeatureCollection) => {
       const countryName = (feature?: GeoJSON.Feature) =>
         String((feature?.properties as { NAME?: string } | null)?.NAME ?? '');
+      const land = paneCanvas(map, 'basemapPane');
       L.geoJSON(geo, {
         pane: 'basemapPane',
+        renderer: land,
         interactive: false,
         style: () => ({ ...LAND }),
-      }).addTo(map);
+      } as L.GeoJSONOptions).addTo(map);
       const outlined = geo.features.filter((feature) => {
         const name = countryName(feature);
         return name === 'Pakistan' || name === 'India';
@@ -230,9 +258,10 @@ export function addBaseMap(map: L.Map) {
         outlines,
         {
           pane: 'basemapPane',
+          renderer: land,
           interactive: false,
           style: (feature) => ({ ...countryBoundaryStyle(countryName(feature)), fillOpacity: 0 }),
-        },
+        } as L.GeoJSONOptions,
       ).addTo(map);
 
       const names = countryNameControl(map);

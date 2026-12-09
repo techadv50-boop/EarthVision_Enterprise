@@ -6,6 +6,7 @@ import {
   createSatPassMap,
   frameIndiaPakistan,
   INDIA_PAKISTAN_BOUNDS,
+  paneCanvas,
   setCountryNamesVisible,
   setLandmarksVisible,
 } from './baseMap';
@@ -96,6 +97,11 @@ interface Props {
   aoiPassesOnly?: boolean;
   /** False while another SatPass tab is open, so this map can stay in memory. */
   active?: boolean;
+  /** Chosen swath and track colors, keyed by pass id. */
+  passColors?: Record<string, string>;
+  onPassColor?: (passId: string, color: string) => void;
+  /** Sidebar, layers, and the event window are hidden, so the map box changes size. */
+  chromeHidden?: boolean;
 }
 
 function rectanglePolygon(a: L.LatLng, b: L.LatLng): GeoJSON.Polygon | null {
@@ -227,6 +233,34 @@ function trackNameIcon(text: string, angle: number, color: string, size = 13) {
   });
 }
 
+function drawnGeoJSON(data: GeoJSON.GeoJsonObject, options: L.GeoJSONOptions & { renderer: L.Renderer }) {
+  return L.geoJSON(data, options as L.GeoJSONOptions);
+}
+
+function thinList<T>(items: T[], max: number): T[] {
+  if (items.length <= max) return items;
+  const last = items.length - 1;
+  const step = Math.ceil(last / (max - 1));
+  const out: T[] = [];
+  for (let i = 0; i < last; i += step) out.push(items[i]);
+  out.push(items[last]);
+  return out;
+}
+
+/** Keep a long swath from turning into tens of thousands of corners. */
+function thinDrawnGeometry(geometry: GeoJSON.Geometry): GeoJSON.Geometry {
+  if (geometry.type === 'Polygon') {
+    return { ...geometry, coordinates: geometry.coordinates.map((ring) => thinList(ring, 720)) };
+  }
+  if (geometry.type === 'MultiPolygon') {
+    return {
+      ...geometry,
+      coordinates: geometry.coordinates.map((poly) => poly.map((ring) => thinList(ring, 720))),
+    };
+  }
+  return geometry;
+}
+
 function splitLon(samples: { lat: number; lon: number }[]) {
   const segs: { lat: number; lon: number }[][] = [];
   let cur: { lat: number; lon: number }[] = [];
@@ -280,6 +314,9 @@ export default function PredictMap({
   notes = [],
   onNotes,
   active = true,
+  passColors,
+  onPassColor,
+  chromeHidden = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -327,11 +364,7 @@ export default function PredictMap({
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    const map = createSatPassMap(containerRef.current, {
-      zoomAnimation: false,
-      fadeAnimation: false,
-      markerZoomAnimation: false,
-    });
+    const map = createSatPassMap(containerRef.current);
     map.setMaxZoom(12);
     mapRef.current = map;
     fittedKeyRef.current = '';
@@ -385,7 +418,7 @@ export default function PredictMap({
     };
     const id = window.setTimeout(restore, 30);
     return () => window.clearTimeout(id);
-  }, [active, leafletMap]);
+  }, [active, leafletMap, chromeHidden]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -424,6 +457,12 @@ export default function PredictMap({
       aoiDraw,
       aoiPassesOnly ? '1' : '0',
       pinnedPassId ?? '',
+      passColors
+        ? Object.entries(passColors)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([id, color]) => `${id}:${color}`)
+            .join(',')
+        : '',
     ].join('\n');
     const drawSame =
       drawKey === overlaySigRef.current.key &&
@@ -431,11 +470,17 @@ export default function PredictMap({
       adminGeojson === overlaySigRef.current.admin;
     if (!drawSame) {
       overlay.clearLayers();
+    const vectors = paneCanvas(map, 'overlayPane');
+    const paintFor = (passId: string, satelliteId: string) => {
+      const chosen = passColors?.[passId];
+      return chosen && /^#[0-9a-fA-F]{6}$/.test(chosen) ? chosen.toLowerCase() : passPaintColor(passId, satelliteId);
+    };
     const passById = new Map((result?.passes || []).map((p) => [p.passId, p]));
 
     if (aoiDraw === 'off' && adminGeojson?.features?.length) {
-      const admin = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject, {
+      const admin = drawnGeoJSON(adminGeojson as GeoJSON.GeoJsonObject, {
         pane: 'overlayPane',
+        renderer: vectors,
         style: (feat) => {
           const name = String((feat?.properties as { name?: string } | null)?.name || '');
           const on = Boolean(name && targets.some((area) => area.name === name));
@@ -459,8 +504,9 @@ export default function PredictMap({
     }
 
     if (showLibrary && libraryGeojson?.features?.length) {
-      const lib = L.geoJSON(libraryGeojson as GeoJSON.GeoJsonObject, {
+      const lib = drawnGeoJSON(libraryGeojson as GeoJSON.GeoJsonObject, {
         pane: 'overlayPane',
+        renderer: vectors,
         style: (feat) => {
           const fid = feat ? libraryFeatureId(feat as GeoJSON.Feature, 0) : '';
           const on = selectedFeatureIds?.has(fid);
@@ -490,11 +536,13 @@ export default function PredictMap({
       targets.forEach((area, index) => {
         const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
         const weight = area.weight ?? 3;
-        const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject, {
+        const layer = drawnGeoJSON(area.geometry as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
+          renderer: vectors,
           pointToLayer: (_f, latlng) =>
             L.circleMarker(latlng, {
               pane: 'overlayPane',
+              renderer: vectors,
               radius: 7,
               color,
               fillColor: color,
@@ -540,11 +588,12 @@ export default function PredictMap({
       const fillOpacity = 0.22 + ((pass?.passNumber ?? 1) % 3) * 0.06;
       const trackOpacity = pass?.imagingEligible === false ? 0.55 : 0.95;
 
-      const paint = passPaintColor(track.passId, track.satelliteId);
+      const paint = paintFor(track.passId, track.satelliteId);
 
       if (swathOn?.has(track.satelliteId) && track.footprint) {
-        const poly = L.geoJSON(track.footprint as GeoJSON.GeoJsonObject, {
+        const poly = drawnGeoJSON(thinDrawnGeometry(track.footprint) as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
+          renderer: vectors,
           style: {
             color: paint,
             weight: selected ? 3 : 2,
@@ -560,9 +609,10 @@ export default function PredictMap({
       for (const seg of splitLon(track.samples)) {
         if (seg.length < 2) continue;
         const line = L.polyline(
-          seg.map((p) => L.latLng(p.lat, p.lon)),
+          thinList(seg.map((p) => L.latLng(p.lat, p.lon)), 480),
           {
             pane: 'overlayPane',
+            renderer: vectors,
             color: paint,
             weight: selected ? 5 : 2.5,
             opacity: trackOpacity,
@@ -659,7 +709,7 @@ export default function PredictMap({
         const pass = passById.get(track.passId);
         const plan = planPassLabels(track.samples, track.aoiSamples, targets);
         if (!plan) return;
-        const paint = passPaintColor(track.passId, track.satelliteId);
+        const paint = paintFor(track.passId, track.satelliteId);
         const meridiem = spansAmAndPm(
           (result?.passes || [])
             .filter((item) => item.satelliteId === track.satelliteId)
@@ -808,6 +858,7 @@ export default function PredictMap({
     aoiDraw,
     aoiPassesOnly,
     pinnedPassId,
+    passColors,
   ]);
 
   useEffect(() => {
@@ -975,7 +1026,13 @@ export default function PredictMap({
       <MapMeasureTools map={leafletMap} disabled={drawing} />
       <MapGrid map={leafletMap} />
       <CursorReadout map={leafletMap} active={drawing} />
-      <MapNotesLayer map={leafletMap} notes={notes} onChange={onNotes ?? (() => undefined)} suspended={drawing} />
+      <MapNotesLayer
+        map={leafletMap}
+        notes={notes}
+        onChange={onNotes ?? (() => undefined)}
+        suspended={drawing}
+        chromeHidden={chromeHidden}
+      />
       {drawing ? (
         <div className="pointer-events-auto absolute bottom-3 left-1/2 z-[1100] flex -translate-x-1/2 items-center gap-2 rounded bg-gray-950/90 px-3 py-1.5 text-[11px] text-amber-200 ring-1 ring-amber-500/40">
           <span>
@@ -1101,9 +1158,35 @@ export default function PredictMap({
       ) : null}
       {pinnedPass ? (
         <div
-          className="pointer-events-auto absolute bottom-3 right-3 z-[1000] max-h-[min(70%,28rem)] w-72 overflow-y-auto rounded bg-gray-950/95 p-2.5 text-gray-100 shadow-lg ring-1 ring-cyan-500/50"
-          dangerouslySetInnerHTML={{ __html: popupHtml(pinnedPass, timeZone, pinnedPass.passId) }}
-        />
+          className="pointer-events-auto absolute bottom-3 left-3 z-[1500] max-h-[min(70%,28rem)] w-72 overflow-y-auto rounded bg-gray-950/95 p-2.5 text-gray-100 shadow-lg ring-1 ring-cyan-500/50"
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs text-gray-200">
+              Swath color
+              <input
+                type="color"
+                aria-label="Swath color"
+                value={
+                  passColors?.[pinnedPass.passId] && /^#[0-9a-fA-F]{6}$/.test(passColors[pinnedPass.passId])
+                    ? passColors[pinnedPass.passId]
+                    : passPaintColor(pinnedPass.passId, pinnedPass.satelliteId)
+                }
+                onChange={(event) => onPassColor?.(pinnedPass.passId, event.target.value)}
+                className="h-7 w-10 cursor-pointer bg-transparent"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setPinnedPassId(null)}
+              className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-gray-200 hover:bg-white/20"
+            >
+              Close
+            </button>
+          </div>
+          <div dangerouslySetInnerHTML={{ __html: popupHtml(pinnedPass, timeZone, pinnedPass.passId) }} />
+        </div>
       ) : null}
     </>
   );
