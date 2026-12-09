@@ -1063,6 +1063,14 @@ export default function PredictView({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
+      <button
+        type="button"
+        onClick={toggleAllWindows}
+        title="Hide the sidebar, the Layers list, and the Event window"
+        className="fixed right-3 top-16 z-[4000] rounded bg-cyan-600 px-3 py-2 text-sm font-semibold text-white shadow-lg ring-1 ring-white/40 hover:bg-cyan-500"
+      >
+        {allClosed ? 'Show windows' : 'Hide sidebar, layers, and event'}
+      </button>
       <aside className={`${closed.sidebar ? 'hidden' : 'flex'} h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950`}>
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Sidebar</span>
