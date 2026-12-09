@@ -122,6 +122,70 @@ function spreadMapLabels(map: L.Map) {
   }
 }
 
+const canvasByPane = new WeakMap<L.Map, Map<string, L.Canvas>>();
+
+/** One canvas for a pane. Zoom then moves that picture instead of every outline. */
+export function paneCanvas(map: L.Map, pane: string): L.Canvas {
+  let panes = canvasByPane.get(map);
+  if (!panes) {
+    panes = new Map();
+    canvasByPane.set(map, panes);
+  }
+  let renderer = panes.get(pane);
+  if (!renderer) {
+    renderer = L.canvas({ pane });
+    const canvas = renderer as L.Canvas & {
+      _ctx?: CanvasRenderingContext2D;
+      _redraw?: () => void;
+    };
+    const redraw = canvas._redraw?.bind(canvas);
+    canvas._redraw = () => {
+      if (!canvas._ctx || !redraw) return;
+      redraw();
+    };
+    panes.set(pane, renderer);
+  }
+  return renderer;
+}
+
+const landmarkControls = new WeakMap<L.Map, { layer: L.LayerGroup; paint: () => void }>();
+const countryNameControls = new WeakMap<L.Map, { layer: L.LayerGroup; visible: boolean }>();
+
+function countryNameControl(map: L.Map) {
+  let control = countryNameControls.get(map);
+  if (!control) {
+    control = { layer: L.layerGroup(), visible: true };
+    countryNameControls.set(map, control);
+    control.layer.addTo(map);
+  }
+  return control;
+}
+
+/** Show or hide country names. Borders, oceans, and city names stay. */
+export function setCountryNamesVisible(map: L.Map, visible: boolean) {
+  const control = countryNameControl(map);
+  control.visible = visible;
+  if (visible) {
+    if (!map.hasLayer(control.layer)) control.layer.addTo(map);
+  } else if (map.hasLayer(control.layer)) {
+    map.removeLayer(control.layer);
+  }
+  if (map.getContainer()?.isConnected) spreadMapLabels(map);
+}
+
+/** Show or hide the city names. Country names and borders stay. */
+export function setLandmarksVisible(map: L.Map, visible: boolean) {
+  const control = landmarkControls.get(map);
+  if (!control) return;
+  const { layer, paint } = control;
+  if (visible) {
+    if (!map.hasLayer(layer)) layer.addTo(map);
+    paint();
+  } else if (map.hasLayer(layer)) {
+    map.removeLayer(layer);
+  }
+}
+
 /** Cities from the wide view. A name appears once the map is close enough. */
 export function addLandmarks(map: L.Map) {
   ensureBaseMapPanes(map);
@@ -149,9 +213,11 @@ export function addLandmarks(map: L.Map) {
     paint();
     window.requestAnimationFrame(paint);
   });
+  landmarkControls.set(map, { layer, paint });
   map.on('zoomend', paint);
   map.on('unload', () => {
     map.off('zoomend', paint);
+    landmarkControls.delete(map);
   });
   document.fonts?.ready.then(() => {
     if (map.getContainer()?.isConnected) paint();
@@ -176,11 +242,13 @@ export function addBaseMap(map: L.Map) {
     .then((geo: GeoJSON.FeatureCollection) => {
       const countryName = (feature?: GeoJSON.Feature) =>
         String((feature?.properties as { NAME?: string } | null)?.NAME ?? '');
+      const land = paneCanvas(map, 'basemapPane');
       L.geoJSON(geo, {
         pane: 'basemapPane',
+        renderer: land,
         interactive: false,
         style: () => ({ ...LAND }),
-      }).addTo(map);
+      } as L.GeoJSONOptions).addTo(map);
       const outlined = geo.features.filter((feature) => {
         const name = countryName(feature);
         return name === 'Pakistan' || name === 'India';
@@ -190,11 +258,13 @@ export function addBaseMap(map: L.Map) {
         outlines,
         {
           pane: 'basemapPane',
+          renderer: land,
           interactive: false,
           style: (feature) => ({ ...countryBoundaryStyle(countryName(feature)), fillOpacity: 0 }),
-        },
+        } as L.GeoJSONOptions,
       ).addTo(map);
 
+      const names = countryNameControl(map);
       for (const f of geo.features) {
         const p = (f.properties || {}) as Record<string, unknown>;
         const rank = Number(p.LABELRANK);
@@ -210,8 +280,9 @@ export function addBaseMap(map: L.Map) {
             name.toUpperCase(),
             'color:#c7d4e0;font:600 10px Inter,sans-serif;letter-spacing:0.5px;text-shadow:0 1px 2px #000',
           ),
-        }).addTo(map);
+        }).addTo(names.layer);
       }
+      if (!names.visible && map.hasLayer(names.layer)) map.removeLayer(names.layer);
 
       for (const o of OCEANS) {
         L.marker([o.lat, o.lon], {
@@ -242,7 +313,7 @@ export function frameIndiaPakistan(map: L.Map): boolean {
   return true;
 }
 
-export function createSatPassMap(container: HTMLElement): L.Map {
+export function createSatPassMap(container: HTMLElement, options?: L.MapOptions): L.Map {
   const map = L.map(container, {
     crs: L.CRS.EPSG4326,
     center: [22, 79],
@@ -256,6 +327,7 @@ export function createSatPassMap(container: HTMLElement): L.Map {
       [90, 180],
     ],
     maxBoundsViscosity: 1,
+    ...options,
   });
   ensureBaseMapPanes(map);
   let framed = false;

@@ -86,16 +86,62 @@ function newId() {
 
 const DEFAULT_PREDICT_TZ = 'Asia/Karachi';
 
+const PREDICT_WINDOW_KEY = 'satpass.predict.window';
+
+function readPredictWindow(fallbackZone: string) {
+  try {
+    const raw = sessionStorage.getItem(PREDICT_WINDOW_KEY);
+    if (!raw) return { start: '', end: '', zone: fallbackZone };
+    const parsed = JSON.parse(raw) as { start?: unknown; end?: unknown; zone?: unknown };
+    return {
+      start: typeof parsed.start === 'string' ? parsed.start : '',
+      end: typeof parsed.end === 'string' ? parsed.end : '',
+      zone: typeof parsed.zone === 'string' && parsed.zone ? parsed.zone : fallbackZone,
+    };
+  } catch {
+    return { start: '', end: '', zone: fallbackZone };
+  }
+}
+
+const WINDOWS_KEY = 'satpass.predict.windows';
+
+function readClosedWindows() {
+  const open = { sidebar: false, layers: false, event: false };
+  try {
+    const raw = sessionStorage.getItem(WINDOWS_KEY);
+    if (!raw) return open;
+    const parsed = JSON.parse(raw) as { sidebar?: unknown; layers?: unknown; event?: unknown };
+    return {
+      sidebar: parsed.sidebar === true,
+      layers: parsed.layers === true,
+      event: parsed.event === true,
+    };
+  } catch {
+    return open;
+  }
+}
+
+function writeClosedWindows(value: { sidebar: boolean; layers: boolean; event: boolean }) {
+  try {
+    sessionStorage.setItem(WINDOWS_KEY, JSON.stringify(value));
+  } catch {
+    /* this browser session can still hide the windows */
+  }
+}
+
 export default function PredictView({
   trackedSats,
   layersEpoch = 0,
   notes = [],
   onNotes,
+  active = true,
 }: {
   trackedSats: TrackedSat[];
   layersEpoch?: number;
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
+  /** False while another SatPass tab is showing. The predict page stays mounted. */
+  active?: boolean;
 }) {
   const tzDefault = DEFAULT_PREDICT_TZ;
 
@@ -123,9 +169,9 @@ export default function PredictView({
   const [searchHits, setSearchHits] = useState<TleResult[]>([]);
   const [pendingKind, setPendingKind] = useState<'auto' | SatelliteKind>('auto');
 
-  const [startLocal, setStartLocal] = useState('');
-  const [endLocal, setEndLocal] = useState('');
-  const [timeZone, setTimeZone] = useState(tzDefault);
+  const [startLocal, setStartLocal] = useState(() => readPredictWindow(tzDefault).start);
+  const [endLocal, setEndLocal] = useState(() => readPredictWindow(tzDefault).end);
+  const [timeZone, setTimeZone] = useState(() => readPredictWindow(tzDefault).zone);
   const [labelMin, setLabelMin] = useState<1 | 2 | 5 | 10>(5);
   const [minEl, setMinEl] = useState(10);
   const [swathKm, setSwathKm] = useState(60);
@@ -139,6 +185,10 @@ export default function PredictView({
   const [hiddenSats, setHiddenSats] = useState<Set<string>>(new Set());
   const [hiddenPasses, setHiddenPasses] = useState<Set<string>>(new Set());
   const [showLabels, setShowLabels] = useState(true);
+  const [wordOutline, setWordOutline] = useState(true);
+  const [outlineColor, setOutlineColor] = useState('#041018');
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const [showCountryNames, setShowCountryNames] = useState(true);
   const [showTarget, setShowTarget] = useState(true);
   const [swathOn, setSwathOn] = useState<Set<string>>(new Set());
   const [timeHidden, setTimeHidden] = useState<Set<string>>(new Set());
@@ -156,6 +206,55 @@ export default function PredictView({
   const [adminLevel, setAdminLevel] = useState<0 | 1 | 2 | null>(null);
   const [adminGeojson, setAdminGeojson] = useState<GeoJSON.FeatureCollection | null>(null);
   const [aoiPassesOnly, setAoiPassesOnly] = useState(false);
+  const [closed, setClosed] = useState(() => readClosedWindows());
+  const allClosed = closed.sidebar && closed.layers && closed.event;
+  const setWindow = (key: 'sidebar' | 'layers' | 'event', hidden: boolean) => {
+    setClosed((current) => {
+      const next = { ...current, [key]: hidden };
+      writeClosedWindows(next);
+      return next;
+    });
+  };
+  const toggleAllWindows = () => {
+    const next = allClosed
+      ? { sidebar: false, layers: false, event: false }
+      : { sidebar: true, layers: true, event: true };
+    writeClosedWindows(next);
+    setClosed(next);
+  };
+  const [passColors, setPassColors] = useState<Record<string, string>>(() => {
+    try {
+      const raw = sessionStorage.getItem('satpass.predict.pass-colors');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const colors: Record<string, string> = {};
+      for (const [id, color] of Object.entries(parsed)) {
+        if (typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)) colors[id] = color.toLowerCase();
+      }
+      return colors;
+    } catch {
+      return {};
+    }
+  });
+  const setPassColor = (passId: string, color: string) => {
+    setPassColors((prev) => {
+      const next = { ...prev, [passId]: color };
+      try {
+        sessionStorage.setItem('satpass.predict.pass-colors', JSON.stringify(next));
+      } catch {
+        /* The color still applies until this page is closed. */
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(PREDICT_WINDOW_KEY, JSON.stringify({ start: startLocal, end: endLocal, zone: timeZone }));
+    } catch {
+      /* The browser refused the write. The window still stays while this page is open. */
+    }
+  }, [startLocal, endLocal, timeZone]);
 
   const startDate = startLocal.slice(0, 10);
   const endDate = endLocal.slice(0, 10);
@@ -253,6 +352,7 @@ export default function PredictView({
   }, [layerId]);
 
   const usedColors = useMemo(() => new Set(sats.map((s) => s.color)), [sats]);
+  const mapTargets = useMemo(() => areasForRole(targets, savedAreas, 'map'), [targets, savedAreas]);
 
   useEffect(() => {
     if (!adminCountry || adminLevel == null) {
@@ -963,7 +1063,17 @@ export default function PredictView({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="flex h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950">
+      <aside className={`${closed.sidebar ? 'hidden' : 'flex'} h-full w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-white/10 bg-gray-950`}>
+        <div className="flex items-center justify-between border-b border-white/10 px-4 py-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Sidebar</span>
+          <button
+            type="button"
+            onClick={() => setWindow('sidebar', true)}
+            className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-gray-100 hover:bg-white/20"
+          >
+            Hide
+          </button>
+        </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
@@ -1750,6 +1860,29 @@ export default function PredictView({
             <ImageDown className="h-3.5 w-3.5" />
             {mapExporting ? 'Exporting…' : 'Export map'}
           </button>
+          <button
+            type="button"
+            onClick={toggleAllWindows}
+            title="Hide the sidebar, the Layers list, and the Event window so the map fills the screen"
+            className="rounded bg-cyan-700 px-2 py-1 font-semibold text-white hover:bg-cyan-600"
+          >
+            {allClosed ? 'Show windows' : 'Hide windows'}
+          </button>
+          {closed.sidebar ? (
+            <button type="button" onClick={() => setWindow('sidebar', false)} className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10">
+              Sidebar
+            </button>
+          ) : null}
+          {closed.layers ? (
+            <button type="button" onClick={() => setWindow('layers', false)} className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10">
+              Layers
+            </button>
+          ) : null}
+          {closed.event ? (
+            <button type="button" onClick={() => setWindow('event', false)} className="rounded bg-white/5 px-2 py-1 text-gray-200 ring-1 ring-white/10 hover:bg-white/10">
+              Event
+            </button>
+          ) : null}
           <span className="ml-auto font-mono text-gray-500">{cursor}</span>
         </div>
         <div className="relative z-0 min-h-0 flex-1">
@@ -1762,13 +1895,17 @@ export default function PredictView({
           ) : (
             <>
               <PredictMap
-                targets={areasForRole(targets, savedAreas, 'map')}
+                targets={mapTargets}
                 notes={notes}
                 onNotes={onNotes}
                 result={result}
                 hiddenSats={hiddenSats}
                 hiddenPasses={hiddenPasses}
                 showLabels={showLabels}
+                wordOutline={wordOutline}
+                outlineColor={outlineColor}
+                showLandmarks={showLandmarks}
+                showCountryNames={showCountryNames}
                 aoiDraw={aoiDraw}
                 bufferKm={bufferKm}
                 aoiName={place}
@@ -1778,6 +1915,12 @@ export default function PredictView({
                 swathOn={swathOn}
                 timeHidden={timeHidden}
                 timeZone={timeZone}
+                active={active}
+                chromeHidden={closed.event}
+                sidebarHidden={closed.sidebar}
+                onHideEvent={() => setWindow('event', true)}
+                passColors={passColors}
+                onPassColor={setPassColor}
                 aoiPassesOnly={aoiPassesOnly}
                 onCursor={setCursor}
                 libraryGeojson={libraryGeojson}
@@ -1787,8 +1930,42 @@ export default function PredictView({
                 adminGeojson={adminGeojson}
                 onAdminAoi={applyAdminFeature}
               />
+              {closed.layers ? null : (
               <div className="pointer-events-auto absolute right-3 top-3 z-[1000] max-h-[calc(100%-1.5rem)] w-64 overflow-y-auto space-y-2 rounded bg-gray-950/90 p-2 text-[11px] ring-1 ring-white/10">
-                <p className="font-semibold uppercase tracking-wide text-gray-300">Layers</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold uppercase tracking-wide text-gray-300">Layers</p>
+                  <button
+                    type="button"
+                    onClick={() => setWindow('layers', true)}
+                    className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-gray-100 hover:bg-white/20"
+                  >
+                    Hide
+                  </button>
+                </div>
+                <label className="flex items-center gap-1.5 text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={showLandmarks}
+                    onChange={() => setShowLandmarks((v) => !v)}
+                    className="accent-cyan-500"
+                  />
+                  Landmarks
+                </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  City names. Turn off to clear them, and on again when you want them back.
+                </p>
+                <label className="flex items-center gap-1.5 text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={showCountryNames}
+                    onChange={() => setShowCountryNames((v) => !v)}
+                    className="accent-cyan-500"
+                  />
+                  Country names
+                </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  Names such as Pakistan and India. Borders stay on the map.
+                </p>
                 <label className="flex items-start gap-1.5 text-gray-300">
                   <input
                     type="checkbox"
@@ -1843,6 +2020,26 @@ export default function PredictView({
                   />
                   Time labels
                 </label>
+                <label className="flex items-center gap-1.5 text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={wordOutline}
+                    onChange={() => setWordOutline((value) => !value)}
+                    className="accent-cyan-500"
+                  />
+                  <span className="min-w-0 flex-1">Word outline</span>
+                  <input
+                    type="color"
+                    aria-label="Outline color"
+                    value={outlineColor}
+                    disabled={!wordOutline}
+                    onChange={(event) => setOutlineColor(event.target.value)}
+                    className="h-4 w-5 cursor-pointer bg-transparent disabled:opacity-40"
+                  />
+                </label>
+                <p className="text-[10px] leading-snug text-gray-500">
+                  A solid edge around every satellite name and pass time. Click a word to change that word’s own outline.
+                </p>
                 <p className="pt-1 font-semibold uppercase tracking-wide text-gray-300">Satellites</p>
                 {[...sats]
                   .map((sat, index) => ({
@@ -1940,9 +2137,13 @@ export default function PredictView({
                           <span className="min-w-0 flex-1 leading-tight">
                             <span className="flex items-baseline justify-between gap-2">
                               <span>
-                                <span
-                                  className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
-                                  style={{ background: passPaintColor(p.passId, p.satelliteId) }}
+                                <input
+                                  type="color"
+                                  aria-label={`Swath color for ${p.satelliteName} pass ${p.passNumber}`}
+                                  value={passColors[p.passId] ?? passPaintColor(p.passId, p.satelliteId)}
+                                  onClick={(event) => event.preventDefault()}
+                                  onChange={(event) => setPassColor(p.passId, event.target.value)}
+                                  className="mr-1 inline-block h-3.5 w-4 cursor-pointer bg-transparent align-middle"
                                 />
                                 <span className="font-mono text-gray-300">
                                   {p.satelliteName} P{p.passNumber}
@@ -1951,7 +2152,7 @@ export default function PredictView({
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
                             </span>
                             <span className="block pl-2.5 text-gray-500">
-                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay)}
+                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay, true)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay, true)}
                             </span>
                           </span>
                         </label>
@@ -1962,6 +2163,7 @@ export default function PredictView({
                 })}
                 {sats.length === 0 && <p className="text-gray-500">Add satellites to see tracks.</p>}
               </div>
+              )}
             </>
           )}
         </div>
