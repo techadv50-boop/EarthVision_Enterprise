@@ -154,7 +154,15 @@ function cssColor(value: string, fallback: string) {
 
 const LABEL_EDITS_KEY = 'satpass.predict.labels';
 
-type LabelSpot = { lat: number; lon: number; text?: string; color?: string; size?: number };
+type LabelSpot = {
+  lat: number;
+  lon: number;
+  text?: string;
+  color?: string;
+  size?: number;
+  outline?: boolean;
+  outlineColor?: string;
+};
 
 function clampLabelSize(value: number | undefined, fallback: number) {
   const n = value == null ? fallback : value;
@@ -190,11 +198,28 @@ function writeLabelEdits(spots: Map<string, LabelSpot>) {
   }
 }
 
-function wordEdge(px: number, outline: boolean, outlineColor: string) {
-  if (!outline) return 'text-shadow:0 1px 2px #000,0 0 2px #000';
+function haloShadow(px: number, outline: boolean, outlineColor: string) {
+  if (!outline) return '0 1px 2px #000,0 0 2px #000';
   const ink = cssColor(outlineColor, '#041018');
-  const stroke = Math.max(1, Math.round(px / 7));
-  return `-webkit-text-stroke:${stroke}px ${ink};paint-order:stroke fill;text-shadow:0 0 0 ${ink}`;
+  const radius = Math.max(2, Math.round(px / 5));
+  const parts: string[] = [];
+  for (let ring = 1; ring <= radius; ring += 1) {
+    parts.push(
+      `${ring}px 0 0 ${ink}`,
+      `-${ring}px 0 0 ${ink}`,
+      `0 ${ring}px 0 ${ink}`,
+      `0 -${ring}px 0 ${ink}`,
+      `${ring}px ${ring}px 0 ${ink}`,
+      `${ring}px -${ring}px 0 ${ink}`,
+      `-${ring}px ${ring}px 0 ${ink}`,
+      `-${ring}px -${ring}px 0 ${ink}`,
+    );
+  }
+  return parts.join(',');
+}
+
+function wordEdge(px: number, outline: boolean, outlineColor: string) {
+  return `text-shadow:${haloShadow(px, outline, outlineColor)}`;
 }
 
 function timeIcon(
@@ -208,7 +233,7 @@ function timeIcon(
   const safe = escapeHtml(text);
   const paint = cssColor(color, '#38bdf8');
   const px = clampLabelSize(size, 12);
-  const pad = outline ? Math.max(2, Math.round(px / 7)) : 0;
+  const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
   const height = px + 8 + pad * 2;
   const width = Math.max(108, Math.ceil(text.length * px * 0.62) + 16 + pad * 2);
   const anchor: [number, number] = side === 'above' ? [Math.round(width / 2), height] : [Math.round(width / 2), 0];
@@ -248,7 +273,7 @@ function trackNameIcon(
   const safe = escapeHtml(text);
   const paint = cssColor(color, '#f8fafc');
   const px = clampLabelSize(size, 13);
-  const pad = outline ? Math.max(2, Math.round(px / 7)) : 0;
+  const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
   const height = px + 10 + pad * 2;
   const width = Math.max(88, Math.ceil(text.length * px * 0.64) + 16 + pad * 2);
   return L.divIcon({
@@ -369,7 +394,7 @@ export default function PredictMap({
     admin: undefined,
   });
   const labelMarkers = useRef(
-    new Map<string, { marker: L.Marker; iconFor: (text: string, color: string, size: number) => L.DivIcon; arm: () => void }>(),
+    new Map<string, { marker: L.Marker; iconFor: (text: string, color: string, size: number, edge: boolean, edgeColor: string) => L.DivIcon; arm: () => void }>(),
   );
   const [labelEditor, setLabelEditor] = useState<{
     key: string;
@@ -377,9 +402,13 @@ export default function PredictMap({
     text: string;
     color: string;
     size: number;
+    outline: boolean;
+    outlineColor: string;
     openedText: string;
     openedColor: string;
     openedSize: number;
+    openedOutline: boolean;
+    openedOutlineColor: string;
     x: number;
     y: number;
   } | null>(null);
@@ -662,18 +691,20 @@ export default function PredictMap({
         text: string,
         color: string,
         kind: 'name' | 'time',
-        iconFor: (value: string, paint: string, size: number) => L.DivIcon,
+        iconFor: (value: string, paint: string, size: number, edge: boolean, edgeColor: string) => L.DivIcon,
       ) => {
         const saved = draggedLabels.current.get(key);
         const shown = saved?.text ?? text;
         const paint = cssColor(saved?.color || color, color);
         const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
+        const edgeOn = saved?.outline ?? wordOutline;
+        const edgeInk = cssColor(saved?.outlineColor || outlineColor, outlineColor);
         const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
           pane: 'markerPane',
           draggable: true,
           autoPan: true,
           bubblingMouseEvents: false,
-          icon: iconFor(shown, paint, px),
+          icon: iconFor(shown, paint, px, edgeOn, edgeInk),
           zIndexOffset: 900,
         });
         const arm = () => {
@@ -681,6 +712,7 @@ export default function PredictMap({
           if (!root || root.dataset.passArmed) return;
           root.dataset.passArmed = '1';
           root.style.touchAction = 'none';
+          root.style.overflow = 'visible';
           L.DomEvent.disableScrollPropagation(root);
           // Bound after Leaflet's own drag listener, so the label moves and the map stays still.
           L.DomEvent.on(root, 'mousedown touchstart dblclick', L.DomEvent.stopPropagation);
@@ -695,6 +727,8 @@ export default function PredictMap({
             text: prev?.text,
             color: prev?.color,
             size: prev?.size,
+            outline: prev?.outline,
+            outlineColor: prev?.outlineColor,
           });
           if (persist) writeLabelEdits(draggedLabels.current);
           return at;
@@ -706,6 +740,8 @@ export default function PredictMap({
           const words = current?.text ?? text;
           const ink = cssColor(current?.color || color, color);
           const chosen = clampLabelSize(current?.size, kind === 'name' ? 13 : 12);
+          const edgeOn = current?.outline ?? wordOutline;
+          const edgeInk = cssColor(current?.outlineColor || outlineColor, outlineColor);
           const pt = map.latLngToContainerPoint(at);
           setLabelEditor({
             key,
@@ -713,9 +749,13 @@ export default function PredictMap({
             text: words,
             color: ink,
             size: chosen,
+            outline: edgeOn,
+            outlineColor: edgeInk,
             openedText: words,
             openedColor: ink,
             openedSize: chosen,
+            openedOutline: edgeOn,
+            openedOutlineColor: edgeInk,
             x: pt.x,
             y: pt.y,
           });
@@ -750,8 +790,14 @@ export default function PredictMap({
           plan.nameAt.utcMs <= plan.nameNear.utcMs
             ? trackHeadingDeg(plan.nameAt, plan.nameNear)
             : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(`${track.passId}:name`, plan.nameAt.lat, plan.nameAt.lon, name, '#f8fafc', 'name', (value, ink, size) =>
-          trackNameIcon(value, heading, ink, size, wordOutline, outlineColor),
+        addDragLabel(
+          `${track.passId}:name`,
+          plan.nameAt.lat,
+          plan.nameAt.lon,
+          name,
+          '#f8fafc',
+          'name',
+          (value, ink, size, edge, edgeColor) => trackNameIcon(value, heading, ink, size, edge, edgeColor),
         );
         const named = targets.filter((area) => area.name === pass?.targetName);
         const frame = areaFrame(named.length ? named : targets);
@@ -771,11 +817,23 @@ export default function PredictMap({
         }
         const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem, true);
         const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem, true);
-        addDragLabel(`${track.passId}:enter`, above.lat, above.lng, enterText, paint, 'time', (value, ink, size) =>
-          timeIcon(value, ink, 'above', size, wordOutline, outlineColor),
+        addDragLabel(
+          `${track.passId}:enter`,
+          above.lat,
+          above.lng,
+          enterText,
+          paint,
+          'time',
+          (value, ink, size, edge, edgeColor) => timeIcon(value, ink, 'above', size, edge, edgeColor),
         );
-        addDragLabel(`${track.passId}:leave`, below.lat, below.lng, leaveText, paint, 'time', (value, ink, size) =>
-          timeIcon(value, ink, 'below', size, wordOutline, outlineColor),
+        addDragLabel(
+          `${track.passId}:leave`,
+          below.lat,
+          below.lng,
+          leaveText,
+          paint,
+          'time',
+          (value, ink, size, edge, edgeColor) => timeIcon(value, ink, 'below', size, edge, edgeColor),
         );
       });
     }
@@ -1034,21 +1092,32 @@ export default function PredictMap({
 
   const drawing = aoiDraw !== 'off';
 
-  const updateLabel = (key: string, text: string, color: string, fallback: string, size: number) => {
+  const updateLabel = (
+    key: string,
+    text: string,
+    color: string,
+    fallback: string,
+    size: number,
+    outline: boolean,
+    edgeColor: string,
+  ) => {
     const ink = cssColor(color, fallback);
     const px = clampLabelSize(size, 12);
+    const edgeInk = cssColor(edgeColor, '#041018');
     const slot = labelMarkers.current.get(key);
     const at = slot?.marker.getLatLng();
     const prev = draggedLabels.current.get(key);
-    const spot = { text, color: ink, size: px };
+    const spot = { text, color: ink, size: px, outline, outlineColor: edgeInk };
     if (at) draggedLabels.current.set(key, { lat: at.lat, lon: at.lng, ...spot });
     else if (prev) draggedLabels.current.set(key, { ...prev, ...spot });
     writeLabelEdits(draggedLabels.current);
     if (slot) {
-      slot.marker.setIcon(slot.iconFor(text.trim() ? text : ' ', ink, px));
+      slot.marker.setIcon(slot.iconFor(text.trim() ? text : ' ', ink, px, outline, edgeInk));
       slot.arm();
     }
-    setLabelEditor((current) => (current && current.key === key ? { ...current, text, color: ink, size: px } : current));
+    setLabelEditor((current) =>
+      current && current.key === key ? { ...current, text, color: ink, size: px, outline, outlineColor: edgeInk } : current,
+    );
   };
 
   return (
@@ -1096,7 +1165,10 @@ export default function PredictMap({
       {labelEditor ? (
         <form
           className="pointer-events-auto absolute z-[1300] w-56 rounded bg-gray-950/95 p-2 text-gray-100 shadow-lg ring-1 ring-white/25"
-          style={{ left: Math.max(8, labelEditor.x - 16), top: labelEditor.y + 16 }}
+          style={{
+            left: Math.max(8, Math.min(labelEditor.x, (containerRef.current?.clientWidth ?? 320) - 232)),
+            top: Math.max(8, Math.min(labelEditor.y + 12, (containerRef.current?.clientHeight ?? 360) - 280)),
+          }}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
           onSubmit={(event) => {
@@ -1108,6 +1180,8 @@ export default function PredictMap({
               labelEditor.color,
               labelEditor.openedColor,
               labelEditor.size,
+              labelEditor.outline,
+              labelEditor.outlineColor,
             );
             setLabelEditor(null);
           }}
@@ -1120,6 +1194,8 @@ export default function PredictMap({
               labelEditor.openedColor,
               labelEditor.openedColor,
               labelEditor.openedSize,
+              labelEditor.openedOutline,
+              labelEditor.openedOutlineColor,
             );
             setLabelEditor(null);
           }}
@@ -1132,7 +1208,15 @@ export default function PredictMap({
             value={labelEditor.text}
             aria-label={labelEditor.kind === 'name' ? 'Satellite name' : 'Pass time'}
             onChange={(event) =>
-              updateLabel(labelEditor.key, event.target.value, labelEditor.color, labelEditor.openedColor, labelEditor.size)
+              updateLabel(
+                labelEditor.key,
+                event.target.value,
+                labelEditor.color,
+                labelEditor.openedColor,
+                labelEditor.size,
+                labelEditor.outline,
+                labelEditor.outlineColor,
+              )
             }
             className="mb-2 w-full rounded bg-gray-900 px-2 py-1 text-sm outline-none ring-1 ring-white/15"
           />
@@ -1143,7 +1227,15 @@ export default function PredictMap({
               aria-label={labelEditor.kind === 'name' ? 'Name color' : 'Time color'}
               value={labelEditor.color}
               onChange={(event) =>
-                updateLabel(labelEditor.key, labelEditor.text, event.target.value, labelEditor.openedColor, labelEditor.size)
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  event.target.value,
+                  labelEditor.openedColor,
+                  labelEditor.size,
+                  labelEditor.outline,
+                  labelEditor.outlineColor,
+                )
               }
               className="h-7 w-10 cursor-pointer bg-transparent"
             />
@@ -1160,6 +1252,8 @@ export default function PredictMap({
                   labelEditor.color,
                   labelEditor.openedColor,
                   labelEditor.size - 1,
+                  labelEditor.outline,
+                  labelEditor.outlineColor,
                 )
               }
               className="h-6 w-6 rounded bg-white/10 text-sm leading-none hover:bg-white/20"
@@ -1177,6 +1271,8 @@ export default function PredictMap({
                   labelEditor.color,
                   labelEditor.openedColor,
                   labelEditor.size + 1,
+                  labelEditor.outline,
+                  labelEditor.outlineColor,
                 )
               }
               className="h-6 w-6 rounded bg-white/10 text-sm leading-none hover:bg-white/20"
@@ -1184,6 +1280,54 @@ export default function PredictMap({
               +
             </button>
           </div>
+          <div
+            className="mt-2 rounded bg-black/40 px-2 py-1 text-center"
+            style={{
+              color: labelEditor.color,
+              fontWeight: 700,
+              fontSize: labelEditor.size,
+              textShadow: haloShadow(labelEditor.size, labelEditor.outline, labelEditor.outlineColor),
+            }}
+          >
+            {labelEditor.text.trim() || ' '}
+          </div>
+          <label className="mt-2 flex items-center gap-2 text-xs text-gray-300">
+            <input
+              type="checkbox"
+              checked={labelEditor.outline}
+              onChange={(event) =>
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  labelEditor.color,
+                  labelEditor.openedColor,
+                  labelEditor.size,
+                  event.target.checked,
+                  labelEditor.outlineColor,
+                )
+              }
+              className="accent-cyan-500"
+            />
+            Outline
+            <input
+              type="color"
+              aria-label="Outline color"
+              value={labelEditor.outlineColor}
+              disabled={!labelEditor.outline}
+              onChange={(event) =>
+                updateLabel(
+                  labelEditor.key,
+                  labelEditor.text,
+                  labelEditor.color,
+                  labelEditor.openedColor,
+                  labelEditor.size,
+                  true,
+                  event.target.value,
+                )
+              }
+              className="ml-auto h-7 w-10 cursor-pointer bg-transparent disabled:opacity-40"
+            />
+          </label>
           <p className="mt-1 text-[10px] leading-4 text-gray-500">Drag the label to move it. Enter keeps this. Escape restores it.</p>
         </form>
       ) : null}

@@ -1960,7 +1960,7 @@ export default function PredictView({
                   />
                 </label>
                 <p className="text-[10px] leading-snug text-gray-500">
-                  A colored edge around satellite names and pass times, so they stay readable on the swath.
+                  A solid edge around every satellite name and pass time. Click a word to change that word’s own outline.
                 </p>
                 <p className="pt-1 font-semibold uppercase tracking-wide text-gray-300">Satellites</p>
                 {[...sats]
