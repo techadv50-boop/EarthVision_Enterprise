@@ -79,8 +79,8 @@ export default function PluginsAdminPage() {
       </p>
       <h2 className="text-2xl font-semibold mb-2">Plugin manager</h2>
       <p className="text-gray-400 text-sm mb-6 max-w-3xl">
-        Built-in tools stay in the product. Upload a zip to add a new tool, or reuse a built-in id
-        to replace only that tool’s frontend. Other plugins keep running.
+        Built-in citation tools stay on this shelf. Galley composition can be removed. Upload a zip
+        to add a new tool, or reuse a built-in id to replace only that tool’s frontend.
       </p>
       {msg && <p className="text-earth-400 text-sm mb-3">{msg}</p>}
       {error && <p className="text-red-400 text-sm mb-3">{error}</p>}
@@ -143,7 +143,7 @@ export default function PluginsAdminPage() {
                 >
                   {plugin.enabled ? 'Disable' : 'Enable'}
                 </button>
-                {(plugin.kind === 'uploaded' || plugin.overridden) && (
+                {(plugin.kind === 'uploaded' || plugin.overridden || plugin.id === 'galley-composition') && (
                   <button
                     className="btn-secondary"
                     type="button"

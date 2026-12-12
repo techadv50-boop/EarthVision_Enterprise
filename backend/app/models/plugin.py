@@ -21,6 +21,7 @@ class PluginInstall(Base):
     icon: Mapped[str] = mapped_column(String(40), default="puzzle")
     entry: Mapped[str] = mapped_column(String(200), default="index.html")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    removed: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str] = mapped_column(String(20), default="uploaded")
     uploaded_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

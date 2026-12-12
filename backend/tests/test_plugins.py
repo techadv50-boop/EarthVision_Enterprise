@@ -132,6 +132,19 @@ async def test_upload_with_builtin_id_overrides_only_that_tool(client: AsyncClie
 
 
 @pytest.mark.asyncio
+async def test_operator_can_remove_builtin_galley(client: AsyncClient):
+    headers = await _auth(client)
+    removed = await client.delete("/api/v1/plugins/galley-composition", headers=headers)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["removed"] is True
+    listed = await client.get("/api/v1/plugins", headers=headers)
+    ids = {row["id"] for row in listed.json()["plugins"]}
+    assert "galley-composition" not in ids
+    assert "citation-assistant" in ids
+    assert "article-review" in ids
+
+
+@pytest.mark.asyncio
 async def test_non_operator_cannot_upload_plugin(client: AsyncClient):
     headers = await _auth(client)
     created = await client.post(
