@@ -242,4 +242,6 @@ export const citationApi = {
       });
     },
   },
+  mendeleyRis: (references: string, folderName: string) =>
+    api.post('/mendeley/ris', { references, folder_name: folderName, enrich: true }),
 };
