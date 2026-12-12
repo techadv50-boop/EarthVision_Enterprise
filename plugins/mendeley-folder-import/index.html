@@ -76,7 +76,7 @@
   <div class="card">
     <h2>Place these references in a Word file</h2>
     <p class="muted">Upload the manuscript. The plugin reads the author and year already written in each sentence, such as (Fang et al. 2023), and replaces that citation with a Mendeley citation for the matching reference. The reference list is the Mendeley bibliography. Choose the same style here and in the Mendeley Style box, then click Refresh.</p>
-    <p class="muted">Hidden Word index marks are removed first. Those marks make Mendeley stop and show “Citation/Bibliography is wrongly placed in index area.” With the Mendeley tab on, Refresh rebuilds the reference list from the citations in the text. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
+    <p class="muted">Index marks and other add-in fields are removed first, and each citation is written as its own Mendeley field. That is what stops the message “Citation/Bibliography is wrongly placed in index area.” With the Mendeley tab on, Refresh rebuilds the reference list. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
     <label for="style">Reference style</label>
     <select id="style" class="input-field">
       <option value="ieee">IEEE</option>
@@ -880,38 +880,26 @@ function findInlinePlacements(refs, paras) {
   const unused = refs.filter((ref) => !ordered.includes(ref));
   return { hits, placed, unused, unmatched: [...new Set(unmatched)], sawCitation };
 }
-function runBounds(xml, nodeStart, nodeEnd) {
-  const open = /<w:r(?:\s[^>]*)?>/g;
-  let start = -1;
-  let mark;
-  while ((mark = open.exec(xml)) && mark.index < nodeStart) start = mark.index;
-  const closeAt = xml.indexOf("</w:r>", nodeEnd);
-  if (start < 0 || closeAt < 0) return null;
-  return [start, closeAt + 6];
+function paragraphPlainText(paragraphXml) {
+  return [...paragraphXml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((item) => xmlDecode(item[1])).join("");
 }
-function replaceTextSpan(paragraphXml, start, end, fieldXml) {
-  const nodes = [];
-  const re = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g;
-  let mark;
-  let cursor = 0;
-  while ((mark = re.exec(paragraphXml))) {
-    const decoded = xmlDecode(mark[1]);
-    nodes.push({ start: mark.index, end: re.lastIndex, decoded, textFrom: cursor, textTo: cursor + decoded.length });
-    cursor += decoded.length;
-  }
-  const involved = nodes.filter((node) => node.textTo > start && node.textFrom < end);
-  if (!involved.length) return paragraphXml;
-  const first = involved[0];
-  const last = involved[involved.length - 1];
-  const bounds = runBounds(paragraphXml, first.start, first.end);
-  const lastBounds = runBounds(paragraphXml, last.start, last.end);
-  if (!bounds || !lastBounds) return paragraphXml;
-  const prefix = first.decoded.slice(0, Math.max(0, start - first.textFrom));
-  const suffix = last.decoded.slice(Math.max(0, end - last.textFrom));
-  const firstRun = paragraphXml.slice(bounds[0], bounds[1]);
-  const rPr = (firstRun.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [""])[0];
+function rewriteParagraph(paragraphXml, hits, style, numbers) {
+  const open = (paragraphXml.match(/^<w:p(?:\s[^>]*)?>/) || ["<w:p>"])[0];
+  const pPr = (paragraphXml.match(/<w:pPr>[\s\S]*?<\/w:pPr>/) || [""])[0];
+  const rPr = (paragraphXml.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [""])[0];
+  const text = paragraphPlainText(paragraphXml);
   const textRun = (value) => value ? "<w:r>" + rPr + '<w:t xml:space="preserve">' + xmlEscape(value) + "</w:t></w:r>" : "";
-  return paragraphXml.slice(0, bounds[0]) + textRun(prefix) + fieldXml + textRun(suffix) + paragraphXml.slice(lastBounds[1]);
+  let xml = open + pPr;
+  let cursor = 0;
+  hits.slice().sort((a, b) => a.start - b.start).forEach((hit) => {
+    if (hit.start < cursor || hit.end > text.length) return;
+    xml += textRun(text.slice(cursor, hit.start));
+    const items = hit.refs.map((ref) => ({ ref, number: numbers.get(ref) || 0 }));
+    xml += citationCluster(items, style, hit.shown).field;
+    cursor = hit.end;
+  });
+  const extras = [...paragraphXml.matchAll(/<w:(drawing|object|pict)\b[\s\S]*?<\/w:\1>/g)].map((item) => "<w:r>" + item[0] + "</w:r>");
+  return xml + textRun(text.slice(cursor)) + extras.join("") + "</w:p>";
 }
 function ieeeAuthor(name) {
   if (!name.includes(",")) return name;
@@ -1147,20 +1135,50 @@ function fieldExtent(runs, start) {
   }
   return null;
 }
-function stripBlockingFields(xml) {
-  const runs = wordRuns(xml);
-  const remove = [];
-  for (let index = 0; index < runs.length; index += 1) {
-    if (!/w:fldCharType="begin"/.test(runs[index].xml)) continue;
-    const extent = fieldExtent(runs, index);
-    if (!extent) continue;
-    const code = extent.instr.replace(/\s+/g, " ").trim();
-    if (/^XE\b/i.test(code) || /^ADDIN$/i.test(code)) remove.push([runs[index].start, runs[extent.end].end]);
-    index = extent.end;
-  }
+function isBlockingCode(code) {
+  const text = String(code || "").replace(/\s+/g, " ").trim();
+  return /^(XE|INDEX|TOC|TOA)\b/i.test(text) || /^ADDIN\b/i.test(text);
+}
+function unwrapComplexFields(xml) {
+  let guard = 0;
   let out = xml;
-  for (let index = remove.length - 1; index >= 0; index -= 1) out = out.slice(0, remove[index][0]) + out.slice(remove[index][1]);
+  while (guard < 5000) {
+    const runs = wordRuns(out);
+    let removed = false;
+    for (let index = 0; index < runs.length; index += 1) {
+      if (!/w:fldCharType="begin"/.test(runs[index].xml)) continue;
+      const extent = fieldExtent(runs, index);
+      if (!extent) continue;
+      const code = extent.instr.replace(/\s+/g, " ").trim();
+      if (!isBlockingCode(code)) continue;
+      let separate = -1;
+      for (let runIndex = index; runIndex <= extent.end; runIndex += 1) {
+        if (/w:fldCharType="separate"/.test(runs[runIndex].xml)) separate = runIndex;
+      }
+      const drop = /^XE\b/i.test(code) || separate < 0
+        ? [[runs[index].start, runs[extent.end].end]]
+        : [[runs[index].start, runs[separate].end]].concat(separate === extent.end ? [] : [[runs[extent.end].start, runs[extent.end].end]]);
+      drop.sort((a, b) => b[0] - a[0]).forEach((range) => {
+        out = out.slice(0, range[0]) + out.slice(range[1]);
+      });
+      removed = true;
+      break;
+    }
+    if (!removed) break;
+    guard += 1;
+  }
   return out;
+}
+function unwrapSimpleFields(xml) {
+  return xml.replace(/<w:fldSimple\b([^>]*)>([\s\S]*?)<\/w:fldSimple>/g, (full, attrs, inner) => {
+    const raw = (attrs.match(/\bw:instr="([^"]*)"/) || ["", ""])[1];
+    const code = xmlDecode(raw).replace(/\s+/g, " ").trim();
+    if (!isBlockingCode(code)) return full;
+    return /^XE\b/i.test(code) ? "" : inner;
+  });
+}
+function stripBlockingFields(xml) {
+  return unwrapSimpleFields(unwrapComplexFields(xml));
 }
 function relocateBibliography(xml) {
   const at = xml.indexOf("CSL_BIBLIOGRAPHY");
@@ -1221,11 +1239,8 @@ function stitchInlineXml(xml, hits, placed, style) {
   let cursor = 0;
   paras.forEach((para, index) => {
     pieces.push(xml.slice(cursor, para.start));
-    let chunk = para.xml;
-    (byPara.get(index) || []).slice().sort((a, b) => b.start - a.start).forEach((hit) => {
-      const items = hit.refs.map((ref) => ({ ref, number: numbers.get(ref) || 0 }));
-      chunk = replaceTextSpan(chunk, hit.start, hit.end, citationCluster(items, style, hit.shown).field);
-    });
+    const hitsHere = byPara.get(index) || [];
+    const chunk = hitsHere.length ? rewriteParagraph(para.xml, hitsHere, style, numbers) : para.xml;
     pieces.push(chunk);
     if (index === headingAt) pieces.push(bibliographyField(placed, style));
     cursor = para.end;
