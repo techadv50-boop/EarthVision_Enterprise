@@ -20,23 +20,32 @@ public static class SetupInstall
     public static void Run(string path)
     {
         var result = path + ".result";
+        var lines = new List<string>();
         try
         {
             var body = JsonSerializer.Deserialize<SetupRequest>(File.ReadAllText(path), Json);
             if (body is null || body.Programs is null)
             {
-                File.AppendAllText(result, "The setup file could not be read." + Environment.NewLine);
+                lines.Add("The setup file could not be read.");
                 return;
             }
             var policy = SessionPolicy.Prepare(body.Code, body.Hours, body.Programs);
-            Installer.Install(body.Login, policy, line => File.AppendAllText(result, line + Environment.NewLine));
+            Installer.Install(body.Login, policy, lines.Add);
         }
         catch (Exception ex)
         {
-            File.AppendAllText(result, ex.Message + Environment.NewLine);
+            lines.Add(ex.Message);
         }
         finally
         {
+            try
+            {
+                File.WriteAllText(result, string.Join(Environment.NewLine, lines) + Environment.NewLine);
+            }
+            catch
+            {
+                // The setup window reports a missing result.
+            }
             try
             {
                 File.Delete(path);

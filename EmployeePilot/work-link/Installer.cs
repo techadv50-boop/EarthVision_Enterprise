@@ -21,29 +21,10 @@ public static class Installer
         {
             throw new InvalidOperationException("WorkLink could not find its own program file.");
         }
-        foreach (var process in Process.GetProcessesByName("WorkLink"))
-        {
-            try
-            {
-                if (process.Id != Environment.ProcessId)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-            }
-            catch
-            {
-                // A copy that already exited can be replaced.
-            }
-            finally
-            {
-                process.Dispose();
-            }
-        }
-        Thread.Sleep(500);
+        StopRunningCopies();
         if (!string.Equals(Path.GetFullPath(source), Path.GetFullPath(WorkPaths.Exe), StringComparison.OrdinalIgnoreCase))
         {
-            File.Copy(source, WorkPaths.Exe, true);
-            log("Copied the program to " + WorkPaths.Exe);
+            CopyProgram(source, log);
         }
         SessionStore.Save(WorkPaths.Session, policy, 0, 0, DateTime.Now.ToString("yyyy-MM-dd"));
         File.WriteAllText(WorkPaths.LocalToken, Guid.NewGuid().ToString("N"));
@@ -62,6 +43,51 @@ public static class Installer
     public static void RunTask(string name)
     {
         Run("schtasks.exe", "/Run", "/TN", name);
+    }
+
+    private static void StopRunningCopies()
+    {
+        Run("schtasks.exe", "/End", "/TN", WorkPaths.GuardTask);
+        Run("schtasks.exe", "/End", "/TN", WorkPaths.DeskTask);
+        foreach (var process in Process.GetProcessesByName("WorkLink"))
+        {
+            try
+            {
+                if (process.Id != Environment.ProcessId)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // A copy that already exited can be replaced.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+        Thread.Sleep(800);
+    }
+
+    private static void CopyProgram(string source, Action<string> log)
+    {
+        Run("takeown.exe", "/F", WorkPaths.Root, "/R", "/D", "Y");
+        Run("icacls.exe", WorkPaths.Root, "/grant", "*S-1-5-32-544:(OI)(CI)F", "/T");
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                File.Copy(source, WorkPaths.Exe, true);
+                log("Copied the program to " + WorkPaths.Exe);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                StopRunningCopies();
+            }
+        }
+        throw new InvalidOperationException("Access to the path '" + WorkPaths.Exe + "' is denied.");
     }
 
     private static void LockFolder(Action<string> log)
