@@ -37,7 +37,7 @@ public class ChooserWindow : Window
         page.Children.Add(watch);
         page.Children.Add(new TextBlock
         {
-            Text = "On the employee computer, choose Set up this employee computer and approve the administrator prompt. On your computer, choose Watch the employee. Tailscale must be connected on both. The employee account must not be an administrator.",
+            Text = "On the employee computer, choose Set up this employee computer. That screen has no password. On your computer, choose Watch the employee and type your password there. Tailscale must be connected on both. The employee account must not be an administrator.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16
         });
@@ -46,12 +46,6 @@ public class ChooserWindow : Window
 
     private void Open(AppMode mode)
     {
-        if (mode == AppMode.Setup && !Program.IsAdmin())
-        {
-            Program.Relaunch("--setup");
-            Close();
-            return;
-        }
         if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop)
         {
             return;

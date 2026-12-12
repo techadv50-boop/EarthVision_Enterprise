@@ -68,6 +68,31 @@ public sealed class SessionPolicy
         return policy;
     }
 
+    public static SessionPolicy Prepare(string code, int hours, IReadOnlyList<string> programs)
+    {
+        if (hours is < MinHours or > MaxHours)
+        {
+            throw new InvalidOperationException("The work window must be from 6 to 8 hours.");
+        }
+        var kept = Clean(programs);
+        if (kept.Count == 0)
+        {
+            throw new InvalidOperationException("Choose at least one program.");
+        }
+        var policy = new SessionPolicy
+        {
+            _armed = false,
+            _hours = hours,
+            _code = Digits(code),
+            _programs = kept
+        };
+        if (policy._code.Length != 6)
+        {
+            throw new InvalidOperationException("The connection code must be 6 digits.");
+        }
+        return policy;
+    }
+
     public static SessionPolicy FromStored(StoredSession stored)
     {
         return new SessionPolicy
@@ -125,6 +150,31 @@ public sealed class SessionPolicy
         lock (_gate)
         {
             return MatchesLocked(password);
+        }
+    }
+
+    public bool HasPassword
+    {
+        get { lock (_gate) return _hash.Length > 0 && _salt.Length > 0; }
+    }
+
+    public bool TrySetPassword(string password)
+    {
+        lock (_gate)
+        {
+            if (_hash.Length > 0 || _salt.Length > 0 || _programs.Count == 0)
+            {
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(password) || password.Trim().Length < 4)
+            {
+                return false;
+            }
+            var salt = RandomNumberGenerator.GetBytes(16);
+            _salt = Convert.ToBase64String(salt);
+            _hash = Hash(password.Trim(), salt);
+            _armed = true;
+            return true;
         }
     }
 

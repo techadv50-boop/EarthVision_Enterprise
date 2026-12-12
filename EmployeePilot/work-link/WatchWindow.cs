@@ -22,6 +22,7 @@ public class WatchWindow : Window
     private readonly TextBox _address = new() { Watermark = "100.x.x.x", FontSize = 16 };
     private readonly TextBox _code = new() { Watermark = "6 digit code", FontSize = 16 };
     private readonly TextBox _password = new() { PasswordChar = '●', Watermark = "Administrator password", FontSize = 16 };
+    private readonly TextBox _confirm = new() { PasswordChar = '●', Watermark = "Type the password again", FontSize = 16 };
     private readonly TextBlock _status = new() { FontSize = 16, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap };
     private readonly Image _screen = new() { Stretch = Stretch.Uniform };
     private readonly CancellationTokenSource _stop = new();
@@ -50,8 +51,10 @@ public class WatchWindow : Window
         bar.Children.Add(_address);
         bar.Children.Add(new TextBlock { Text = "Code", Foreground = Brushes.White, FontSize = 14 });
         bar.Children.Add(_code);
-        bar.Children.Add(new TextBlock { Text = "Administrator password, to start or end the session", Foreground = Brushes.White, FontSize = 14 });
+        bar.Children.Add(new TextBlock { Text = "Your password. Type it only on this computer. The employee never sees it.", Foreground = Brushes.White, FontSize = 14 });
         bar.Children.Add(_password);
+        bar.Children.Add(new TextBlock { Text = "Type the password again", Foreground = Brushes.White, FontSize = 14 });
+        bar.Children.Add(_confirm);
         bar.Children.Add(buttons);
         bar.Children.Add(_status);
         var side = new Border
@@ -74,7 +77,7 @@ public class WatchWindow : Window
             _ = Task.Run(FrameLoop);
         };
         Closed += (_, _) => _stop.Cancel();
-        _status.Text = "The employee works on their own computer. Connect to watch. Listed programs run only while this connection is up.";
+        _status.Text = "Type the employee address, the code from the employee screen, and your password. Click Start session. The employee computer has no password box.";
     }
 
     private async Task Connect()
@@ -121,20 +124,30 @@ public class WatchWindow : Window
             }
             _base = Normalize(address);
         }
+        var code = new string((_code.Text ?? "").Where(char.IsDigit).ToArray());
+        if (action == "start" && code.Length != 6)
+        {
+            _status.Text = "Type the 6 digit code from the employee screen.";
+            return;
+        }
+        if (action == "start" && (_password.Text ?? "") != (_confirm.Text ?? ""))
+        {
+            _status.Text = "Type the same password in both boxes. Use at least 4 characters.";
+            return;
+        }
         try
         {
-            using var body = new StringContent(JsonSerializer.Serialize(new { password = _password.Text ?? "" }, Json), Encoding.UTF8, "application/json");
+            using var body = new StringContent(JsonSerializer.Serialize(new { password = _password.Text ?? "", code }, Json), Encoding.UTF8, "application/json");
             using var response = await _http.PostAsync(_base + action, body);
+            var reply = await response.Content.ReadAsStringAsync();
             _status.Text = response.IsSuccessStatusCode
-                ? (action == "end" ? "Session ended. The employee can use the listed programs." : "Session started. Connect to watch. Listed programs stop if this connection drops.")
-                : "The password was not accepted.";
-            if (response.IsSuccessStatusCode)
+                ? (action == "end" ? "Session ended. The employee can use the listed programs." : "Session started with your password. The employee cannot see it. Click Connect.")
+                : (reply.Length == 0 ? "The password was not accepted." : reply);
+            if (response.IsSuccessStatusCode && action == "end")
             {
                 _password.Text = "";
-                if (action == "end")
-                {
-                    _token = "";
-                }
+                _confirm.Text = "";
+                _token = "";
             }
         }
         catch

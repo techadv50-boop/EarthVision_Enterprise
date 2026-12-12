@@ -16,9 +16,15 @@ public static class Program
                 GuardApp.Run();
                 return;
             }
-            if (Has(args, "--setup") && !IsAdmin())
+            var setupFile = ValueAfter(args, "--setup-install");
+            if (setupFile is not null)
             {
-                Relaunch("--setup");
+                if (!IsAdmin())
+                {
+                    Relaunch("--setup-install \"" + setupFile + "\"");
+                    return;
+                }
+                SetupInstall.Run(setupFile);
                 return;
             }
             if (Has(args, "--host") && !IsAdmin())
@@ -118,6 +124,18 @@ public static class Program
 
     private static bool Has(string[] args, string flag) =>
         args.Any(arg => string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase));
+
+    private static string? ValueAfter(string[] args, string flag)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                return args[i + 1].Trim('"');
+            }
+        }
+        return null;
+    }
 }
 
 public enum AppMode

@@ -8,9 +8,7 @@ namespace WorkLink;
 
 public class SetupWindow : Window
 {
-    private readonly TextBox _password = new() { PasswordChar = '●', FontSize = 16 };
-    private readonly TextBox _confirm = new() { PasswordChar = '●', FontSize = 16 };
-    private readonly TextBox _login = new() { Text = "employee1", FontSize = 16 };
+    private readonly TextBox _login = new() { Text = string.IsNullOrWhiteSpace(Environment.UserName) ? "employee1" : Environment.UserName, FontSize = 16 };
     private readonly TextBox _hours = new() { Text = "8", FontSize = 16 };
     private readonly TextBox _extra = new() { Watermark = "Another program, for example notepad.exe", FontSize = 16 };
     private readonly TextBox _log = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 160, FontSize = 15 };
@@ -36,7 +34,7 @@ public class SetupWindow : Window
         page.Children.Add(new TextBlock { Text = "Set up this employee computer", FontSize = 28, FontWeight = FontWeight.SemiBold });
         page.Children.Add(new TextBlock
         {
-            Text = "The employee works on this computer. The programs you tick run only while your computer is connected to this one. If the connection drops, those programs stop. The employee cannot close this monitor, and cannot delete it. Only the administrator password ends the session. The employee Windows account must not be an administrator.",
+            Text = "The employee works on this computer. There is no password on this screen. The administrator types the password on the administrator computer. The programs you tick run only while that computer is connected. If the connection drops, those programs stop. The employee cannot close this monitor.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16
         });
@@ -44,13 +42,9 @@ public class SetupWindow : Window
         page.Children.Add(new TextBlock { Text = "Write this code down. You type it on your computer to watch this screen.", TextWrapping = TextWrapping.Wrap, FontSize = 16 });
         page.Children.Add(Label("Address of this computer"));
         page.Children.Add(new TextBlock { Name = "Address", Text = "Reading the Tailscale address...", FontSize = 18, TextWrapping = TextWrapping.Wrap });
-        page.Children.Add(Label("Administrator password"));
-        page.Children.Add(_password);
-        page.Children.Add(Label("Confirm password"));
-        page.Children.Add(_confirm);
         page.Children.Add(Label("Employee Windows login"));
         page.Children.Add(_login);
-        page.Children.Add(Label("Work window in hours (6 to 8). The session still ends only when you enter the password."));
+        page.Children.Add(Label("Work window in hours (6 to 8). The session ends only when the administrator enters the password on the administrator computer."));
         page.Children.Add(_hours);
         page.Children.Add(Label("Programs that stop when the connection drops"));
         foreach (var program in SessionPolicy.Suggested)
@@ -105,10 +99,6 @@ public class SetupWindow : Window
 
     private void Install()
     {
-        if ((_password.Text ?? "") != (_confirm.Text ?? ""))
-        {
-            throw new InvalidOperationException("The passwords did not match.");
-        }
         if (!int.TryParse(_hours.Text, out var hours))
         {
             throw new InvalidOperationException("Enter the work window as 6, 7, or 8.");
@@ -124,10 +114,40 @@ public class SetupWindow : Window
                 }
             }
         });
-        var policy = SessionPolicy.Create(_password.Text ?? "", _code, hours, programs);
-        Installer.Install(_login.Text ?? "", policy, Append);
-        Append("On your computer, open WorkLink and choose Watch the employee.");
-        Append("Address: the 100. address above. Code: " + _code + ".");
+        if (Program.IsAdmin())
+        {
+            var policy = SessionPolicy.Prepare(_code, hours, programs);
+            Installer.Install(_login.Text ?? "", policy, Append);
+            Append("No password was saved here. On your computer, open Watch the employee, type your password, and click Start session.");
+            Append("Address: the 100. address above. Code: " + _code + ".");
+            return;
+        }
+        var path = SetupInstall.WriteRequest(_login.Text ?? "", _code, hours, programs);
+        Program.Relaunch("--setup-install \"" + path + "\"");
+        Append("Windows is asking for approval. The person at this computer clicks Yes. There is no password to type.");
+        var result = path + ".result";
+        for (var i = 0; i < 120 && !File.Exists(result); i++)
+        {
+            Thread.Sleep(500);
+        }
+        if (!File.Exists(result))
+        {
+            Append("The Windows approval was not completed. Click Start monitoring session again.");
+            return;
+        }
+        var text = File.ReadAllText(result);
+        try
+        {
+            File.Delete(result);
+        }
+        catch
+        {
+            // The result has already been shown.
+        }
+        foreach (var line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            Append(line);
+        }
     }
 
     private void Append(string line)

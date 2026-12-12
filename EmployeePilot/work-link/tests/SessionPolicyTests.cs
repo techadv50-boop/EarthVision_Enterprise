@@ -67,6 +67,23 @@ public class SessionPolicyTests
     }
 
     [Fact]
+    public void ThePasswordIsSetFromTheAdministratorComputer()
+    {
+        var policy = SessionPolicy.Prepare("229909", 8, new[] { "WINWORD.EXE" });
+        Assert.False(policy.HasPassword);
+        Assert.False(policy.Armed);
+        Assert.False(policy.MustStop("WINWORD", connected: false));
+        Assert.False(policy.TryEnd("secret-pass"));
+        Assert.True(policy.TrySetPassword("secret-pass"));
+        Assert.True(policy.HasPassword);
+        Assert.True(policy.Armed);
+        Assert.False(policy.TrySetPassword("another-pass"));
+        Assert.True(policy.MustStop("WINWORD", connected: false));
+        Assert.True(policy.TryEnd("secret-pass"));
+        Assert.False(policy.Armed);
+    }
+
+    [Fact]
     public void TheWorkWindowMustBeSixToEightHours()
     {
         Assert.Throws<InvalidOperationException>(() => SessionPolicy.Create("work-pass", "123456", 5, new[] { "WINWORD.EXE" }));

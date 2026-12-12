@@ -252,6 +252,28 @@ public sealed class GuardServer : IDisposable
     private void StartSession(HttpListenerContext context)
     {
         var body = Read<PasswordMessage>(context);
+        if (!_policy.HasPassword)
+        {
+            if (IsLocal(context))
+            {
+                context.Response.StatusCode = 403;
+                WriteText(context, "Type the password on the administrator computer.");
+                return;
+            }
+            var entered = new string((body?.Code ?? "").Where(char.IsDigit).ToArray());
+            if (!Same(entered, _policy.Code) || !_policy.TrySetPassword(body?.Password ?? ""))
+            {
+                Thread.Sleep(1000);
+                context.Response.StatusCode = 403;
+                context.Response.Close();
+                return;
+            }
+            _clock.StartSharing(DateTime.UtcNow);
+            Save();
+            context.Response.StatusCode = 204;
+            context.Response.Close();
+            return;
+        }
         var was = _policy.Armed;
         if (!_policy.TryArm(body?.Password ?? ""))
         {
@@ -337,5 +359,5 @@ public sealed class GuardServer : IDisposable
 
     private sealed record JoinMessage(string? Code);
     private sealed record JoinResult(string Token);
-    private sealed record PasswordMessage(string? Password);
+    private sealed record PasswordMessage(string? Password, string? Code);
 }

@@ -54,7 +54,8 @@ public static class Installer
         log("The monitor starts at startup and again when " + employeeLogin.Trim() + " signs in.");
         RunTask(WorkPaths.GuardTask);
         RunTask(WorkPaths.DeskTask);
-        log("The session is on. Listed programs run only while your computer is connected.");
+        log("The monitor is installed. Your password is not on this computer.");
+        log("On your computer, open Watch the employee, type your password, and click Start session.");
         log("The employee account must not be an administrator. An administrator can always remove a Windows program.");
     }
 
