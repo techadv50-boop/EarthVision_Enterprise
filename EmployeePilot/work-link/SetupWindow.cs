@@ -45,7 +45,21 @@ public class SetupWindow : Window
             start.IsEnabled = false;
             try
             {
-                await Task.Run(Install);
+                if (!int.TryParse(_hours.Text, out var hours))
+                {
+                    Append("Enter the work window as 6, 7, or 8.");
+                    return;
+                }
+                var login = _login.Text ?? "";
+                var programs = new List<string>();
+                foreach (var box in _boxes)
+                {
+                    if (box.IsChecked == true && box.Tag is string name)
+                    {
+                        programs.Add(name);
+                    }
+                }
+                await Task.Run(() => Install(login, hours, programs));
             }
             catch (Exception ex)
             {
@@ -104,32 +118,17 @@ public class SetupWindow : Window
         return page;
     }
 
-    private void Install()
+    private void Install(string login, int hours, List<string> programs)
     {
-        if (!int.TryParse(_hours.Text, out var hours))
-        {
-            throw new InvalidOperationException("Enter the work window as 6, 7, or 8.");
-        }
-        var programs = new List<string>();
-        Dispatcher.UIThread.Invoke(() =>
-        {
-            foreach (var box in _boxes)
-            {
-                if (box.IsChecked == true && box.Tag is string name)
-                {
-                    programs.Add(name);
-                }
-            }
-        });
         if (Program.IsAdmin())
         {
             var policy = SessionPolicy.Prepare(_code, hours, programs);
-            Installer.Install(_login.Text ?? "", policy, Append);
+            Installer.Install(login, policy, Append);
             Append("No password was saved here. On your computer, open Watch the employee, type your password, and click Start session.");
             Append("Address: the 100. address above. Code: " + _code + ".");
             return;
         }
-        var path = SetupInstall.WriteRequest(_login.Text ?? "", _code, hours, programs);
+        var path = SetupInstall.WriteRequest(login, _code, hours, programs);
         Program.Relaunch("--setup-install \"" + path + "\"");
         Append("Windows is asking for approval. The person at this computer clicks Yes. There is no password to type.");
         var result = path + ".result";
