@@ -27,7 +27,7 @@
       margin-top: 16px;
     }
     label { display: block; font-size: 0.92rem; margin-bottom: 6px; }
-    input, textarea {
+    input, textarea, select {
       width: 100%;
       background: #1f2937;
       color: #f9fafb;
@@ -75,9 +75,17 @@
   </div>
   <div class="card">
     <h2>Place these references in a Word file</h2>
-    <p class="muted">Upload the manuscript. Citations are added from the Introduction through Materials and Methods, where a paragraph matches a reference. The download is a new Word file with IEEE numbers and a reference list.</p>
+    <p class="muted">Upload the manuscript. Citations are added from the Introduction through Materials and Methods, where a paragraph matches a reference. Choose the same style here and in the Mendeley Style box, then click Refresh so author, year, and journal stay in that style.</p>
     <p class="muted">Each citation is a Mendeley field, and the reference list is the Mendeley bibliography field. With the Mendeley tab on, Refresh rebuilds the reference list from the citations in the text. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
-    <label for="docx">Word manuscript (.docx)</label>
+    <label for="style">Reference style</label>
+    <select id="style" class="input-field">
+      <option value="ieee">IEEE</option>
+      <option value="apa">APA</option>
+      <option value="chicago">Chicago (author-date)</option>
+      <option value="harvard">Harvard</option>
+      <option value="vancouver">Vancouver</option>
+    </select>
+    <label for="docx" style="margin-top:14px">Word manuscript (.docx)</label>
     <input id="docx" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
     <p id="word-status" class="error"></p>
     <button id="place" type="button">Place citations and download Word</button>
@@ -782,6 +790,11 @@ function cslType(ref) {
   if (ref.itemType === "THES") return "thesis";
   return "article-journal";
 }
+function referenceYear(ref) {
+  if (/^\d{4}$/.test(ref.year || "")) return ref.year;
+  const fromRaw = lastYear(ref.raw || "");
+  return /^\d{4}$/.test(fromRaw) ? fromRaw : "";
+}
 function cslItem(ref, id) {
   const item = { id, type: cslType(ref), title: ref.title || "Untitled" };
   const authors = cslAuthors(ref);
@@ -790,12 +803,114 @@ function cslItem(ref, id) {
   if (ref.volume) item.volume = String(ref.volume);
   if (ref.issue) item.issue = String(ref.issue);
   if (ref.pageStart) item.page = ref.pageEnd ? ref.pageStart + "-" + ref.pageEnd : String(ref.pageStart);
-  if (/^\d{4}$/.test(ref.year || "")) item.issued = { "date-parts": [[Number(ref.year)]] };
+  const year = referenceYear(ref);
+  if (year) item.issued = { "date-parts": [[Number(year)]] };
   if (ref.doi) item.DOI = ref.doi;
   if (ref.url) item.URL = ref.url;
   if (ref.publisher) item.publisher = ref.publisher;
   if (ref.issn) item.ISSN = ref.issn;
   return item;
+}
+function personParts(name) {
+  if (!String(name || "").includes(",")) return { family: String(name || "").trim(), given: "" };
+  return { family: name.split(",")[0].trim(), given: name.split(",").slice(1).join(",").trim() };
+}
+function givenInitials(given) {
+  return String(given || "").split(/\s+/).filter(Boolean).map((part) => {
+    const letter = part.replace(/\./g, "");
+    return letter ? letter[0].toUpperCase() + "." : "";
+  }).filter(Boolean).join(" ");
+}
+function familyOf(name) {
+  return personParts(name).family || "Unknown";
+}
+function citeAuthors(ref, style) {
+  const families = ref.authors.map(familyOf);
+  if (!families.length) return "Unknown";
+  if (families.length === 1) return families[0];
+  const pair = style === "apa" ? " & " : " and ";
+  if (families.length === 2) return families[0] + pair + families[1];
+  return families[0] + " et al.";
+}
+function inTextCitation(style, items) {
+  if (style === "ieee" || style === "vancouver") return items.map((item) => "[" + item.number + "]").join(", ");
+  const bits = items.map((item) => {
+    const year = referenceYear(item.ref) || "n.d.";
+    return style === "chicago" ? citeAuthors(item.ref, style) + " " + year : citeAuthors(item.ref, style) + ", " + year;
+  });
+  return "(" + bits.join("; ") + ")";
+}
+function bibAuthors(ref, style) {
+  const people = ref.authors.map((name) => ({ ...personParts(name), initials: givenInitials(personParts(name).given) }));
+  if (!people.length) return "Unknown";
+  if (style === "vancouver") {
+    return people.map((person) => person.family + (person.initials ? " " + person.initials.replace(/\.\s*/g, "").replace(/\./g, "") : "")).join(", ");
+  }
+  if (style === "chicago") {
+    return people.map((person, index) => {
+      const given = person.given || person.initials;
+      if (index === 0) return given ? person.family + ", " + given : person.family;
+      return given ? given + " " + person.family : person.family;
+    }).reduce((text, name, index, all) => text + (index === all.length - 1 ? ", and " : ", ") + name);
+  }
+  const rendered = people.map((person) => person.initials ? person.family + ", " + person.initials : person.family);
+  if (rendered.length === 1) return rendered[0];
+  const joiner = style === "apa" ? ", & " : style === "harvard" ? " and " : ", and ";
+  if (rendered.length === 2) return style === "apa" ? rendered[0] + ", & " + rendered[1] : rendered[0] + joiner + rendered[1];
+  return rendered.slice(0, -1).join(", ") + joiner + rendered[rendered.length - 1];
+}
+function pagesOf(ref) {
+  if (!ref.pageStart) return "";
+  return ref.pageEnd ? ref.pageStart + "–" + ref.pageEnd : String(ref.pageStart);
+}
+function bibliographyEntry(style, ref, number) {
+  const year = referenceYear(ref) || "n.d.";
+  const title = ref.title || "Untitled";
+  const journal = ref.journal || "";
+  const pages = pagesOf(ref);
+  const doi = ref.doi ? "https://doi.org/" + ref.doi : "";
+  if (style === "apa") {
+    let line = bibAuthors(ref, style) + " (" + year + "). " + title + ".";
+    if (journal) line += " " + journal;
+    if (ref.volume) line += ", " + ref.volume;
+    if (ref.issue) line += "(" + ref.issue + ")";
+    if (pages) line += ", " + pages;
+    line += ".";
+    if (doi) line += " " + doi;
+    return line.replace(/\s+/g, " ").trim();
+  }
+  if (style === "chicago") {
+    let line = bibAuthors(ref, style) + ". " + year + ". \"" + title + ".\"";
+    if (journal) line += " " + journal;
+    if (ref.volume) line += " " + ref.volume;
+    if (ref.issue) line += ", no. " + ref.issue;
+    if (pages) line += ": " + pages;
+    line += ".";
+    if (doi) line += " " + doi;
+    return line.replace(/\s+/g, " ").trim();
+  }
+  if (style === "harvard") {
+    let line = bibAuthors(ref, style) + " (" + year + ") '" + title + "'";
+    if (journal) line += ", " + journal;
+    if (ref.volume) line += ", " + ref.volume;
+    if (ref.issue) line += "(" + ref.issue + ")";
+    if (pages) line += ", pp. " + pages.replace("–", "-");
+    line += ".";
+    if (ref.doi) line += " doi: " + ref.doi + ".";
+    return line.replace(/\s+/g, " ").trim();
+  }
+  if (style === "vancouver") {
+    let line = number + ". " + bibAuthors(ref, style) + ". " + title + ".";
+    if (journal) line += " " + journal + ".";
+    line += " " + year;
+    if (ref.volume) line += ";" + ref.volume;
+    if (ref.issue) line += "(" + ref.issue + ")";
+    if (pages) line += ":" + pages.replace("–", "-");
+    line += ".";
+    if (ref.doi) line += " doi: " + ref.doi + ".";
+    return line.replace(/\s+/g, " ").trim();
+  }
+  return ieeeEntry(ref, number);
 }
 function instrRuns(instruction) {
   let xml = "";
@@ -811,8 +926,8 @@ function mendeleyField(instruction, shownXml) {
     + shownXml
     + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
 }
-function citationCluster(items) {
-  const shown = items.map((item) => "[" + item.number + "]").join(", ");
+function citationCluster(items, style) {
+  const shown = inTextCitation(style || "ieee", items);
   const citationItems = items.map((item) => {
     const id = ensureUuid(item.ref);
     return {
@@ -840,8 +955,8 @@ function citationCluster(items) {
     ids: citationItems.map((item) => item.id),
   };
 }
-function bibliographyField(placed) {
-  const shown = placed.map((item) => '<w:r><w:t xml:space="preserve">' + xmlEscape(ieeeEntry(item.ref, item.number)) + "</w:t></w:r><w:r><w:br/></w:r>").join("");
+function bibliographyField(placed, style) {
+  const shown = placed.map((item) => '<w:r><w:t xml:space="preserve">' + xmlEscape(bibliographyEntry(style || "ieee", item.ref, item.number)) + "</w:t></w:r><w:r><w:br/></w:r>").join("");
   return "<w:p>" + mendeleyField(" ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY ", shown) + "</w:p>";
 }
 function injectCitation(paragraphXml, fieldXml) {
@@ -875,7 +990,7 @@ function readWordParagraphs(xml) {
   }
   return paras;
 }
-function stitchDocumentXml(xml, placed) {
+function stitchDocumentXml(xml, placed, style) {
   const paras = readWordParagraphs(xml);
   const byPara = new Map();
   placed.forEach((item) => {
@@ -889,15 +1004,15 @@ function stitchDocumentXml(xml, placed) {
     pieces.push(xml.slice(cursor, para.start));
     let chunk = para.xml;
     const cluster = byPara.get(index);
-    if (cluster && cluster.length) chunk = injectCitation(chunk, citationCluster(cluster).field);
+    if (cluster && cluster.length) chunk = injectCitation(chunk, citationCluster(cluster, style).field);
     pieces.push(chunk);
-    if (index === refHeading) pieces.push(bibliographyField(placed));
+    if (index === refHeading) pieces.push(bibliographyField(placed, style));
     cursor = para.end;
   });
   pieces.push(xml.slice(cursor));
   let out = pieces.join("");
   if (refHeading < 0 && placed.length) {
-    const block = wordParagraph("References") + bibliographyField(placed);
+    const block = wordParagraph("References") + bibliographyField(placed, style);
     if (out.includes("</w:body>")) out = out.replace("</w:body>", block + "</w:body>");
     else out += block;
   }
@@ -992,7 +1107,7 @@ function zipStore(files) {
   const blobParts = parts.concat(central, [eocd]);
   return new Blob(blobParts, { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
 }
-async function stitchDocx(buffer, refs) {
+async function stitchDocx(buffer, refs, style) {
   const files = await unzip(buffer);
   const documentBytes = files.get("word/document.xml");
   if (!documentBytes) throw new Error("That Word file has no document body.");
@@ -1002,7 +1117,7 @@ async function stitchDocx(buffer, refs) {
   if (!placed.length) {
     throw new Error("No paragraph in the citation sections matched these references. The file was not changed.");
   }
-  const next = stitchDocumentXml(xml, placed);
+  const next = stitchDocumentXml(xml, placed, style || "ieee");
   files.set("word/document.xml", new TextEncoder().encode(next));
   return { blob: zipStore(files), placed, unused };
 }
@@ -1096,7 +1211,8 @@ if (typeof document !== "undefined") {
     wordStatus.className = "muted";
     wordStatus.textContent = "Placing citations…";
     try {
-      const result = await stitchDocx(await file.arrayBuffer(), refs);
+      const style = (document.getElementById("style") && document.getElementById("style").value) || "ieee";
+      const result = await stitchDocx(await file.arrayBuffer(), refs, style);
       const stem = file.name.replace(/\.docx$/i, "");
       const filename = stem + "-with-" + risFilename(folder).replace(/\.ris$/, "") + ".docx";
       const url = URL.createObjectURL(result.blob);
@@ -1107,14 +1223,14 @@ if (typeof document !== "undefined") {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      const lines = result.placed.map((item) => "[" + item.number + "] " + (item.ref.title || "Untitled"));
+      const lines = result.placed.map((item) => inTextCitation(style, [item]) + " " + (item.ref.title || "Untitled"));
       const missed = result.unused.map((ref) => ref.title || "Untitled");
       wordStatus.className = "muted";
       wordStatus.textContent = "Downloaded " + filename + ". " + result.placed.length + " citations were placed. " + result.unused.length + " references had no matching paragraph.";
       const note = document.createElement("div");
       note.className = "card";
       note.innerHTML = "<h2>Citations placed for folder “" + escapeHtml(folder) + "”</h2>" +
-        "<p class=\"muted\">Open the file in Word with the Mendeley tab on, then click Refresh. That rebuilds the reference list from the citations in the text. Insert Citation adds another linked reference. Delete a citation in the sentence and click Refresh to remove it from the list.</p>" +
+        "<p class=\"muted\">Style: " + escapeHtml(style) + ". In Word, set the Mendeley Style box to the same style and click Refresh. The citation fields already contain the author, year, and journal, so Mendeley can keep or switch the style. Insert Citation adds another linked reference. Delete a citation in the sentence and click Refresh to remove it from the list.</p>" +
         "<p>" + lines.map((line) => escapeHtml(line)).join("<br>") + "</p>" +
         (missed.length ? "<p class=\"small\">Not placed: " + missed.map((title) => escapeHtml(title)).join("; ") + "</p>" : "");
       out.appendChild(note);
