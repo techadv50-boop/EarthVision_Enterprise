@@ -82,6 +82,17 @@ export default function MendeleyImportPage() {
             ORCID when a confident match exists. In Mendeley Desktop, create that folder,
             highlight it, and use File → Add Files.
           </p>
+          <a
+            className="btn-secondary inline-block mt-4"
+            href="/Mendeley-Folder-Import.html"
+            download="Mendeley-Folder-Import.html"
+          >
+            Download plugin
+          </a>
+          <p className="text-xs text-gray-500 mt-2 max-w-3xl">
+            Save Mendeley-Folder-Import.html and open it in Chrome, Edge, or Firefox. It runs on
+            your computer and does not need this site to be open.
+          </p>
         </div>
       </div>
 

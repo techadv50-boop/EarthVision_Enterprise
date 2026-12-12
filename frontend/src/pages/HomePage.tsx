@@ -53,6 +53,9 @@ export default function HomePage() {
             filled from Crossref and OpenAlex, then the file lands in the Mendeley folder you named.
           </p>
           <p className="text-earth-400 text-sm mt-4">Open Mendeley import →</p>
+          <p className="text-gray-500 text-sm mt-2">
+            Or download Mendeley-Folder-Import.html from that page and open it in your browser.
+          </p>
         </div>
       </Link>
     </div>
