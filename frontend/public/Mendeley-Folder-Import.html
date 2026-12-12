@@ -1072,11 +1072,7 @@ function bibliographyEntry(style, ref, number) {
   return ieeeEntry(ref, number);
 }
 function instrRuns(instruction) {
-  let xml = "";
-  for (let index = 0; index < instruction.length; index += 180) {
-    xml += '<w:r><w:instrText xml:space="preserve">' + xmlEscape(instruction.slice(index, index + 180)) + "</w:instrText></w:r>";
-  }
-  return xml;
+  return '<w:r><w:instrText xml:space="preserve">' + xmlEscape(instruction) + "</w:instrText></w:r>";
 }
 function mendeleyField(instruction, shownXml) {
   return '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
@@ -1108,63 +1104,59 @@ function citationCluster(items, style, shownOverride) {
   };
   return {
     field: mendeleyField(
-      " ADDIN Mendeley.Bibliography.Citation CSL_CITATION " + JSON.stringify(payload) + " ",
+      " ADDIN CSL_CITATION " + JSON.stringify(payload) + " ",
       '<w:r><w:t xml:space="preserve">' + xmlEscape(shown) + "</w:t></w:r>",
     ),
     ids: citationItems.map((item) => item.id),
   };
 }
-function wordRuns(xml) {
-  const runs = [];
-  const re = /<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g;
-  let mark;
-  while ((mark = re.exec(xml))) runs.push({ start: mark.index, end: re.lastIndex, xml: mark[0] });
-  return runs;
-}
-function fieldExtent(runs, start) {
-  let depth = 0;
-  let instr = "";
-  for (let index = start; index < runs.length; index += 1) {
-    const run = runs[index].xml;
-    if (/w:fldCharType="begin"/.test(run)) depth += 1;
-    instr += [...run.matchAll(/<w:instrText[^>]*>([^<]*)<\/w:instrText>/g)].map((item) => xmlDecode(item[1])).join("");
-    if (/w:fldCharType="end"/.test(run)) {
-      depth -= 1;
-      if (depth === 0) return { end: index, instr };
-    }
-  }
-  return null;
-}
 function isBlockingCode(code) {
   const text = String(code || "").replace(/\s+/g, " ").trim();
-  return /^(XE|INDEX|TOC|TOA)\b/i.test(text) || /^ADDIN\b/i.test(text);
+  if (/^(XE|INDEX|TOC|TOA)\b/i.test(text)) return true;
+  if (!/^ADDIN\b/i.test(text)) return false;
+  if (/^ADDIN CSL_CITATION\b/.test(text)) return false;
+  if (/^ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY\b/.test(text)) return false;
+  return true;
+}
+function fieldTokens(xml) {
+  const tokens = [];
+  const re = /<w:fldChar\b([^>]*?)(?:\/>|>\s*<\/w:fldChar>)|<w:(?:instrText|delInstrText)\b[^>]*>([^<]*)<\/w:(?:instrText|delInstrText)>/g;
+  let mark;
+  while ((mark = re.exec(xml))) {
+    if (mark[1] != null) {
+      const type = (mark[1].match(/w:fldCharType="(begin|separate|end)"/) || [])[1];
+      if (type) tokens.push({ kind: type, start: mark.index, end: re.lastIndex });
+    } else {
+      tokens.push({ kind: "instr", start: mark.index, end: re.lastIndex, text: xmlDecode(mark[2] || "") });
+    }
+  }
+  return tokens;
 }
 function unwrapComplexFields(xml) {
   let guard = 0;
   let out = xml;
   while (guard < 5000) {
-    const runs = wordRuns(out);
-    let removed = false;
-    for (let index = 0; index < runs.length; index += 1) {
-      if (!/w:fldCharType="begin"/.test(runs[index].xml)) continue;
-      const extent = fieldExtent(runs, index);
-      if (!extent) continue;
-      const code = extent.instr.replace(/\s+/g, " ").trim();
-      if (!isBlockingCode(code)) continue;
-      let separate = -1;
-      for (let runIndex = index; runIndex <= extent.end; runIndex += 1) {
-        if (/w:fldCharType="separate"/.test(runs[runIndex].xml)) separate = runIndex;
+    const tokens = fieldTokens(out);
+    const stack = [];
+    let removal = null;
+    tokens.forEach((token) => {
+      if (removal) return;
+      if (token.kind === "begin") stack.push({ start: token.start, instr: "", separateEnd: -1 });
+      else if (token.kind === "instr" && stack.length) stack[stack.length - 1].instr += token.text;
+      else if (token.kind === "separate" && stack.length) stack[stack.length - 1].separateEnd = token.end;
+      else if (token.kind === "end" && stack.length) {
+        const frame = stack.pop();
+        const code = frame.instr.replace(/\s+/g, " ").trim();
+        if (!isBlockingCode(code)) return;
+        removal = /^XE\b/i.test(code) || frame.separateEnd < 0
+          ? [[frame.start, token.end]]
+          : [[frame.start, frame.separateEnd], [token.start, token.end]];
       }
-      const drop = /^XE\b/i.test(code) || separate < 0
-        ? [[runs[index].start, runs[extent.end].end]]
-        : [[runs[index].start, runs[separate].end]].concat(separate === extent.end ? [] : [[runs[extent.end].start, runs[extent.end].end]]);
-      drop.sort((a, b) => b[0] - a[0]).forEach((range) => {
-        out = out.slice(0, range[0]) + out.slice(range[1]);
-      });
-      removed = true;
-      break;
-    }
-    if (!removed) break;
+    });
+    if (!removal) break;
+    removal.sort((a, b) => b[0] - a[0]).forEach((range) => {
+      out = out.slice(0, range[0]) + out.slice(range[1]);
+    });
     guard += 1;
   }
   return out;
