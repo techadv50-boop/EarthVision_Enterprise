@@ -19,7 +19,6 @@ from app.models.user import User
 from app.plugins.builtin import BUILTIN_BY_ID, BUILTIN_PLUGINS, MAX_PLUGIN_BYTES, PLUGIN_ID_RE
 
 ID_RE = re.compile(PLUGIN_ID_RE)
-REMOVABLE_BUILTINS = {"galley-composition"}
 
 
 def plugins_root() -> Path:
@@ -263,19 +262,7 @@ async def remove_upload(db: AsyncSession, plugin_id: str) -> dict[str, Any]:
     dest = plugin_dir(plugin_id)
     if dest.exists():
         shutil.rmtree(dest)
-    if row is not None and plugin_id in BUILTIN_BY_ID and row.source == "uploaded":
-        builtin = BUILTIN_BY_ID[plugin_id]
-        row.source = "builtin"
-        row.entry = ""
-        row.uploaded_by = None
-        row.enabled = True
-        row.removed = False
-        row.name = builtin["name"]
-        row.description = builtin["description"]
-        row.version = builtin["version"]
-        await db.flush()
-        return _payload_from_builtin(builtin, row)
-    if plugin_id in REMOVABLE_BUILTINS:
+    if plugin_id in BUILTIN_BY_ID:
         builtin = BUILTIN_BY_ID[plugin_id]
         if row is None:
             row = PluginInstall(
@@ -302,6 +289,4 @@ async def remove_upload(db: AsyncSession, plugin_id: str) -> dict[str, Any]:
         await db.delete(row)
         await db.flush()
         return {"id": plugin_id, "removed": True}
-    if plugin_id in BUILTIN_BY_ID:
-        return _payload_from_builtin(BUILTIN_BY_ID[plugin_id], None)
     raise KeyError(plugin_id)

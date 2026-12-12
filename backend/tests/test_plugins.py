@@ -125,10 +125,13 @@ async def test_upload_with_builtin_id_overrides_only_that_tool(client: AsyncClie
     ids = [row["id"] for row in listed.json()["plugins"]]
     assert ids.count("galley-composition") == 1
     assert "citation-assistant" in ids
-    restored = await client.delete("/api/v1/plugins/galley-composition", headers=headers)
-    assert restored.status_code == 200
-    assert restored.json()["kind"] == "builtin"
-    assert restored.json()["route"] == "/galley"
+    removed = await client.delete("/api/v1/plugins/galley-composition", headers=headers)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["removed"] is True
+    after = await client.get("/api/v1/plugins", headers=headers)
+    after_ids = {row["id"] for row in after.json()["plugins"]}
+    assert "galley-composition" not in after_ids
+    assert "citation-assistant" in after_ids
 
 
 @pytest.mark.asyncio
@@ -182,6 +185,18 @@ async def test_non_operator_cannot_upload_plugin(client: AsyncClient):
     ids = {row["id"] for row in listed.json()["plugins"]}
     assert "citation-assistant" in ids
     assert "galley-composition" not in ids
+
+
+@pytest.mark.asyncio
+async def test_operator_can_remove_every_builtin(client: AsyncClient):
+    headers = await _auth(client)
+    removed = await client.delete("/api/v1/plugins/citation-assistant", headers=headers)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["removed"] is True
+    listed = await client.get("/api/v1/plugins", headers=headers)
+    ids = {row["id"] for row in listed.json()["plugins"]}
+    assert "citation-assistant" not in ids
+    assert "author-database" in ids
 
 
 def test_plugin_zip_rejects_path_traversal():

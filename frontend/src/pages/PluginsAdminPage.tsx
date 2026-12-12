@@ -61,9 +61,7 @@ export default function PluginsAdminPage() {
       await pluginApi.remove(plugin.id);
       await load();
       setMsg(
-        plugin.kind === 'uploaded' && plugin.overridden
-          ? `Restored the built-in ${plugin.name}.`
-          : `Removed ${plugin.name}.`,
+        `Removed ${plugin.name}.`,
       );
     } catch {
       setError('Could not remove that plugin.');
@@ -79,8 +77,8 @@ export default function PluginsAdminPage() {
       </p>
       <h2 className="text-2xl font-semibold mb-2">Plugin manager</h2>
       <p className="text-gray-400 text-sm mb-6 max-w-3xl">
-        Built-in citation tools stay on this shelf. Galley composition can be removed. Upload a zip
-        to add a new tool, or reuse a built-in id to replace only that tool’s frontend.
+        Every plugin has Remove, including the built-in tools. Upload a zip to add a tool, or reuse a
+        built-in id to replace only that tool’s frontend.
       </p>
       {msg && <p className="text-earth-400 text-sm mb-3">{msg}</p>}
       {error && <p className="text-red-400 text-sm mb-3">{error}</p>}
@@ -143,16 +141,14 @@ export default function PluginsAdminPage() {
                 >
                   {plugin.enabled ? 'Disable' : 'Enable'}
                 </button>
-                {(plugin.kind === 'uploaded' || plugin.overridden || plugin.id === 'galley-composition') && (
-                  <button
-                    className="btn-secondary"
-                    type="button"
-                    disabled={busy === plugin.id}
-                    onClick={() => void remove(plugin)}
-                  >
-                    {plugin.overridden ? 'Restore built-in' : 'Remove'}
-                  </button>
-                )}
+                <button
+                  className="btn-secondary"
+                  type="button"
+                  disabled={busy === plugin.id}
+                  onClick={() => void remove(plugin)}
+                >
+                  Remove
+                </button>
               </div>
             </div>
           );
