@@ -70,10 +70,17 @@ TY_FROM_CROSSREF = {
 
 
 @dataclass
+class Person:
+    name: str
+    orcid: str = ""
+
+
+@dataclass
 class MendeleyRef:
     index: int
     raw: str
     authors: list[str] = field(default_factory=list)
+    orcids: list[str] = field(default_factory=list)
     title: str = ""
     journal: str = ""
     year: str = ""
@@ -83,10 +90,13 @@ class MendeleyRef:
     page_end: str = ""
     doi: str = ""
     url: str = ""
+    publisher: str = ""
+    issn: str = ""
     item_type: str = "GEN"
     keywords: list[str] = field(default_factory=list)
     warning: str = ""
     from_ris: bool = False
+    lookup: str = ""
 
 
 def clean_folder_name(name: str) -> str:
@@ -404,53 +414,211 @@ def render_ris(refs: list[MendeleyRef], folder: str) -> str:
             lines.append(_ris_line("DO", ref.doi))
         if ref.url:
             lines.append(_ris_line("UR", ref.url))
+        if ref.publisher:
+            lines.append(_ris_line("PB", ref.publisher))
+        if ref.issn:
+            lines.append(_ris_line("SN", ref.issn))
         keywords = [folder]
         for keyword in ref.keywords:
             if keyword != folder:
                 keywords.append(keyword)
         for keyword in keywords:
             lines.append(_ris_line("KW", keyword))
-        lines.append(_ris_line("N1", f"Mendeley folder: {folder}"))
+        notes = [f"Mendeley folder: {folder}"]
+        if ref.lookup:
+            notes.append(f"Web record: {ref.lookup}")
+        orcids = list(ref.orcids) + [""] * max(0, len(ref.authors) - len(ref.orcids))
+        for name, orcid in zip(ref.authors, orcids):
+            if orcid:
+                notes.append(f"ORCID: {name}: {orcid}")
         if not ref.from_ris and ref.raw:
-            lines.append(_ris_line("N1", f"Original: {ref.raw}"))
+            notes.append(f"Original: {ref.raw}")
+        lines.append(_ris_line("N1", " | ".join(notes)))
         lines.append("ER  - ")
         blocks.append("\n".join(line for line in lines if line))
     return "\n\n".join(blocks) + "\n"
 
 
-def _crossref_people(message: dict) -> list[str]:
-    people: list[str] = []
+ORCID_RE = re.compile(r"(\d{4}-\d{4}-\d{4}-\d{3}[\dXx])")
+_TITLE_STOP = {
+    "the",
+    "a",
+    "an",
+    "of",
+    "and",
+    "for",
+    "in",
+    "on",
+    "to",
+    "with",
+    "from",
+    "by",
+}
+
+
+def orcid_id(value: str | None) -> str:
+    if not value:
+        return ""
+    match = ORCID_RE.search(str(value))
+    return match.group(1).upper() if match else ""
+
+
+def _family(name: str) -> str:
+    family = name.split(",")[0].strip().lower()
+    return re.sub(r"[^a-z]", "", family)
+
+
+def _given(name: str) -> str:
+    if "," not in name:
+        return ""
+    return name.split(",", 1)[1].strip()
+
+
+def _title_tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return {word for word in words if len(word) > 2 and word not in _TITLE_STOP}
+
+
+def title_contained(candidate: str, pasted: str) -> float:
+    tokens = _title_tokens(candidate)
+    if len(tokens) < 3:
+        return 0.0
+    pasted_tokens = _title_tokens(pasted)
+    return len(tokens & pasted_tokens) / len(tokens)
+
+
+def _year_ok(pasted: str, found: str) -> bool:
+    if not pasted or not found or not pasted.isdigit() or not found.isdigit():
+        return True
+    return abs(int(pasted) - int(found)) <= 1
+
+
+def _authors_ok(pasted: list[str], found: list[str]) -> bool:
+    pasted_families = {_family(name) for name in pasted if _family(name)}
+    if not pasted_families:
+        return True
+    found_families = {_family(name) for name in found if _family(name)}
+    return bool(pasted_families & found_families)
+
+
+def _pasted_title(ref: MendeleyRef) -> str:
+    if ref.title and "could not be split" not in ref.warning and ref.title != "Untitled reference":
+        return ref.title
+    return ref.raw or ref.title
+
+
+def accept_web_hit(ref: MendeleyRef, title: str, year: str, author_names: list[str]) -> bool:
+    score = title_contained(title, _pasted_title(ref))
+    if not _year_ok(ref.year, year):
+        return False
+    if not _authors_ok(ref.authors, author_names):
+        return False
+    needed = 0.72 if ref.authors else 0.9
+    return score >= needed
+
+
+def _crossref_people(message: dict) -> list[Person]:
+    people: list[Person] = []
     for item in message.get("author") or []:
         family = (item.get("family") or "").strip()
         given = (item.get("given") or "").strip()
         if family and given:
-            people.append(f"{family}, {given}")
+            name = f"{family}, {given}"
         elif family or given or item.get("name"):
-            people.append(family or given or str(item.get("name")).strip())
+            name = family or given or str(item.get("name")).strip()
+        else:
+            continue
+        people.append(Person(name=name, orcid=orcid_id(item.get("ORCID"))))
         if len(people) >= 40:
             break
     return people
 
 
-def apply_crossref(ref: MendeleyRef, message: dict) -> None:
+def _crossref_year(message: dict) -> str:
+    for key in ("published-print", "published-online", "issued", "published", "created"):
+        parts = ((message.get(key) or {}).get("date-parts") or [[None]])[0]
+        if parts and parts[0]:
+            return str(parts[0])
+    return ""
+
+
+def _crossref_title(message: dict) -> str:
     title = message.get("title")
     if isinstance(title, list):
         title = title[0] if title else ""
+    return _collapse(str(title or ""))
+
+
+def _openalex_people(work: dict) -> list[Person]:
+    people: list[Person] = []
+    for row in work.get("authorships") or []:
+        author = row.get("author") or {}
+        display = (author.get("display_name") or row.get("raw_author_name") or "").strip()
+        if not display:
+            continue
+        people.append(Person(name=_person_to_ris(display), orcid=orcid_id(author.get("orcid"))))
+        if len(people) >= 40:
+            break
+    return people
+
+
+def _openalex_title(work: dict) -> str:
+    return _collapse(str(work.get("display_name") or work.get("title") or ""))
+
+
+def _openalex_year(work: dict) -> str:
+    year = work.get("publication_year")
+    return str(year) if year else ""
+
+
+def _openalex_journal(work: dict) -> str:
+    location = work.get("primary_location") or {}
+    source = location.get("source") or {}
+    return _collapse(str(source.get("display_name") or ""))
+
+
+def _openalex_doi(work: dict) -> str:
+    ids = work.get("ids") or {}
+    return normalize_doi(ids.get("doi") or work.get("doi")) or ""
+
+
+def merge_people(primary: list[Person], extra: list[Person]) -> list[Person]:
+    if not primary:
+        return extra
+    by_family = {_family(person.name): person for person in extra if _family(person.name)}
+    merged: list[Person] = []
+    for person in primary:
+        other = by_family.get(_family(person.name))
+        name = person.name
+        orcid = person.orcid
+        if other:
+            orcid = orcid or other.orcid
+            if len(_given(other.name)) > len(_given(name)):
+                name = other.name
+        merged.append(Person(name=name, orcid=orcid))
+    return merged
+
+
+def _apply_people(ref: MendeleyRef, people: list[Person]) -> None:
+    if not people:
+        return
+    ref.authors = [person.name for person in people]
+    ref.orcids = [person.orcid for person in people]
+
+
+def apply_crossref(ref: MendeleyRef, message: dict) -> None:
+    title = _crossref_title(message)
     if title:
-        ref.title = _collapse(str(title))
-    people = _crossref_people(message)
-    if people:
-        ref.authors = people
+        ref.title = title
+    _apply_people(ref, _crossref_people(message))
     venue = message.get("container-title")
     if isinstance(venue, list):
         venue = venue[0] if venue else ""
     if venue:
         ref.journal = _collapse(str(venue))
-    for key in ("published-print", "published-online", "issued", "published", "created"):
-        parts = ((message.get(key) or {}).get("date-parts") or [[None]])[0]
-        if parts and parts[0]:
-            ref.year = str(parts[0])
-            break
+    year = _crossref_year(message)
+    if year:
+        ref.year = year
     if message.get("volume"):
         ref.volume = str(message["volume"])
     if message.get("issue"):
@@ -464,39 +632,216 @@ def apply_crossref(ref: MendeleyRef, message: dict) -> None:
     doi = normalize_doi(message.get("DOI"))
     if doi:
         ref.doi = doi
-        ref.url = ref.url or f"https://doi.org/{doi}"
+        ref.url = f"https://doi.org/{doi}"
+    if message.get("publisher"):
+        ref.publisher = _collapse(str(message["publisher"]))
+    issn = message.get("ISSN")
+    if isinstance(issn, list) and issn:
+        ref.issn = str(issn[0])
+    elif isinstance(issn, str) and issn:
+        ref.issn = issn
     mapped = TY_FROM_CROSSREF.get(str(message.get("type") or ""))
     if mapped:
         ref.item_type = mapped
     ref.warning = ""
+    ref.lookup = "Crossref"
+
+
+def apply_openalex(ref: MendeleyRef, work: dict, *, bibliographic: bool) -> None:
+    people = _openalex_people(work)
+    if bibliographic:
+        title = _openalex_title(work)
+        if title:
+            ref.title = title
+        _apply_people(ref, people)
+        journal = _openalex_journal(work)
+        if journal:
+            ref.journal = journal
+        year = _openalex_year(work)
+        if year:
+            ref.year = year
+        biblio = work.get("biblio") or {}
+        if biblio.get("volume"):
+            ref.volume = str(biblio["volume"])
+        if biblio.get("issue"):
+            ref.issue = str(biblio["issue"])
+        if biblio.get("first_page"):
+            ref.page_start = str(biblio["first_page"])
+        if biblio.get("last_page"):
+            ref.page_end = str(biblio["last_page"])
+        doi = _openalex_doi(work)
+        if doi:
+            ref.doi = doi
+            ref.url = f"https://doi.org/{doi}"
+        ref.warning = ""
+        ref.lookup = "OpenAlex"
+        return
+    if not people:
+        return
+    current = [
+        Person(name, ref.orcids[index] if index < len(ref.orcids) else "")
+        for index, name in enumerate(ref.authors)
+    ]
+    _apply_people(ref, merge_people(current, people))
+    if ref.lookup == "Crossref":
+        ref.lookup = "Crossref and OpenAlex"
+    elif not ref.lookup:
+        ref.lookup = "OpenAlex"
+
+
+def choose_crossref_hit(ref: MendeleyRef, items: list[dict]) -> dict | None:
+    for item in items:
+        names = [person.name for person in _crossref_people(item)]
+        if accept_web_hit(ref, _crossref_title(item), _crossref_year(item), names):
+            return item
+    return None
+
+
+def choose_openalex_hit(ref: MendeleyRef, works: list[dict]) -> dict | None:
+    for work in works:
+        names = [person.name for person in _openalex_people(work)]
+        if accept_web_hit(ref, _openalex_title(work), _openalex_year(work), names):
+            return work
+    return None
+
+
+def _mailto() -> str:
+    settings = get_settings()
+    return getattr(settings, "crossref_mailto", None) or "citation-assistant@example.com"
+
+
+async def _get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> dict | None:
+    try:
+        response = await client.get(url, params=params)
+    except httpx.HTTPError as exc:
+        logger.info("Web lookup failed for {}: {}", url, exc)
+        return None
+    if response.status_code != 200:
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def _fetch_crossref_doi(client: httpx.AsyncClient, doi: str) -> dict | None:
+    body = await _get_json(client, f"https://api.crossref.org/works/{quote(doi, safe='/')}")
+    message = (body or {}).get("message") or None
+    return message if isinstance(message, dict) else None
+
+
+async def _search_crossref(client: httpx.AsyncClient, ref: MendeleyRef) -> dict | None:
+    query = _pasted_title(ref)[:400]
+    if len(_title_tokens(query)) < 3:
+        return None
+    params: dict[str, str | int] = {"query.bibliographic": query, "rows": 5}
+    families = [_family(name) for name in ref.authors if _family(name)]
+    if families:
+        params["query.author"] = families[0]
+    body = await _get_json(client, "https://api.crossref.org/works", params)
+    items = ((body or {}).get("message") or {}).get("items") or []
+    if not isinstance(items, list):
+        return None
+    return choose_crossref_hit(ref, [item for item in items if isinstance(item, dict)])
+
+
+async def _fetch_openalex_doi(client: httpx.AsyncClient, doi: str) -> dict | None:
+    body = await _get_json(
+        client,
+        f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='/')}",
+        {"mailto": _mailto()},
+    )
+    if not body or body.get("error") or not (body.get("id") or body.get("display_name")):
+        return None
+    return body
+
+
+async def _search_openalex(client: httpx.AsyncClient, ref: MendeleyRef) -> dict | None:
+    query = _pasted_title(ref)[:400]
+    if len(_title_tokens(query)) < 3:
+        return None
+    mail = _mailto()
+
+    async def run(with_year: bool) -> dict | None:
+        params: dict[str, str | int] = {"search": query, "per-page": 5, "mailto": mail}
+        if with_year and ref.year.isdigit():
+            params["filter"] = f"publication_year:{ref.year}"
+        body = await _get_json(client, "https://api.openalex.org/works", params)
+        results = (body or {}).get("results") or []
+        if not isinstance(results, list):
+            return None
+        return choose_openalex_hit(ref, [item for item in results if isinstance(item, dict)])
+
+    found = await run(True)
+    if found or not ref.year.isdigit():
+        return found
+    return await run(False)
+
+
+def _mark_unmatched(ref: MendeleyRef, had_doi: bool) -> None:
+    if had_doi:
+        note = "Could not find this DOI on Crossref or OpenAlex. The pasted text was kept."
+    else:
+        note = "No matching record on Crossref or OpenAlex. The pasted text was kept."
+    ref.warning = f"{ref.warning} {note}".strip() if ref.warning else note
+
+
+async def _enrich_one(client: httpx.AsyncClient, ref: MendeleyRef, semaphore: asyncio.Semaphore) -> None:
+    had_doi = bool(ref.doi)
+    async with semaphore:
+        crossref_msg = None
+        openalex_work = None
+        if ref.doi:
+            crossref_msg, openalex_work = await asyncio.gather(
+                _fetch_crossref_doi(client, ref.doi),
+                _fetch_openalex_doi(client, ref.doi),
+            )
+        if crossref_msg is None and not had_doi:
+            crossref_msg = await _search_crossref(client, ref)
+        if openalex_work is None:
+            doi = normalize_doi((crossref_msg or {}).get("DOI")) or ""
+            if doi:
+                openalex_work = await _fetch_openalex_doi(client, doi)
+            elif not had_doi:
+                openalex_work = await _search_openalex(client, ref)
+    if crossref_msg:
+        apply_crossref(ref, crossref_msg)
+        if openalex_work:
+            apply_openalex(ref, openalex_work, bibliographic=False)
+        return
+    if openalex_work and (had_doi or accept_web_hit(
+        ref,
+        _openalex_title(openalex_work),
+        _openalex_year(openalex_work),
+        [person.name for person in _openalex_people(openalex_work)],
+    )):
+        apply_openalex(ref, openalex_work, bibliographic=True)
+        return
+    _mark_unmatched(ref, had_doi)
+
+
+async def enrich_references(
+    refs: list[MendeleyRef],
+    client: httpx.AsyncClient | None = None,
+) -> None:
+    if not refs:
+        return
+    mail = _mailto()
+    headers = {"User-Agent": f"CitationAssistant/1.0 (mailto:{mail})"}
+    semaphore = asyncio.Semaphore(6)
+    owns_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(12.0), headers=headers, follow_redirects=True)
+    try:
+        await asyncio.gather(*(_enrich_one(client, ref, semaphore) for ref in refs))
+    finally:
+        if owns_client:
+            await client.aclose()
 
 
 async def enrich_with_crossref(refs: list[MendeleyRef]) -> None:
-    targets = [ref for ref in refs if ref.doi]
-    if not targets:
-        return
-    settings = get_settings()
-    mail = getattr(settings, "crossref_mailto", None) or "citation-assistant@example.com"
-    headers = {"User-Agent": f"CitationAssistant/1.0 (mailto:{mail})"}
-    semaphore = asyncio.Semaphore(8)
-
-    async def one(client: httpx.AsyncClient, ref: MendeleyRef) -> None:
-        async with semaphore:
-            url = f"https://api.crossref.org/works/{quote(ref.doi, safe='/')}"
-            try:
-                response = await client.get(url)
-            except httpx.HTTPError as exc:
-                logger.info("Crossref lookup failed for {}: {}", ref.doi, exc)
-                return
-        if response.status_code != 200:
-            return
-        message = (response.json() or {}).get("message") or {}
-        if message:
-            apply_crossref(ref, message)
-
-    timeout = httpx.Timeout(12.0)
-    async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True) as client:
-        await asyncio.gather(*(one(client, ref) for ref in targets))
+    await enrich_references(refs)
 
 
 def build_mendeley_export(text: str, folder_name: str) -> dict:
@@ -521,5 +866,9 @@ def entry_payload(ref: MendeleyRef) -> dict:
         "journal": ref.journal,
         "year": ref.year,
         "doi": ref.doi,
+        "orcids": list(ref.orcids),
+        "publisher": ref.publisher,
+        "issn": ref.issn,
+        "lookup": ref.lookup,
         "warning": ref.warning,
     }

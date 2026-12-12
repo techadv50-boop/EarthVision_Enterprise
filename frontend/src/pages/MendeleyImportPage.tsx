@@ -9,6 +9,10 @@ interface Entry {
   journal: string;
   year: string;
   doi: string;
+  orcids: string[];
+  publisher: string;
+  issn: string;
+  lookup: string;
   warning: string;
 }
 
@@ -16,6 +20,7 @@ interface RisResult {
   folder_name: string;
   filename: string;
   count: number;
+  enriched: number;
   ris: string;
   entries: Entry[];
   steps: string[];
@@ -72,9 +77,10 @@ export default function MendeleyImportPage() {
         <div>
           <h2 className="text-2xl font-semibold">Mendeley folder file</h2>
           <p className="text-gray-400 mt-1 max-w-3xl">
-            Paste a whole reference list, name the folder, and download one file. In Mendeley
-            Desktop, create that folder, highlight it, and use File → Add Files. The references
-            land in that folder, then Word’s Mendeley citation button can find them after you sync.
+            Paste a whole reference list and name the folder. Each reference is looked up on
+            Crossref and OpenAlex so the file uses the published title, author names, DOI, and
+            ORCID when a confident match exists. In Mendeley Desktop, create that folder,
+            highlight it, and use File → Add Files.
           </p>
         </div>
       </div>
@@ -95,8 +101,8 @@ export default function MendeleyImportPage() {
           <span className="block text-sm text-gray-200 mb-1">References</span>
           <span className="block text-xs text-gray-500 mb-2">
             Paste up to 300 references. Numbered lists, blank lines between entries, DOI lines,
-            IEEE, APA, Vancouver, or an existing RIS file all work. A DOI is filled from Crossref
-            when the lookup succeeds.
+            IEEE, APA, Vancouver, or an existing RIS file all work. Names, DOI, ORCID, journal,
+            volume, and pages are corrected from the web when the match is confident.
           </span>
           <textarea
             id="mendeley-paste"
@@ -108,7 +114,7 @@ export default function MendeleyImportPage() {
         </label>
         {error && <p className="text-sm text-red-300">{error}</p>}
         <button className="btn-primary" type="button" disabled={busy} onClick={() => void convert()}>
-          {busy ? 'Converting…' : 'Convert and download'}
+          {busy ? 'Looking up references…' : 'Look up and download'}
         </button>
       </div>
 
@@ -118,6 +124,10 @@ export default function MendeleyImportPage() {
             <h3 className="font-medium mb-2">
               {result.count} {result.count === 1 ? 'reference' : 'references'} for folder “{result.folder_name}”
             </h3>
+            <p className="text-sm text-gray-300 mb-3">
+              {result.enriched} matched on Crossref or OpenAlex. ORCID numbers are stored in the
+              Mendeley notes field, next to the corrected author names.
+            </p>
             <p className="text-sm text-gray-400 mb-4">
               The file <span className="text-gray-200">{result.filename}</span> has started downloading.
               If the browser blocked it, download it again.
@@ -150,7 +160,8 @@ export default function MendeleyImportPage() {
                   <th className="py-2 pr-3 font-medium">Year</th>
                   <th className="py-2 pr-3 font-medium">Authors</th>
                   <th className="py-2 pr-3 font-medium">Title</th>
-                  <th className="py-2 font-medium">DOI</th>
+                  <th className="py-2 pr-3 font-medium">DOI</th>
+                  <th className="py-2 font-medium">Web</th>
                 </tr>
               </thead>
               <tbody>
@@ -158,13 +169,24 @@ export default function MendeleyImportPage() {
                   <tr key={entry.index} className="border-t border-gray-800 align-top">
                     <td className="py-2 pr-3 text-gray-500">{entry.index}</td>
                     <td className="py-2 pr-3">{entry.year || '—'}</td>
-                    <td className="py-2 pr-3">{entry.authors.join('; ') || '—'}</td>
+                    <td className="py-2 pr-3">
+                      {entry.authors.length === 0 && '—'}
+                      {entry.authors.map((name, index) => (
+                        <p key={`${entry.index}-${name}`}>
+                          {name}
+                          {entry.orcids[index] && (
+                            <span className="block text-xs text-gray-500">{entry.orcids[index]}</span>
+                          )}
+                        </p>
+                      ))}
+                    </td>
                     <td className="py-2 pr-3">
                       <p>{entry.title}</p>
                       {entry.journal && <p className="text-xs text-gray-500 mt-1">{entry.journal}</p>}
                       {entry.warning && <p className="text-xs text-amber-300 mt-1">{entry.warning}</p>}
                     </td>
-                    <td className="py-2 text-gray-400 break-all">{entry.doi || '—'}</td>
+                    <td className="py-2 pr-3 text-gray-400 break-all">{entry.doi || '—'}</td>
+                    <td className="py-2 text-gray-400">{entry.lookup || 'Pasted only'}</td>
                   </tr>
                 ))}
               </tbody>

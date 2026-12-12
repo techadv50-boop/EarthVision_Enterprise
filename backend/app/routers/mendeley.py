@@ -11,7 +11,7 @@ from app.core.dependencies import get_current_user
 from app.models.user import User
 from app.services.mendeley_ris import (
     build_mendeley_export,
-    enrich_with_crossref,
+    enrich_references,
     entry_payload,
     render_ris,
 )
@@ -33,6 +33,10 @@ class MendeleyEntryOut(BaseModel):
     journal: str
     year: str
     doi: str
+    orcids: list[str] = []
+    publisher: str = ""
+    issn: str = ""
+    lookup: str = ""
     warning: str
 
 
@@ -40,6 +44,7 @@ class MendeleyRisOut(BaseModel):
     folder_name: str
     filename: str
     count: int
+    enriched: int = 0
     ris: str
     entries: list[MendeleyEntryOut]
     steps: list[str]
@@ -53,12 +58,13 @@ async def mendeley_ris(body: MendeleyPasteIn, _: CurrentUser) -> MendeleyRisOut:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     refs = built["entries"]
     if body.enrich:
-        await enrich_with_crossref(refs)
+        await enrich_references(refs)
         built["ris"] = render_ris(refs, built["folder_name"])
     return MendeleyRisOut(
         folder_name=built["folder_name"],
         filename=built["filename"],
         count=built["count"],
+        enriched=sum(1 for ref in refs if ref.lookup),
         ris=built["ris"],
         entries=[MendeleyEntryOut(**entry_payload(ref)) for ref in refs],
         steps=built["steps"],

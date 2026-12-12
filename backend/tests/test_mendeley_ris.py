@@ -2,13 +2,16 @@
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport, Response
 
 from app.core.dependencies import get_current_user
 from app.routers.mendeley import router as mendeley_router
 from app.services.mendeley_ris import (
+    apply_crossref,
     build_mendeley_export,
+    choose_crossref_hit,
     clean_folder_name,
+    enrich_references,
     parse_reference_list,
     render_ris,
 )
@@ -122,6 +125,132 @@ def test_folder_name_rules():
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")
+
+
+def test_crossref_record_corrects_names_and_keeps_orcid():
+    refs = parse_reference_list(
+        '[1] J. R. Landis and G. G. Koch, "The measurement of observer agreement for categorical data," Biometrics, vol. 33, no. 1, pp. 159-174, 1977.'
+    )
+    apply_crossref(
+        refs[0],
+        {
+            "DOI": "10.2307/2529310",
+            "title": ["The measurement of observer agreement for categorical data"],
+            "author": [
+                {
+                    "given": "J. Richard",
+                    "family": "Landis",
+                    "ORCID": "https://orcid.org/0000-0002-1825-0097",
+                },
+                {"given": "Gary G.", "family": "Koch"},
+            ],
+            "container-title": ["Biometrics"],
+            "volume": "33",
+            "issue": "1",
+            "page": "159-174",
+            "publisher": "Wiley",
+            "ISSN": ["0006-341X"],
+            "type": "journal-article",
+            "issued": {"date-parts": [[1977]]},
+        },
+    )
+    assert refs[0].authors == ["Landis, J. Richard", "Koch, Gary G."]
+    assert refs[0].orcids == ["0000-0002-1825-0097", ""]
+    assert refs[0].doi == "10.2307/2529310"
+    assert refs[0].publisher == "Wiley"
+    assert refs[0].issn == "0006-341X"
+    assert refs[0].lookup == "Crossref"
+    rendered = render_ris(refs, "Chapter 3")
+    assert "ORCID: Landis, J. Richard: 0000-0002-1825-0097" in rendered
+    assert "AU  - Landis, J. Richard" in rendered
+
+
+def test_search_hit_rejects_a_different_paper():
+    refs = parse_reference_list(
+        "Landis, J. R. (1977). The measurement of observer agreement for categorical data. Biometrics."
+    )
+    chosen = choose_crossref_hit(
+        refs[0],
+        [
+            {
+                "title": ["A different study of water quality in rural Sindh"],
+                "author": [{"family": "Ali", "given": "Asim"}],
+                "issued": {"date-parts": [[1977]]},
+                "DOI": "10.1000/wrong",
+            },
+            {
+                "title": ["The measurement of observer agreement for categorical data"],
+                "author": [{"family": "Landis", "given": "J. Richard"}],
+                "issued": {"date-parts": [[1977]]},
+                "DOI": "10.2307/2529310",
+            },
+        ],
+    )
+    assert chosen is not None
+    assert chosen["DOI"] == "10.2307/2529310"
+
+
+@pytest.mark.asyncio
+async def test_lookup_fills_doi_and_orcid_from_the_web():
+    refs = parse_reference_list(
+        "Landis, J. R., & Koch, G. G. (1977). The measurement of observer agreement for categorical data. Biometrics."
+    )
+
+    def handler(request):
+        url = str(request.url)
+        if "api.crossref.org/works" in url and "query.bibliographic" in url:
+            return Response(
+                200,
+                json={
+                    "message": {
+                        "items": [
+                            {
+                                "DOI": "10.2307/2529310",
+                                "title": ["The measurement of observer agreement for categorical data"],
+                                "author": [
+                                    {"given": "J. Richard", "family": "Landis"},
+                                    {"given": "Gary G.", "family": "Koch"},
+                                ],
+                                "container-title": ["Biometrics"],
+                                "issued": {"date-parts": [[1977]]},
+                                "type": "journal-article",
+                                "volume": "33",
+                                "issue": "1",
+                                "page": "159-174",
+                            }
+                        ]
+                    }
+                },
+            )
+        if "api.openalex.org/works/https://doi.org/10.2307/2529310" in url:
+            return Response(
+                200,
+                json={
+                    "id": "https://openalex.org/W1",
+                    "display_name": "The measurement of observer agreement for categorical data",
+                    "publication_year": 1977,
+                    "ids": {"doi": "https://doi.org/10.2307/2529310"},
+                    "authorships": [
+                        {
+                            "author": {
+                                "display_name": "J. Richard Landis",
+                                "orcid": "https://orcid.org/0000-0002-1825-0097",
+                            }
+                        },
+                        {"author": {"display_name": "Gary G. Koch", "orcid": None}},
+                    ],
+                },
+            )
+        return Response(404)
+
+    async with AsyncClient(transport=MockTransport(handler)) as client:
+        await enrich_references(refs, client=client)
+
+    assert refs[0].doi == "10.2307/2529310"
+    assert refs[0].authors[0] == "Landis, J. Richard"
+    assert refs[0].orcids[0] == "0000-0002-1825-0097"
+    assert refs[0].lookup == "Crossref and OpenAlex"
+    assert refs[0].warning == ""
 
 
 def test_unstructured_line_is_kept_with_a_warning():

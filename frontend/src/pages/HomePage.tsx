@@ -49,8 +49,8 @@ export default function HomePage() {
         <div>
           <h3 className="text-xl font-semibold">Mendeley folder file</h3>
           <p className="text-gray-400 mt-2 leading-relaxed">
-            Paste a reference list and a folder name. Download one file, highlight that folder in
-            Mendeley Desktop, and use File → Add Files. The references land in the folder you named.
+            Paste a reference list and a folder name. Titles, author names, DOIs, and ORCIDs are
+            filled from Crossref and OpenAlex, then the file lands in the Mendeley folder you named.
           </p>
           <p className="text-earth-400 text-sm mt-4">Open Mendeley import →</p>
         </div>
