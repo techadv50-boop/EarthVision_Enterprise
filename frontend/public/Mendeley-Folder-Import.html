@@ -62,7 +62,7 @@
 </head>
 <body>
 <main>
-  <h1>Mendeley folder import</h1>
+  <h1>Mendeley folder import <span class="small">1.8.0</span></h1>
   <p class="muted">Paste a reference list, name the Mendeley folder, and download one file. Each reference is checked on Crossref and OpenAlex. Confident matches replace the title, author names, DOI, journal, and pages. ORCID numbers go into the Mendeley notes field.</p>
   <div class="card">
     <label for="folder">Mendeley folder name</label>
@@ -1104,7 +1104,7 @@ function citationCluster(items, style, shownOverride) {
   };
   return {
     field: mendeleyField(
-      " ADDIN CSL_CITATION " + JSON.stringify(payload) + " ",
+      " ADDIN Mendeley.Bibliography.Citation CSL_CITATION " + JSON.stringify(payload) + " ",
       '<w:r><w:t xml:space="preserve">' + xmlEscape(shown) + "</w:t></w:r>",
     ),
     ids: citationItems.map((item) => item.id),
@@ -1114,28 +1114,30 @@ function isBlockingCode(code) {
   const text = String(code || "").replace(/\s+/g, " ").trim();
   if (/^(XE|INDEX|TOC|TOA)\b/i.test(text)) return true;
   if (!/^ADDIN\b/i.test(text)) return false;
+  if (/^ADDIN Mendeley\.Bibliography\.Citation CSL_CITATION\b/.test(text)) return false;
   if (/^ADDIN CSL_CITATION\b/.test(text)) return false;
   if (/^ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY\b/.test(text)) return false;
   return true;
 }
 function fieldTokens(xml) {
   const tokens = [];
-  const re = /<w:fldChar\b([^>]*?)(?:\/>|>\s*<\/w:fldChar>)|<w:(?:instrText|delInstrText)\b[^>]*>([^<]*)<\/w:(?:instrText|delInstrText)>/g;
+  const re = /<([A-Za-z0-9]+):fldChar\b([^>]*?)(?:\/>|>)|<([A-Za-z0-9]+):(?:instrText|delInstrText)\b[^>]*>([^<]*)<\/\3:(?:instrText|delInstrText)>/g;
   let mark;
   while ((mark = re.exec(xml))) {
-    if (mark[1] != null) {
-      const type = (mark[1].match(/w:fldCharType="(begin|separate|end)"/) || [])[1];
-      if (type) tokens.push({ kind: type, start: mark.index, end: re.lastIndex });
-    } else {
-      tokens.push({ kind: "instr", start: mark.index, end: re.lastIndex, text: xmlDecode(mark[2] || "") });
+    if (mark[1]) {
+      const type = (mark[2].match(/fldCharType\s*=\s*(["'])(begin|separate|end)\1/i) || [])[2];
+      if (type) tokens.push({ kind: type.toLowerCase(), start: mark.index, end: re.lastIndex });
+    } else if (mark[3]) {
+      tokens.push({ kind: "instr", start: mark.index, end: re.lastIndex, text: xmlDecode(mark[4] || "") });
     }
   }
   return tokens;
 }
 function unwrapComplexFields(xml) {
+  let removed = 0;
   let guard = 0;
   let out = xml;
-  while (guard < 5000) {
+  while (guard < 8000) {
     const tokens = fieldTokens(out);
     const stack = [];
     let removal = null;
@@ -1157,20 +1159,58 @@ function unwrapComplexFields(xml) {
     removal.sort((a, b) => b[0] - a[0]).forEach((range) => {
       out = out.slice(0, range[0]) + out.slice(range[1]);
     });
+    removed += 1;
     guard += 1;
   }
-  return out;
+  return { xml: out, removed };
 }
 function unwrapSimpleFields(xml) {
-  return xml.replace(/<w:fldSimple\b([^>]*)>([\s\S]*?)<\/w:fldSimple>/g, (full, attrs, inner) => {
-    const raw = (attrs.match(/\bw:instr="([^"]*)"/) || ["", ""])[1];
+  let removed = 0;
+  const out = xml.replace(/<[A-Za-z0-9]+:fldSimple\b([^>]*)>([\s\S]*?)<\/[A-Za-z0-9]+:fldSimple>/g, (full, attrs, inner) => {
+    const raw = (attrs.match(/\binstr=(["'])([\s\S]*?)\1/) || ["", "", ""])[2];
     const code = xmlDecode(raw).replace(/\s+/g, " ").trim();
     if (!isBlockingCode(code)) return full;
+    removed += 1;
     return /^XE\b/i.test(code) ? "" : inner;
   });
+  return { xml: out, removed };
+}
+function cutLooseIndexMarks(xml) {
+  let removed = 0;
+  let out = xml;
+  const re = /<[A-Za-z0-9]+:instrText\b[^>]*>([^<]*)<\/[A-Za-z0-9]+:instrText>/g;
+  let guard = 0;
+  while (guard < 8000) {
+    re.lastIndex = 0;
+    let mark = null;
+    let found;
+    while ((found = re.exec(out))) {
+      const text = xmlDecode(found[1]).replace(/\s+/g, " ").trim();
+      if (/^XE\b/i.test(text) || /^INDEX\b/i.test(text)) { mark = found; break; }
+    }
+    if (!mark) break;
+    const begin = Math.max(out.lastIndexOf("fldCharType=\"begin\"", mark.index), out.lastIndexOf("fldCharType='begin'", mark.index));
+    const endDouble = out.indexOf("fldCharType=\"end\"", mark.index);
+    const endSingle = out.indexOf("fldCharType='end'", mark.index);
+    const end = endDouble < 0 ? endSingle : endSingle < 0 ? endDouble : Math.min(endDouble, endSingle);
+    if (begin < 0 || end < 0) {
+      out = out.slice(0, mark.index) + out.slice(mark.index + mark[0].length);
+    } else {
+      const start = out.lastIndexOf("<", begin);
+      let stop = out.indexOf(">", end);
+      stop = stop < 0 ? end : stop + 1;
+      out = out.slice(0, start) + out.slice(stop);
+    }
+    removed += 1;
+    guard += 1;
+  }
+  return { xml: out, removed };
 }
 function stripBlockingFields(xml) {
-  return unwrapSimpleFields(unwrapComplexFields(xml));
+  const complex = unwrapComplexFields(xml);
+  const simple = unwrapSimpleFields(complex.xml);
+  const loose = cutLooseIndexMarks(simple.xml);
+  return { xml: loose.xml, removed: complex.removed + simple.removed + loose.removed };
 }
 function relocateBibliography(xml) {
   const at = xml.indexOf("CSL_BIBLIOGRAPHY");
@@ -1368,10 +1408,12 @@ async function stitchDocx(buffer, refs, style) {
   const files = await unzip(buffer);
   const documentBytes = files.get("word/document.xml");
   if (!documentBytes) throw new Error("That Word file has no document body.");
+  let indexMarks = 0;
   [...files.keys()].forEach((name) => {
-    if (!/^word\/(document|footnotes|endnotes|header\d+|footer\d+)\.xml$/.test(name)) return;
+    if (!/\.xml$/i.test(name)) return;
     const cleaned = stripBlockingFields(new TextDecoder().decode(files.get(name)));
-    files.set(name, new TextEncoder().encode(cleaned));
+    indexMarks += cleaned.removed;
+    files.set(name, new TextEncoder().encode(cleaned.xml));
   });
   const xml = new TextDecoder().decode(files.get("word/document.xml"));
   const paras = readWordParagraphs(xml);
@@ -1401,7 +1443,7 @@ async function stitchDocx(buffer, refs, style) {
     ? stitchInlineXml(xml, hits, placed, style || "ieee")
     : stitchDocumentXml(xml, placed, style || "ieee");
   files.set("word/document.xml", new TextEncoder().encode(next));
-  return { blob: zipStore(files), placed, unused, hits, unmatched, mode };
+  return { blob: zipStore(files), placed, unused, hits, unmatched, mode, indexMarks };
 }
 
 if (typeof document !== "undefined") {
@@ -1510,9 +1552,9 @@ if (typeof document !== "undefined") {
         : result.placed.map((item) => inTextCitation(style, [item]) + " " + (item.ref.title || "Untitled"));
       const missed = result.unused.map((ref) => ref.title || "Untitled");
       wordStatus.className = "muted";
-      wordStatus.textContent = result.mode === "inline"
-        ? "Downloaded " + filename + ". Linked " + result.hits.length + " citations in the sentences to " + result.placed.length + " references."
-        : "Downloaded " + filename + ". " + result.placed.length + " citations were placed. " + result.unused.length + " references had no matching paragraph.";
+      wordStatus.textContent = "Plugin 1.8.0 removed " + (result.indexMarks || 0) + " hidden index marks. " + (result.mode === "inline"
+        ? "Linked " + result.hits.length + " citations in the sentences to " + result.placed.length + " references."
+        : result.placed.length + " citations were placed.");
       const note = document.createElement("div");
       note.className = "card";
       note.innerHTML = "<h2>Citations placed for folder “" + escapeHtml(folder) + "”</h2>" +
