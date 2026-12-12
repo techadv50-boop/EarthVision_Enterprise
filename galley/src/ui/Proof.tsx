@@ -5,6 +5,7 @@ import { composedBlocks } from "../references";
 import { FrontSheet, SheetFooter, SheetHeader } from "./FirstPage";
 import { EquationView } from "./EquationView";
 import { parseMath } from "../equations";
+import { renderCitations } from "../citations";
 import { figureNumber, tableNumber } from "../metrics";
 import type { BodyBlock } from "../types";
 
@@ -140,12 +141,12 @@ function ProofBlock({ block, galley }: { block: BodyBlock; galley: Galley }) {
     return (
       <>
         {block.heading && <p className="heading-line">{block.heading}</p>}
-        {block.text && <p className="indent">{block.text}</p>}
+        {block.text && <p className="indent">{renderCitations(block.text, galley.references, galley.referenceStyle)}</p>}
       </>
     );
   }
   if (block.type === "referenceLine") return <p>{block.text}</p>;
-  if (block.type === "paragraph") return <p className="indent">{block.text}</p>;
+  if (block.type === "paragraph") return <p className="indent">{renderCitations(block.text, galley.references, galley.referenceStyle)}</p>;
   if (block.type === "figure") {
     return (
       <figure>

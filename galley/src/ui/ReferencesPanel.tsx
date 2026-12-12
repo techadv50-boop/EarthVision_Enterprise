@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Galley } from "../types";
 import { REFERENCE_STYLES, formattedReferences, segregateReferences } from "../references";
-import { auditCitations, stitchBlocks } from "../citations";
+import { auditCitations, markerIds, stitchBlocks, updateBibliography } from "../citations";
 
 export function ReferencesPanel({
   galley,
@@ -17,6 +17,7 @@ export function ReferencesPanel({
   const audit = auditCitations(galley.blocks, galley.references);
   const stitch = (references = galley.references, referenceStyle = galley.referenceStyle) =>
     stitchBlocks(galley.blocks, references, referenceStyle);
+  const linked = (blocks: Galley["blocks"]) => [...new Set([...galley.citedIds, ...markerIds(blocks)])];
 
   return (
     <section className="references">
@@ -45,7 +46,8 @@ export function ReferencesPanel({
             setNotice("");
             window.setTimeout(() => {
               const references = segregateReferences(galley.referenceSource);
-              patch({ references, blocks: stitch(references, galley.referenceStyle) });
+              const blocks = stitch(references, galley.referenceStyle);
+              patch({ references, blocks, citedIds: linked(blocks) });
               setNotice(
                 references.length
                   ? `Segregation completed. ${references.length} ${references.length === 1 ? "reference" : "references"}. Names and numbers in the text were stitched.`
@@ -67,7 +69,8 @@ export function ReferencesPanel({
           value={galley.referenceStyle}
           onChange={(event) => {
             const referenceStyle = event.target.value as Galley["referenceStyle"];
-            patch({ referenceStyle, blocks: stitch(galley.references, referenceStyle) });
+            const blocks = stitch(galley.references, referenceStyle);
+            patch({ referenceStyle, blocks, citedIds: linked(blocks) });
           }}
         >
           {REFERENCE_STYLES.map((style) => (
@@ -86,13 +89,42 @@ export function ReferencesPanel({
           type="button"
           disabled={!galley.references.length}
           onClick={() => {
-            patch({ blocks: stitch() });
+            const blocks = stitch();
+            patch({ blocks, citedIds: linked(blocks) });
             setNotice("Citations in the text were stitched to the segregated references.");
           }}
         >
           Stitch citations
         </button>
-        <p className="muted">Names and years are matched to the segregated list. A number such as [1] is reference 1.</p>
+        <button
+          type="button"
+          disabled={!galley.references.length}
+          onClick={() => {
+            const next = updateBibliography(
+              galley.blocks,
+              galley.references,
+              galley.referenceStyle,
+              galley.referenceSource,
+              galley.citedIds,
+            );
+            patch({
+              blocks: next.blocks,
+              references: next.references,
+              referenceSource: next.referenceSource,
+              citedIds: next.citedIds,
+            });
+            setNotice(
+              next.removed
+                ? `Citations updated. ${next.removed} ${next.removed === 1 ? "reference was" : "references were"} removed and the remaining numbers were refreshed.`
+                : "Citations updated. Every remaining number still matches its reference.",
+            );
+          }}
+        >
+          Update citations
+        </button>
+        <p className="muted">
+          Each number stays linked to its reference. Delete a number in the paragraph, then update, and that reference leaves the list.
+        </p>
       </div>
       <section className="report" aria-label="Citation report">
         <h2>Citation report</h2>

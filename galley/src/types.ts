@@ -112,6 +112,7 @@ export type Galley = {
   references: ReferenceItem[];
   referenceSource: string;
   referenceStyle: ReferenceStyleId;
+  citedIds: string[];
   updatedAt: number;
 };
 

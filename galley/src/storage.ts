@@ -48,6 +48,7 @@ export function newGalley(journal: Journal): Galley {
     references: [],
     referenceSource: "",
     referenceStyle: "ieee",
+    citedIds: [],
     updatedAt: Date.now(),
   };
 }
@@ -112,6 +113,7 @@ export function normalizeGalley(galley: Galley): Galley {
     references,
     referenceSource: galley.referenceSource ?? references.map((item) => item.raw).filter(Boolean).join("\n\n"),
     referenceStyle: galley.referenceStyle || "ieee",
+    citedIds: Array.isArray(galley.citedIds) ? galley.citedIds : [],
   };
 }
 

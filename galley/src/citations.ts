@@ -136,6 +136,13 @@ function collect(text: string, references: ReferenceItem[]): Span[] {
     spans.push({ start, end, parts });
   };
 
+  for (const match of text.matchAll(/\{\{c:([^}]+)\}\}/g)) {
+    const ref = references.find((item) => item.id === match[1]) || null;
+    const index = ref ? references.indexOf(ref) + 1 : 0;
+    take(match.index || 0, (match.index || 0) + match[0].length, [
+      { ref, index, label: ref ? String(index) : "removed citation", narrative: false },
+    ]);
+  }
   for (const match of text.matchAll(/\[(\d+(?:\s*[-–—]\s*\d+)?(?:\s*,\s*\d+(?:\s*[-–—]\s*\d+)?)*)\]/g)) {
     take(match.index || 0, (match.index || 0) + match[0].length, expandNumbers(match[1]).map((value) => byNumber(value, references)));
   }
@@ -171,6 +178,7 @@ export function stitchText(
   references: ReferenceItem[],
   style: ReferenceStyleId,
 ): { text: string; missing: string[]; used: Set<string> } {
+  void style;
   const missing: string[] = [];
   const used = new Set<string>();
   let next = text;
@@ -180,11 +188,28 @@ export function stitchText(
       if (part.ref) used.add(part.ref.id);
       else missing.push(part.label);
     });
+    const raw = text.slice(span.start, span.end);
+    if (raw.startsWith("{{c:")) return;
     if (span.parts.every((part) => part.ref)) {
-      next = next.slice(0, span.start) + renderParts(span.parts, style) + next.slice(span.end);
+      const markers = span.parts.map((part) => `{{c:${part.ref!.id}}}`).join("");
+      next = next.slice(0, span.start) + markers + next.slice(span.end);
     }
   });
   return { text: next, missing, used };
+}
+
+export function renderCitations(text: string, references: ReferenceItem[], style: ReferenceStyleId): string {
+  if (!text.includes("{{c:")) return text;
+  const rendered = text.replace(/(\{\{c:[^}]+\}\})+/g, (group) => {
+    const parts: Part[] = [];
+    for (const match of group.matchAll(/\{\{c:([^}]+)\}\}/g)) {
+      const ref = references.find((item) => item.id === match[1]);
+      if (!ref) continue;
+      parts.push({ ref, index: references.indexOf(ref) + 1, label: "", narrative: false });
+    }
+    return parts.length ? renderParts(parts, style) : "";
+  });
+  return rendered.replace(/[ \t]{2,}/g, " ").replace(/ +([.,;:])/g, "$1");
 }
 
 function eachText(blocks: BodyBlock[], visit: (text: string) => void): void {
@@ -228,4 +253,56 @@ export function auditCitations(blocks: BodyBlock[], references: ReferenceItem[])
       return `${index + 1}. ${[who, item.year, item.title].filter(Boolean).join(", ") || item.raw}`;
     });
   return { missingInReferences: [...new Set(missing)], unusedReferences };
+}
+
+export function markerIds(blocks: BodyBlock[]): string[] {
+  const ids: string[] = [];
+  eachText(blocks, (text) => {
+    for (const match of text.matchAll(/\{\{c:([^}]+)\}\}/g)) ids.push(match[1]);
+  });
+  return [...new Set(ids)];
+}
+
+function withoutMarkers(text: string, drop: Set<string>): string {
+  if (!drop.size) return text;
+  return text.replace(/\{\{c:([^}]+)\}\}/g, (token, id) => (drop.has(id) ? "" : token));
+}
+
+export function updateBibliography(
+  blocks: BodyBlock[],
+  references: ReferenceItem[],
+  style: ReferenceStyleId,
+  source: string,
+  citedIds: string[],
+): {
+  blocks: BodyBlock[];
+  references: ReferenceItem[];
+  referenceSource: string;
+  citedIds: string[];
+  removed: number;
+} {
+  const stitched = stitchBlocks(blocks, references, style);
+  const current = new Set(markerIds(stitched));
+  const removedIds = citedIds.filter((id) => !current.has(id));
+  const drop = new Set(removedIds);
+  const kept = references.filter((item) => !drop.has(item.id));
+  const cleaned = stitched.map((block) => {
+    if (block.type === "section") {
+      return { ...block, heading: withoutMarkers(block.heading, drop), text: withoutMarkers(block.text, drop) };
+    }
+    if (block.type === "paragraph" || block.type === "heading") return { ...block, text: withoutMarkers(block.text, drop) };
+    return block;
+  });
+  let referenceSource = source;
+  for (const item of references) {
+    if (!drop.has(item.id)) continue;
+    const raw = item.raw.trim();
+    if (raw) referenceSource = referenceSource.replace(raw, "");
+  }
+  referenceSource = referenceSource
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+  return { blocks: cleaned, references: kept, referenceSource, citedIds: markerIds(cleaned), removed: removedIds.length };
 }

@@ -145,20 +145,20 @@ export function firstPageHeightInches(input: {
   hasIssn: boolean;
 }): number {
   let height = PAGE.marginTopIn + PAGE.marginBottomIn;
-  height += 0.42;
-  if (input.topIconCount > 0) height += 0.85;
-  if (input.hasIssn) height += 0.28;
-  height += textLines(input.title, 48) * (16 / 72) * 1.25 + 0.15;
-  height += 0.3;
-  height += Math.max(1, input.affiliationCount) * 0.24;
-  height += 0.24;
-  height += textLines(input.citation) * LINE_IN + 0.1;
-  height += 0.32;
+  height += 0.38;
+  if (input.topIconCount > 0) height += 0.72;
+  if (input.hasIssn) height += 0.22;
+  height += textLines(input.title, 46) * (16 / 72);
+  height += 0.22;
+  height += Math.max(1, input.affiliationCount) * 0.2;
+  height += 0.2;
+  height += textLines(input.citation) * LINE_IN;
+  height += 0.22;
   const abstractLines = textLines(input.abstract, 70);
-  height += Math.max(0.55, abstractLines * LINE_IN) + 0.16;
-  height += textLines(input.keywords ? `Keywords: ${input.keywords}` : "Keywords:") * LINE_IN + 0.12;
-  height += Math.ceil(input.partnerCount / 5) * 0.62;
-  height += 1.15;
+  height += Math.max(0.5, abstractLines * LINE_IN);
+  height += textLines(input.keywords ? `Keywords: ${input.keywords}` : "Keywords:") * LINE_IN;
+  if (input.partnerCount > 0) height += Math.ceil(input.partnerCount / 5) * 0.5;
+  height += 0.22;
   return Math.round(height * 100) / 100;
 }
 

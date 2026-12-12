@@ -9,6 +9,8 @@ import { readEquation } from "../api";
 import { SheetFooter, SheetHeader } from "./FirstPage";
 import { ReferencesPanel } from "./ReferencesPanel";
 import { EquationView } from "./EquationView";
+import { CitationField } from "./CitationField";
+import { renderCitations } from "../citations";
 
 export function BodyDesk({
   galley,
@@ -25,9 +27,31 @@ export function BodyDesk({
   onBack: () => void;
   onProof: () => void;
 }) {
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
   const setBlocks = (blocks: BodyBlock[]) => onChange({ ...galley, blocks, updatedAt: Date.now() });
   const update = (id: string, block: BodyBlock) => setBlocks(galley.blocks.map((item) => (item.id === id ? block : item)));
   const insert = (block: BodyBlock) => setBlocks([...galley.blocks, block]);
+  const insertAfter = (id: string, block: BodyBlock) => {
+    const index = galley.blocks.findIndex((item) => item.id === id);
+    const next = galley.blocks.slice();
+    next.splice(index + 1, 0, block);
+    setBlocks(next);
+  };
+  const moveBlock = (fromId: string, toId: string) => {
+    if (!fromId || fromId === toId) return;
+    const next = galley.blocks.slice();
+    const from = next.findIndex((item) => item.id === fromId);
+    const to = next.findIndex((item) => item.id === toId);
+    if (from < 0 || to < 0) return;
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    setBlocks(next);
+  };
+  const sectionBlock = (): BodyBlock => ({ id: newId(), type: "section", heading: "", text: "" });
+  const figureBlock = (): BodyBlock => ({ id: newId(), type: "figure", dataUrl: "", widthPx: 0, heightPx: 0, caption: "" });
+  const tableBlock = (): BodyBlock => ({ id: newId(), type: "table", caption: "", source: "", rows: [], landscape: false });
+  const equationBlock = (): BodyBlock => ({ id: newId(), type: "equation", imageUrl: "", source: "", atoms: [], number: "" });
   const start = parseStartPage(galley.startPage);
   const pages = flowBody(composedBlocks(galley));
   const firstPortrait = pages.find((page) => page.kind === "portrait");
@@ -52,30 +76,56 @@ export function BodyDesk({
               type="button"
               className="plus"
               aria-label="Add heading and paragraph"
-              onClick={() => insert({ id: newId(), type: "section", heading: "", text: "" })}
+              onClick={() => insert(sectionBlock())}
             >
               +
             </button>
-            <span className="muted">Add a heading and its paragraph</span>
-            <button
-              type="button"
-              onClick={() => insert({ id: newId(), type: "figure", dataUrl: "", widthPx: 0, heightPx: 0, caption: "" })}
-            >
+            <span className="muted">Add at the end</span>
+            <button type="button" onClick={() => insert(figureBlock())}>
               Figure
             </button>
-            <button
-              type="button"
-              onClick={() => insert({ id: newId(), type: "table", caption: "", source: "", rows: [], landscape: false })}
-            >
+            <button type="button" onClick={() => insert(tableBlock())}>
               Table
             </button>
-            <button type="button" onClick={() => insert({ id: newId(), type: "equation", imageUrl: "", source: "", atoms: [], number: "" })}>
+            <button type="button" onClick={() => insert(equationBlock())}>
               Equation
             </button>
           </div>
           {galley.blocks.map((block) => (
-            <article key={block.id} className="block">
+            <article
+              key={block.id}
+              className={overId === block.id && dragId && dragId !== block.id ? "block over" : "block"}
+              onDragOver={(event) => {
+                if (!dragId) return;
+                event.preventDefault();
+                setOverId(block.id);
+              }}
+              onDrop={(event) => {
+                if (!dragId || event.dataTransfer.files.length) return;
+                event.preventDefault();
+                moveBlock(dragId, block.id);
+                setDragId(null);
+                setOverId(null);
+              }}
+            >
               <div className="block-tools">
+                <button
+                  type="button"
+                  className="ghost drag-handle"
+                  draggable
+                  aria-label="Drag to another place"
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData("text/plain", block.id);
+                    event.dataTransfer.effectAllowed = "move";
+                    setDragId(block.id);
+                  }}
+                  onDragEnd={() => {
+                    setDragId(null);
+                    setOverId(null);
+                  }}
+                >
+                  Drag
+                </button>
                 <span>{block.type === "pageBreak" ? "Page break" : block.type}</span>
                 <button
                   type="button"
@@ -96,10 +146,13 @@ export function BodyDesk({
                   </label>
                   <label>
                     Paragraph
-                    <textarea
+                    <CitationField
+                      label="Paragraph"
                       rows={6}
                       value={block.text}
-                      onChange={(event) => update(block.id, { ...block, text: event.target.value })}
+                      references={galley.references}
+                      style={galley.referenceStyle}
+                      onChange={(text) => update(block.id, { ...block, text })}
                     />
                   </label>
                 </>
@@ -108,10 +161,13 @@ export function BodyDesk({
                 <input value={block.text} onChange={(event) => update(block.id, { ...block, text: event.target.value })} />
               )}
               {block.type === "paragraph" && (
-                <textarea
+                <CitationField
+                  label="Paragraph"
                   rows={5}
                   value={block.text}
-                  onChange={(event) => update(block.id, { ...block, text: event.target.value })}
+                  references={galley.references}
+                  style={galley.referenceStyle}
+                  onChange={(text) => update(block.id, { ...block, text })}
                 />
               )}
               {block.type === "figure" && (
@@ -121,9 +177,10 @@ export function BodyDesk({
                     tabIndex={0}
                     onDragOver={(event) => event.preventDefault()}
                     onDrop={async (event) => {
-                      event.preventDefault();
                       const file = [...event.dataTransfer.files].find((item) => item.type.startsWith("image/"));
                       if (!file) return;
+                      event.preventDefault();
+                      event.stopPropagation();
                       const dataUrl = await fileToDataUrl(file);
                       const size = await measure(dataUrl);
                       update(block.id, { ...block, dataUrl, widthPx: size.width, heightPx: size.height });
@@ -165,6 +222,21 @@ export function BodyDesk({
               {block.type === "table" && <TablePaste block={block} onChange={(next) => update(block.id, next)} />}
               {block.type === "equation" && <EquationCard block={block} onChange={(next) => update(block.id, next)} />}
               {block.type === "pageBreak" && <p className="muted">The next block starts on a fresh 7.5 × 10 inch page.</p>}
+              <div className="tool-row insert-row">
+                <span className="muted">Add below</span>
+                <button type="button" onClick={() => insertAfter(block.id, sectionBlock())}>
+                  Section
+                </button>
+                <button type="button" onClick={() => insertAfter(block.id, figureBlock())}>
+                  Figure
+                </button>
+                <button type="button" onClick={() => insertAfter(block.id, tableBlock())}>
+                  Table
+                </button>
+                <button type="button" onClick={() => insertAfter(block.id, equationBlock())}>
+                  Equation
+                </button>
+              </div>
             </article>
           ))}
           <ReferencesPanel galley={galley} onChange={onChange} />
@@ -197,12 +269,12 @@ function BlockPreview({ block, galley }: { block: BodyBlock; galley: Galley }) {
     return (
       <>
         {block.heading && <p className="heading-line">{block.heading.endsWith(":") ? block.heading : `${block.heading}:`}</p>}
-        {block.text && <p className="indent">{block.text}</p>}
+        {block.text && <p className="indent">{renderCitations(block.text, galley.references, galley.referenceStyle)}</p>}
       </>
     );
   }
   if (block.type === "referenceLine") return <p>{block.text}</p>;
-  if (block.type === "paragraph") return <p className="indent">{block.text}</p>;
+  if (block.type === "paragraph") return <p className="indent">{renderCitations(block.text, galley.references, galley.referenceStyle)}</p>;
   if (block.type === "figure") {
     return (
       <figure>
@@ -338,9 +410,11 @@ function EquationCard({ block, onChange }: { block: EquationBlock; onChange: (bl
         className="drop-box"
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => {
-          event.preventDefault();
           const file = [...event.dataTransfer.files].find((item) => item.type.startsWith("image/"));
-          if (file) void take(file);
+          if (!file) return;
+          event.preventDefault();
+          event.stopPropagation();
+          void take(file);
         }}
       >
         <p>Paste an equation image here, or paste the equation itself into the math field. Uploading a saved file is optional.</p>

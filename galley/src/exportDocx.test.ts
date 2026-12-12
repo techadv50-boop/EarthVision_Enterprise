@@ -48,6 +48,7 @@ const galley: Galley = {
   references: [],
   referenceSource: "",
   referenceStyle: "ieee",
+  citedIds: [],
   blocks: [
     { id: "h", type: "heading", text: "Introduction:" },
     { id: "p", type: "paragraph", text: "Cardiovascular diseases remain a global burden." },
@@ -98,5 +99,10 @@ print("\\n".join(parts))`,
     expect(widths[0]).toContain('w:w="10800"');
     expect(widths.some((size) => size.includes('w:h="14400"') && size.includes('w:orient="portrait"'))).toBe(true);
     expect(packed.match(/w:start="\d+"/g)).toEqual(['w:start="2705"']);
+    const after = [...packed.matchAll(/w:after="(\d+)"/g)].map((match) => Number(match[1]));
+    expect(after.every((value) => value === 0)).toBe(true);
+    const firstHeight = Number(/<w:pgSz[^>]*w:h="(\d+)"/.exec(packed)?.[1] || 0);
+    expect(firstHeight).toBeGreaterThan(0);
+    expect(firstHeight).toBeLessThan(9000);
   });
 });

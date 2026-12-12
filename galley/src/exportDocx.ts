@@ -35,6 +35,7 @@ import {
 } from "./metrics";
 import { composedBlocks } from "./references";
 import { parseMath } from "./equations";
+import { renderCitations } from "./citations";
 
 const FONT = "Garamond";
 const NONE = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
@@ -77,10 +78,12 @@ function run(text: string, options: { bold?: boolean; italics?: boolean; size?: 
   });
 }
 
-function bodyParagraph(children: TextRun[], extras: { center?: boolean; indent?: boolean; after?: number } = {}): Paragraph {
+const TIGHT = { before: 0, after: 0, line: 240, lineRule: "auto" as const };
+
+function bodyParagraph(children: TextRun[], extras: { center?: boolean; indent?: boolean } = {}): Paragraph {
   return new Paragraph({
     alignment: extras.center ? AlignmentType.CENTER : AlignmentType.BOTH,
-    spacing: { before: 0, after: extras.after ?? 0, line: 240, lineRule: "auto" },
+    spacing: TIGHT,
     indent: extras.indent ? { firstLine: convertInchesToTwip(0.5) } : undefined,
     children,
   });
@@ -92,7 +95,7 @@ function headerFor(journalName: string, openAccess: IconAsset | null, widthIn: n
     children: [
       new Paragraph({
         tabStops: [{ type: TabStopType.RIGHT, position: convertInchesToTwip(widthIn) }],
-        spacing: { before: 0, after: 60 },
+        spacing: TIGHT,
         border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: "222222", space: 1 } },
         children: [
           ...(mark ? [mark, run("  ")] : []),
@@ -119,7 +122,7 @@ function footerFor(monthLine: string): Footer {
               new TableCell({
                 borders: { ...NO_BORDERS, top: rule },
                 width: { size: 70, type: WidthType.PERCENTAGE },
-                children: [new Paragraph({ spacing: { before: 60, after: 0 }, children: [run(monthLine, { size: 20 })] })],
+                children: [new Paragraph({ spacing: TIGHT, children: [run(monthLine, { size: 20 })] })],
               }),
               new TableCell({
                 borders: { ...NO_BORDERS, top: rule },
@@ -127,7 +130,7 @@ function footerFor(monthLine: string): Footer {
                 children: [
                   new Paragraph({
                     alignment: AlignmentType.RIGHT,
-                    spacing: { before: 60, after: 0 },
+                    spacing: TIGHT,
                     children: [run("Page | ", { size: 20 }), new TextRun({ children: [PageNumber.CURRENT], font: FONT, size: 20 })],
                   }),
                 ],
@@ -161,6 +164,7 @@ function iconRow(icons: IconAsset[], columns: number, cellWidthIn: number, maxHe
               children: [
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
+                  spacing: TIGHT,
                   children: image ? [image] : [run("")],
                 }),
               ],
@@ -187,7 +191,7 @@ function dataTable(rows: string[][]): Table {
               margins: { top: 40, bottom: 40, left: 60, right: 60 },
               children: [
                 new Paragraph({
-                  spacing: { before: 0, after: 0 },
+                  spacing: TIGHT,
                   children: [run(row[column] ?? "", { bold: rowIndex === 0, size: 20 })],
                 }),
               ],
@@ -204,11 +208,11 @@ function frontMatter(galley: Galley, journal: Journal, citation: string): FileCh
   const contentWidth = PAGE.widthIn - PAGE.marginLeftIn - PAGE.marginRightIn;
   if (galley.topIcons.length) children.push(iconRow(galley.topIcons, Math.min(galley.topIcons.length, 4), contentWidth / Math.min(galley.topIcons.length, 4), 58));
   const issn = [journal.issnP && `ISSN-P ${journal.issnP}`, journal.issnE && `ISSN-E ${journal.issnE}`].filter(Boolean).join("    ");
-  if (issn) children.push(bodyParagraph([run(issn, { size: 18 })], { center: true, after: 80 }));
+  if (issn) children.push(bodyParagraph([run(issn, { size: 18 })], { center: true }));
   children.push(
     new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { before: 120, after: 120, line: 276, lineRule: "auto" },
+      spacing: TIGHT,
       children: [run(galley.title.trim() || "Untitled", { bold: true, size: 32 })],
     }),
   );
@@ -219,15 +223,15 @@ function frontMatter(galley: Galley, journal: Journal, citation: string): FileCh
     nameRuns.push(run(String(author.affiliationNo), { super: true }));
     if (author.corresponding) nameRuns.push(run("*", { super: true, bold: true }));
   });
-  if (nameRuns.length) children.push(bodyParagraph(nameRuns, { after: 40 }));
+  if (nameRuns.length) children.push(bodyParagraph(nameRuns));
   affiliations.forEach((affiliation, index) => {
-    children.push(bodyParagraph([run(`${index + 1}`, { super: true }), run(affiliation)], { after: 0 }));
+    children.push(bodyParagraph([run(`${index + 1}`, { super: true }), run(affiliation)]));
   });
   const emails = authors.filter((author) => author.corresponding && author.email.trim()).map((author) => author.email.trim());
   if (emails.length) {
-    children.push(bodyParagraph([run("*Correspondence: ", { bold: true }), run(emails.join("; "))], { after: 80 }));
+    children.push(bodyParagraph([run("*Correspondence: ", { bold: true }), run(emails.join("; "))]));
   }
-  children.push(bodyParagraph([run(citation)], { after: 40 }));
+  children.push(bodyParagraph([run(citation)]));
   const dates = dateLine(galley);
   children.push(
     bodyParagraph(
@@ -241,7 +245,6 @@ function frontMatter(galley: Galley, journal: Journal, citation: string): FileCh
         run("Published", { bold: true }),
         run(` | ${dates.split("  ")[3]?.replace(/^Published \| /, "") || "—"}`),
       ],
-      { after: 80 },
     ),
   );
   const abstract = galley.abstract.trim();
@@ -261,6 +264,7 @@ function frontMatter(galley: Galley, journal: Journal, citation: string): FileCh
               verticalAlign: VerticalAlign.TOP,
               children: [
                 new Paragraph({
+                  spacing: TIGHT,
                   children: [run(letter, { bold: true, size: 72 })],
                 }),
               ],
@@ -276,28 +280,35 @@ function frontMatter(galley: Galley, journal: Journal, citation: string): FileCh
     }),
   );
   children.push(
-    bodyParagraph([run("Keywords: ", { bold: true }), run(galley.keywords.trim())], { after: 120 }),
+    bodyParagraph([run("Keywords: ", { bold: true }), run(galley.keywords.trim())]),
   );
   if (galley.partnerIcons.length) children.push(iconRow(galley.partnerIcons, 5, contentWidth / 5, 40));
   return children;
 }
 
+function cited(galley: Galley, text: string): string {
+  return renderCitations(text, galley.references, galley.referenceStyle);
+}
+
 function blockChildren(block: BodyBlock, galley: Galley): FileChild[] {
   switch (block.type) {
-    case "heading":
-      return [bodyParagraph([run(block.text.trim().endsWith(":") ? block.text.trim() : `${block.text.trim()}:`, { bold: true })], { after: 60 })];
+    case "heading": {
+      const text = cited(galley, block.text).trim();
+      return [bodyParagraph([run(text.endsWith(":") ? text : `${text}:`, { bold: true })])];
+    }
     case "section": {
-      const heading = block.heading.trim();
+      const heading = cited(galley, block.heading).trim();
       const titled = heading ? (heading.endsWith(":") ? heading : `${heading}:`) : "";
+      const text = cited(galley, block.text).trim();
       return [
-        ...(titled ? [bodyParagraph([run(titled, { bold: true })], { after: 60 })] : []),
-        ...(block.text.trim() ? [bodyParagraph([run(block.text)], { indent: true })] : []),
+        ...(titled ? [bodyParagraph([run(titled, { bold: true })])] : []),
+        ...(text ? [bodyParagraph([run(text)], { indent: true })] : []),
       ];
     }
     case "paragraph":
-      return [bodyParagraph([run(block.text)], { indent: true })];
+      return [bodyParagraph([run(cited(galley, block.text))], { indent: true })];
     case "referenceLine":
-      return [bodyParagraph([run(block.text)], { after: 60 })];
+      return [bodyParagraph([run(block.text)])];
     case "figure": {
       const image = block.dataUrl
         ? picture(
@@ -309,18 +320,17 @@ function blockChildren(block: BodyBlock, galley: Galley): FileChild[] {
       return [
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { before: 120, after: 40 },
+          spacing: TIGHT,
           children: image ? [image] : [run("")],
         }),
-        bodyParagraph([run(`Figure ${number}. `, { bold: true }), run(block.caption.trim())], { center: true, after: 120 }),
+        bodyParagraph([run(`Figure ${number}. `, { bold: true }), run(block.caption.trim())], { center: true }),
       ];
     }
     case "table": {
       const number = tableNumber(galley.blocks, block.id);
       return [
-        bodyParagraph([run(`Table ${number}. `, { bold: true }), run(block.caption.trim())], { center: true, after: 60 }),
+        bodyParagraph([run(`Table ${number}. `, { bold: true }), run(block.caption.trim())], { center: true }),
         dataTable(block.rows.length ? block.rows : [[" "]]),
-        bodyParagraph([run("")], { after: 80 }),
       ];
     }
     case "equation": {
@@ -328,7 +338,7 @@ function blockChildren(block: BodyBlock, galley: Galley): FileChild[] {
       let runs: TextRun[] = [];
       const flush = () => {
         if (!runs.length) return;
-        children.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 40, after: 40 }, children: runs }));
+        children.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: TIGHT, children: runs }));
         runs = [];
       };
       for (const atom of (block.source ? parseMath(block.source) : block.atoms) || []) {
@@ -345,7 +355,7 @@ function blockChildren(block: BodyBlock, galley: Galley): FileChild[] {
                   children: [
                     new TableCell({
                       borders: { ...NO_BORDERS, bottom: { style: BorderStyle.SINGLE, size: 8, color: "000000" } },
-                      children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [run(atom.num)] })],
+                      children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: TIGHT, children: [run(atom.num)] })],
                     }),
                   ],
                 }),
@@ -354,7 +364,7 @@ function blockChildren(block: BodyBlock, galley: Galley): FileChild[] {
                   children: [
                     new TableCell({
                       borders: NO_BORDERS,
-                      children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [run(atom.den)] })],
+                      children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: TIGHT, children: [run(atom.den)] })],
                     }),
                   ],
                 }),
@@ -366,7 +376,7 @@ function blockChildren(block: BodyBlock, galley: Galley): FileChild[] {
         else runs.push(run(atom.value));
       }
       flush();
-      if (block.number) children.push(bodyParagraph([run(`(${block.number})`)], { center: true, after: 80 }));
+      if (block.number) children.push(bodyParagraph([run(`(${block.number})`)], { center: true }));
       return children.length ? children : [bodyParagraph([run("")])];
     }
     case "pageBreak":
@@ -449,7 +459,7 @@ export function galleyDocument(galley: Galley, journal: Journal, openAccess: Ico
 
   for (const block of manuscript) {
     if (block.type === "pageBreak") {
-      bucket.push(new Paragraph({ children: [], pageBreakBefore: true }));
+      bucket.push(new Paragraph({ spacing: TIGHT, children: [], pageBreakBefore: true }));
       continue;
     }
     if (block.type === "table" && block.landscape) {
@@ -474,7 +484,17 @@ export function galleyDocument(galley: Galley, journal: Journal, openAccess: Ico
     });
   }
 
-  return new Document({ sections });
+  return new Document({
+    styles: {
+      default: {
+        document: {
+          run: { font: FONT, size: 24 },
+          paragraph: { spacing: TIGHT },
+        },
+      },
+    },
+    sections,
+  });
 }
 
 export function suggestedFileName(journal: Journal, galley: Galley): string {
