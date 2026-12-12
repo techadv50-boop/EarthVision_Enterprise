@@ -54,7 +54,7 @@ export default function HomePage() {
           </p>
           <p className="text-earth-400 text-sm mt-4">Open Mendeley import →</p>
           <p className="text-gray-500 text-sm mt-2">
-            Or download Mendeley-Folder-Import.html from that page and open it in your browser.
+            Or download the plugin zip from that page and upload it under Admin, then Plugins.
           </p>
         </div>
       </Link>

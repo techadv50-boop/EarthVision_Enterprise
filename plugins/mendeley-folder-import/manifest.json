@@ -1,0 +1,9 @@
+{
+  "id": "mendeley-folder-import",
+  "name": "Mendeley folder import",
+  "description": "Paste a reference list, correct names, DOI, and ORCID from the web, and download a RIS file for one Mendeley folder.",
+  "version": "1.0.0",
+  "service": "open",
+  "icon": "puzzle",
+  "entry": "index.html"
+}

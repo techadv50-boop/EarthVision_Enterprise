@@ -84,14 +84,14 @@ export default function MendeleyImportPage() {
           </p>
           <a
             className="btn-secondary inline-block mt-4"
-            href="/Mendeley-Folder-Import.html"
-            download="Mendeley-Folder-Import.html"
+            href="/Mendeley-Folder-Import.zip"
+            download="Mendeley-Folder-Import.zip"
           >
-            Download plugin
+            Download plugin zip
           </a>
           <p className="text-xs text-gray-500 mt-2 max-w-3xl">
-            Save Mendeley-Folder-Import.html and open it in Chrome, Edge, or Firefox. It runs on
-            your computer and does not need this site to be open.
+            On citation.xdgen.com open Admin, then Plugins, and choose this zip. It contains
+            manifest.json and index.html.
           </p>
         </div>
       </div>
