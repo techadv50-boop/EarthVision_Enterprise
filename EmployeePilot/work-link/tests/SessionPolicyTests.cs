@@ -55,6 +55,18 @@ public class SessionPolicyTests
     }
 
     [Fact]
+    public void TheEmployeeCannotCloseWhileTheSessionIsOn()
+    {
+        Assert.False(SessionPolicy.EmployeeMayClose(sessionArmed: true));
+        Assert.True(SessionPolicy.EmployeeMayClose(sessionArmed: false));
+        var policy = SessionPolicy.Create("work-pass", "123456", 8, new[] { "WINWORD.EXE" });
+        Assert.False(SessionPolicy.EmployeeMayClose(policy.Armed));
+        Assert.True(policy.MustStop("WINWORD", connected: false));
+        Assert.False(policy.MustStop("WINWORD", connected: true));
+        Assert.False(SessionPolicy.EmployeeMayClose(policy.Armed));
+    }
+
+    [Fact]
     public void TheWorkWindowMustBeSixToEightHours()
     {
         Assert.Throws<InvalidOperationException>(() => SessionPolicy.Create("work-pass", "123456", 5, new[] { "WINWORD.EXE" }));

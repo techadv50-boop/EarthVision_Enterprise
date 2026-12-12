@@ -101,6 +101,8 @@ public sealed class SessionPolicy
         get { lock (_gate) return _programs.ToArray(); }
     }
 
+    public static bool EmployeeMayClose(bool sessionArmed) => !sessionArmed;
+
     public bool MustStop(string processName, bool connected)
     {
         lock (_gate)

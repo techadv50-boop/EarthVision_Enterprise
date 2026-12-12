@@ -31,6 +31,7 @@ public static class Program
                 : Has(args, "--watch") ? AppMode.Watch
                 : Has(args, "--host") ? AppMode.Host
                 : Has(args, "--view") ? AppMode.View
+                : SessionIsArmed() ? AppMode.Desk
                 : AppMode.Choose;
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
@@ -47,6 +48,22 @@ public static class Program
             .UsePlatformDetect()
             .WithInterFont()
             .LogToTrace();
+
+    private static bool SessionIsArmed()
+    {
+        try
+        {
+            if (!File.Exists(WorkPaths.Session))
+            {
+                return false;
+            }
+            return SessionStore.Load(WorkPaths.Session, out _, out _, out _).Armed;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static bool IsAdmin()
     {

@@ -51,7 +51,7 @@ public static class GuardApp
             {
                 ProgramStop.StopListed(policy, connected: false);
             }
-            if (view.Armed && now - revived > TimeSpan.FromSeconds(15) && !DeskIsOpen())
+            if (view.Armed && now - revived > TimeSpan.FromSeconds(5) && !DeskIsOpen())
             {
                 Installer.RunTask(WorkPaths.DeskTask);
                 revived = now;

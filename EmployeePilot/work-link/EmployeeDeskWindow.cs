@@ -1,5 +1,4 @@
 using System.Net.Sockets;
-using System.Text;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -18,11 +17,10 @@ public class EmployeeDeskWindow : Window
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(4) };
     private readonly TextBlock _state = new() { FontSize = 22, FontWeight = FontWeight.SemiBold, Foreground = Brushes.White };
     private readonly TextBlock _detail = new() { FontSize = 16, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBox _password = new() { PasswordChar = '●', FontSize = 16 };
     private readonly CancellationTokenSource _stop = new();
     private TcpListener? _listener;
     private int _alarming;
-    private bool _armed;
+    private bool _armed = true;
 
     public EmployeeDeskWindow()
     {
@@ -35,23 +33,15 @@ public class EmployeeDeskWindow : Window
         SystemDecorations = SystemDecorations.None;
         Background = new SolidColorBrush(Color.Parse("#8E1B1B"));
         WindowStartupLocation = WindowStartupLocation.Manual;
-        var end = new Button { Content = "End session", MinHeight = 36, HorizontalAlignment = HorizontalAlignment.Left };
-        end.Click += async (_, _) => await End();
         var root = new StackPanel { Margin = new Avalonia.Thickness(14, 10), Spacing = 6 };
         root.Children.Add(_state);
         root.Children.Add(_detail);
-        root.Children.Add(new TextBlock
-        {
-            Text = "Administrator password",
-            FontSize = 14,
-            Foreground = Brushes.White
-        });
-        root.Children.Add(_password);
-        root.Children.Add(end);
         Content = root;
+        _state.Text = "Monitoring is on";
+        _detail.Text = "You cannot close this window while the work session is on, whether the screens are connected or not.";
         Closing += (_, eventArgs) =>
         {
-            if (_armed)
+            if (!SessionPolicy.EmployeeMayClose(_armed))
             {
                 eventArgs.Cancel = true;
             }
@@ -65,6 +55,10 @@ public class EmployeeDeskWindow : Window
         };
         Opened += (_, _) =>
         {
+            if (File.Exists(WorkPaths.Session))
+            {
+                _armed = SessionStore.Load(WorkPaths.Session, out _, out _, out _).Armed;
+            }
             Place();
             Listen();
             _ = Task.Run(Poll);
@@ -127,7 +121,7 @@ public class EmployeeDeskWindow : Window
             _state.Text = "Not connected";
             _detail.Text = "Connected " + TimerWindow.Clock(view.ActiveSeconds + view.IdleSeconds)
                 + "\nThese programs are stopped until the administrator connects:\n" + programs
-                + "\nWork window " + view.Hours + " h. Only the administrator can end this.";
+                + "\nWork window " + view.Hours + " h. You cannot close this, connected or not. Only the administrator can end it.";
             Background = new SolidColorBrush(Color.Parse("#8E1B1B"));
             return;
         }
@@ -135,7 +129,7 @@ public class EmployeeDeskWindow : Window
         _state.Text = "Connected";
         _detail.Text = "Connected " + TimerWindow.Clock(view.ActiveSeconds + view.IdleSeconds)
             + "\nPrograms in this session:\n" + programs
-            + "\nWork window " + view.Hours + " h. Only the administrator can end this.";
+            + "\nWork window " + view.Hours + " h. You cannot close this, connected or not. Only the administrator can end it.";
         Background = new SolidColorBrush(Color.Parse("#0F6B4C"));
     }
 
@@ -162,26 +156,6 @@ public class EmployeeDeskWindow : Window
                 // The next picture is sent on the following pass.
             }
             await Task.Delay(300);
-        }
-    }
-
-    private async Task End()
-    {
-        try
-        {
-            using var body = new StringContent(JsonSerializer.Serialize(new { password = _password.Text ?? "" }), Encoding.UTF8, "application/json");
-            using var response = await _http.PostAsync("http://127.0.0.1:8788/end", body);
-            _detail.Text = response.IsSuccessStatusCode
-                ? "The session has ended. The listed programs can be used."
-                : "That password did not end the session.";
-            if (response.IsSuccessStatusCode)
-            {
-                _password.Text = "";
-            }
-        }
-        catch
-        {
-            _detail.Text = "The monitor could not be reached.";
         }
     }
 
