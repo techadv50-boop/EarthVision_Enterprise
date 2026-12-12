@@ -62,7 +62,7 @@
 </head>
 <body>
 <main>
-  <h1>Mendeley folder import <span class="small">1.9.0</span></h1>
+  <h1>Mendeley folder import <span class="small">1.10.0</span></h1>
   <p class="muted">Paste a reference list, name the Mendeley folder, and download one file. Each reference is checked on Crossref and OpenAlex. Confident matches replace the title, author names, DOI, journal, and pages. ORCID numbers go into the Mendeley notes field.</p>
   <div class="card">
     <label for="folder">Mendeley folder name</label>
@@ -1071,8 +1071,23 @@ function bibliographyEntry(style, ref, number) {
   }
   return ieeeEntry(ref, number);
 }
+// Word reads at most 255 characters from one w:instrText. A longer citation
+// code is cut off, and Cite-O-Matic then reports the citation as being in an index.
+const FIELD_CODE_CHUNK = 200;
 function instrRuns(instruction) {
-  return '<w:r><w:instrText xml:space="preserve">' + xmlEscape(instruction) + "</w:instrText></w:r>";
+  let xml = "";
+  let start = 0;
+  while (start < instruction.length) {
+    let end = Math.min(start + FIELD_CODE_CHUNK, instruction.length);
+    if (end < instruction.length) {
+      const code = instruction.charCodeAt(end - 1);
+      if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+    }
+    if (end <= start) end = Math.min(start + 1, instruction.length);
+    xml += '<w:r><w:instrText xml:space="preserve">' + xmlEscape(instruction.slice(start, end)) + "</w:instrText></w:r>";
+    start = end;
+  }
+  return xml;
 }
 function mendeleyField(instruction, shownXml) {
   return '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
@@ -1110,12 +1125,17 @@ function citationCluster(items, style, shownOverride) {
     ids: citationItems.map((item) => item.id),
   };
 }
+function isOwnCitation(text) {
+  return /^ADDIN (?:Mendeley Citation(?:\{[0-9a-fA-F-]+\})(?:;\{[0-9a-fA-F-]+\})* )?CSL_CITATION\b/.test(text);
+}
+function isOwnBibliography(text) {
+  return /^ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY\b/.test(text);
+}
 function isBlockingCode(code) {
   const text = String(code || "").replace(/\s+/g, " ").trim();
   if (/^(XE|INDEX|TOC|TOA)\b/i.test(text)) return true;
   if (!/^ADDIN\b/i.test(text)) return false;
-  if (/^ADDIN CSL_CITATION\b/.test(text)) return false;
-  if (/^ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY\b/.test(text)) return false;
+  if (isOwnCitation(text) || isOwnBibliography(text)) return false;
   return true;
 }
 function fieldTokens(xml) {
@@ -1204,6 +1224,39 @@ function cutLooseIndexMarks(xml) {
     guard += 1;
   }
   return { xml: out, removed };
+}
+function packLongFieldCodes(xml) {
+  const tokens = fieldTokens(xml);
+  const stack = [];
+  const replacements = [];
+  tokens.forEach((token) => {
+    if (token.kind === "begin") stack.push({ instrStart: -1, instrEnd: -1, parts: [] });
+    else if (token.kind === "instr" && stack.length) {
+      const frame = stack[stack.length - 1];
+      if (frame.instrStart < 0) frame.instrStart = token.start;
+      frame.instrEnd = token.end;
+      frame.parts.push(token.text);
+    } else if (token.kind === "end" && stack.length) {
+      const frame = stack.pop();
+      if (frame.instrStart < 0) return;
+      const longest = frame.parts.reduce((length, part) => Math.max(length, part.length), 0);
+      if (longest <= FIELD_CODE_CHUNK) return;
+      const instruction = frame.parts.join("");
+      const code = instruction.replace(/\s+/g, " ").trim();
+      if (!isOwnCitation(code) && !isOwnBibliography(code)) return;
+      const prefix = (xml.slice(frame.instrStart, frame.instrStart + 24).match(/^<([A-Za-z0-9]+):instrText/) || ["", "w"])[1];
+      const open = xml.lastIndexOf("<" + prefix + ":r", frame.instrStart);
+      const closeTag = "</" + prefix + ":r>";
+      const close = xml.indexOf(closeTag, frame.instrEnd);
+      if (open < 0 || close < 0 || open > frame.instrStart) return;
+      replacements.push([open, close + closeTag.length, instrRuns(instruction)]);
+    }
+  });
+  let out = xml;
+  replacements.sort((a, b) => b[0] - a[0]).forEach((range) => {
+    out = out.slice(0, range[0]) + range[2] + out.slice(range[1]);
+  });
+  return out;
 }
 function stripBlockingFields(xml) {
   const complex = unwrapComplexFields(xml);
@@ -1441,7 +1494,14 @@ async function stitchDocx(buffer, refs, style) {
   const next = hits
     ? stitchInlineXml(xml, hits, placed, style || "ieee")
     : stitchDocumentXml(xml, placed, style || "ieee");
-  files.set("word/document.xml", new TextEncoder().encode(next));
+  files.set("word/document.xml", new TextEncoder().encode(packLongFieldCodes(next)));
+  [...files.keys()].forEach((name) => {
+    if (name === "word/document.xml" || !/\.xml$/i.test(name)) return;
+    const text = new TextDecoder().decode(files.get(name));
+    if (!text.includes("instrText")) return;
+    const packed = packLongFieldCodes(text);
+    if (packed !== text) files.set(name, new TextEncoder().encode(packed));
+  });
   return { blob: zipStore(files), placed, unused, hits, unmatched, mode, indexMarks };
 }
 
@@ -1551,7 +1611,7 @@ if (typeof document !== "undefined") {
         : result.placed.map((item) => inTextCitation(style, [item]) + " " + (item.ref.title || "Untitled"));
       const missed = result.unused.map((ref) => ref.title || "Untitled");
       wordStatus.className = "muted";
-      wordStatus.textContent = "Plugin 1.9.0. " + (result.mode === "inline"
+      wordStatus.textContent = "Plugin 1.10.0. " + (result.mode === "inline"
         ? "Linked " + result.hits.length + " citations in the sentences to " + result.placed.length + " references."
         : result.placed.length + " citations were placed.");
       const note = document.createElement("div");
