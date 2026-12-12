@@ -20,7 +20,7 @@ public class SetupWindow : Window
     {
         Title = "WorkLink setup";
         Width = 760;
-        Height = 720;
+        Height = 640;
         MinWidth = 640;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.Parse("#F3F6F4"));
@@ -32,6 +32,31 @@ public class SetupWindow : Window
     {
         var page = new StackPanel { Margin = new Avalonia.Thickness(28), Spacing = 10 };
         page.Children.Add(new TextBlock { Text = "Set up this employee computer", FontSize = 28, FontWeight = FontWeight.SemiBold });
+        var start = new Button
+        {
+            Content = "Start monitoring session",
+            MinHeight = 56,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            FontSize = 18
+        };
+        start.Click += async (_, _) =>
+        {
+            start.IsEnabled = false;
+            try
+            {
+                await Task.Run(Install);
+            }
+            catch (Exception ex)
+            {
+                Append(ex.Message);
+            }
+            finally
+            {
+                start.IsEnabled = true;
+            }
+        };
+        page.Children.Add(start);
         page.Children.Add(new TextBlock
         {
             Text = "The employee works on this computer. There is no password on this screen. The administrator types the password on the administrator computer. The programs you tick run only while that computer is connected. If the connection drops, those programs stop. The employee cannot close this monitor.",
@@ -75,24 +100,6 @@ public class SetupWindow : Window
         };
         page.Children.Add(_extra);
         page.Children.Add(add);
-        var start = new Button { Content = "Start monitoring session", MinHeight = 48, HorizontalAlignment = HorizontalAlignment.Left, FontSize = 16 };
-        start.Click += async (_, _) =>
-        {
-            start.IsEnabled = false;
-            try
-            {
-                await Task.Run(Install);
-            }
-            catch (Exception ex)
-            {
-                Append(ex.Message);
-            }
-            finally
-            {
-                start.IsEnabled = true;
-            }
-        };
-        page.Children.Add(start);
         page.Children.Add(_log);
         return page;
     }
