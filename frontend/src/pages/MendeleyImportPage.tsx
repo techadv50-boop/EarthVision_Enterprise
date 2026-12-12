@@ -91,7 +91,7 @@ export default function MendeleyImportPage() {
           </a>
           <p className="text-xs text-gray-500 mt-2 max-w-3xl">
             On citation.xdgen.com open Admin, then Plugins, and choose this zip. It contains
-            manifest.json and index.html.
+            manifest.json and index.html. The plugin also places those references into a Word file.
           </p>
         </div>
       </div>
