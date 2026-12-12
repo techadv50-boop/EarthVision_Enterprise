@@ -76,7 +76,7 @@
   <div class="card">
     <h2>Place these references in a Word file</h2>
     <p class="muted">Upload the manuscript. The plugin reads the author and year already written in each sentence, such as (Fang et al. 2023), and replaces that citation with a Mendeley citation for the matching reference. The reference list is the Mendeley bibliography. Choose the same style here and in the Mendeley Style box, then click Refresh.</p>
-    <p class="muted">Each citation is a Mendeley field, and the reference list is the Mendeley bibliography field. With the Mendeley tab on, Refresh rebuilds the reference list from the citations in the text. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
+    <p class="muted">Hidden Word index marks are removed first. Those marks make Mendeley stop and show “Citation/Bibliography is wrongly placed in index area.” With the Mendeley tab on, Refresh rebuilds the reference list from the citations in the text. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
     <label for="style">Reference style</label>
     <select id="style" class="input-field">
       <option value="ieee">IEEE</option>
@@ -806,8 +806,21 @@ function expandNumbers(body) {
   });
   return numbers;
 }
+function isReferencesHeading(text) {
+  const compact = String(text || "").replace(/\s+/g, " ").trim();
+  if (!compact || compact.length > 60 || /[\t]/.test(text) || /\.{3,}/.test(compact)) return false;
+  const label = compact.replace(/^\d+(?:\.\d+)*\s+/, "").replace(/[:.\s]+$/g, "");
+  return /^(references|bibliography|works cited)$/i.test(label);
+}
+function referencesCutoff(paras) {
+  const headings = [];
+  paras.forEach((para, index) => { if (isReferencesHeading(para.text)) headings.push(index); });
+  if (!headings.length) return paras.length;
+  const last = headings[headings.length - 1];
+  return last > paras.length * 0.4 ? last : paras.length;
+}
 function findInlinePlacements(refs, paras) {
-  const refAt = paras.findIndex((para) => /^(references|bibliography|works cited)\b/i.test(para.text.trim()));
+  const refAt = referencesCutoff(paras);
   const hits = [];
   const unmatched = [];
   let sawCitation = false;
@@ -1113,6 +1126,52 @@ function citationCluster(items, style, shownOverride) {
     ids: citationItems.map((item) => item.id),
   };
 }
+function wordRuns(xml) {
+  const runs = [];
+  const re = /<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g;
+  let mark;
+  while ((mark = re.exec(xml))) runs.push({ start: mark.index, end: re.lastIndex, xml: mark[0] });
+  return runs;
+}
+function fieldExtent(runs, start) {
+  let depth = 0;
+  let instr = "";
+  for (let index = start; index < runs.length; index += 1) {
+    const run = runs[index].xml;
+    if (/w:fldCharType="begin"/.test(run)) depth += 1;
+    instr += [...run.matchAll(/<w:instrText[^>]*>([^<]*)<\/w:instrText>/g)].map((item) => xmlDecode(item[1])).join("");
+    if (/w:fldCharType="end"/.test(run)) {
+      depth -= 1;
+      if (depth === 0) return { end: index, instr };
+    }
+  }
+  return null;
+}
+function stripBlockingFields(xml) {
+  const runs = wordRuns(xml);
+  const remove = [];
+  for (let index = 0; index < runs.length; index += 1) {
+    if (!/w:fldCharType="begin"/.test(runs[index].xml)) continue;
+    const extent = fieldExtent(runs, index);
+    if (!extent) continue;
+    const code = extent.instr.replace(/\s+/g, " ").trim();
+    if (/^XE\b/i.test(code) || /^ADDIN$/i.test(code)) remove.push([runs[index].start, runs[extent.end].end]);
+    index = extent.end;
+  }
+  let out = xml;
+  for (let index = remove.length - 1; index >= 0; index -= 1) out = out.slice(0, remove[index][0]) + out.slice(remove[index][1]);
+  return out;
+}
+function relocateBibliography(xml) {
+  const at = xml.indexOf("CSL_BIBLIOGRAPHY");
+  if (at < 0 || xml.indexOf("CSL_CITATION", at) < 0) return xml;
+  const start = xml.lastIndexOf("<w:p", at);
+  const end = xml.indexOf("</w:p>", at);
+  if (start < 0 || end < 0) return xml;
+  const para = xml.slice(start, end + "</w:p>".length);
+  const without = xml.slice(0, start) + xml.slice(end + "</w:p>".length);
+  return without.includes("</w:body>") ? without.replace("</w:body>", para + "</w:body>") : without + para;
+}
 function bibliographyField(placed, style) {
   const shown = placed.map((item) => '<w:r><w:t xml:space="preserve">' + xmlEscape(bibliographyEntry(style || "ieee", item.ref, item.number)) + "</w:t></w:r><w:r><w:br/></w:r>").join("");
   return "<w:p>" + mendeleyField(" ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY ", shown) + "</w:p>";
@@ -1156,7 +1215,8 @@ function stitchInlineXml(xml, hits, placed, style) {
     if (!byPara.has(hit.para)) byPara.set(hit.para, []);
     byPara.get(hit.para).push(hit);
   });
-  const refHeading = paras.findIndex((para) => /^(references|bibliography|works cited)\b/i.test(para.text.trim()));
+  const refHeading = referencesCutoff(paras);
+  const headingAt = refHeading < paras.length ? refHeading : -1;
   const pieces = [];
   let cursor = 0;
   paras.forEach((para, index) => {
@@ -1167,17 +1227,17 @@ function stitchInlineXml(xml, hits, placed, style) {
       chunk = replaceTextSpan(chunk, hit.start, hit.end, citationCluster(items, style, hit.shown).field);
     });
     pieces.push(chunk);
-    if (index === refHeading) pieces.push(bibliographyField(placed, style));
+    if (index === headingAt) pieces.push(bibliographyField(placed, style));
     cursor = para.end;
   });
   pieces.push(xml.slice(cursor));
   let out = pieces.join("");
-  if (refHeading < 0 && placed.length) {
+  if (headingAt < 0 && placed.length) {
     const block = wordParagraph("References") + bibliographyField(placed, style);
     if (out.includes("</w:body>")) out = out.replace("</w:body>", block + "</w:body>");
     else out += block;
   }
-  return out;
+  return relocateBibliography(out);
 }
 function stitchDocumentXml(xml, placed, style) {
   const paras = readWordParagraphs(xml);
@@ -1186,7 +1246,8 @@ function stitchDocumentXml(xml, placed, style) {
     if (!byPara.has(item.para)) byPara.set(item.para, []);
     byPara.get(item.para).push(item);
   });
-  const refHeading = paras.findIndex((para) => /^(references|bibliography|works cited)\b/i.test(para.text.trim()));
+  const refHeading = referencesCutoff(paras);
+  const headingAt = refHeading < paras.length ? refHeading : -1;
   const pieces = [];
   let cursor = 0;
   paras.forEach((para, index) => {
@@ -1195,17 +1256,17 @@ function stitchDocumentXml(xml, placed, style) {
     const cluster = byPara.get(index);
     if (cluster && cluster.length) chunk = injectCitation(chunk, citationCluster(cluster, style).field);
     pieces.push(chunk);
-    if (index === refHeading) pieces.push(bibliographyField(placed, style));
+    if (index === headingAt) pieces.push(bibliographyField(placed, style));
     cursor = para.end;
   });
   pieces.push(xml.slice(cursor));
   let out = pieces.join("");
-  if (refHeading < 0 && placed.length) {
+  if (headingAt < 0 && placed.length) {
     const block = wordParagraph("References") + bibliographyField(placed, style);
     if (out.includes("</w:body>")) out = out.replace("</w:body>", block + "</w:body>");
     else out += block;
   }
-  return out;
+  return relocateBibliography(out);
 }
 function crc32(bytes) {
   let crc = -1;
@@ -1300,7 +1361,12 @@ async function stitchDocx(buffer, refs, style) {
   const files = await unzip(buffer);
   const documentBytes = files.get("word/document.xml");
   if (!documentBytes) throw new Error("That Word file has no document body.");
-  const xml = new TextDecoder().decode(documentBytes);
+  [...files.keys()].forEach((name) => {
+    if (!/^word\/(document|footnotes|endnotes|header\d+|footer\d+)\.xml$/.test(name)) return;
+    const cleaned = stripBlockingFields(new TextDecoder().decode(files.get(name)));
+    files.set(name, new TextEncoder().encode(cleaned));
+  });
+  const xml = new TextDecoder().decode(files.get("word/document.xml"));
   const paras = readWordParagraphs(xml);
   const inline = findInlinePlacements(refs, paras);
   let placed;
