@@ -95,7 +95,11 @@ async def catalog(db: AsyncSession, user: User, *, include_disabled: bool = Fals
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for builtin in BUILTIN_PLUGINS:
-        item = _payload_from_builtin(builtin, by_id.get(builtin["id"]))
+        install = by_id.get(builtin["id"])
+        if install is not None and install.removed:
+            seen.add(builtin["id"])
+            continue
+        item = _payload_from_builtin(builtin, install)
         seen.add(item["id"])
         if not include_disabled:
             if not item["enabled"] or not _user_may_open(user, item["service"]):
@@ -213,6 +217,7 @@ async def install_zip(
     row.icon = spec["icon"]
     row.entry = spec["entry"]
     row.enabled = True
+    row.removed = False
     row.source = "uploaded"
     row.uploaded_by = uploaded_by
     await db.flush()
@@ -257,20 +262,31 @@ async def remove_upload(db: AsyncSession, plugin_id: str) -> dict[str, Any]:
     dest = plugin_dir(plugin_id)
     if dest.exists():
         shutil.rmtree(dest)
+    if plugin_id in BUILTIN_BY_ID:
+        builtin = BUILTIN_BY_ID[plugin_id]
+        if row is None:
+            row = PluginInstall(
+                plugin_id=plugin_id,
+                name=builtin["name"],
+                description=builtin["description"],
+                version=builtin["version"],
+                service=builtin["service"],
+                icon=builtin["icon"],
+                source="builtin",
+            )
+            db.add(row)
+        row.source = "builtin"
+        row.entry = ""
+        row.uploaded_by = None
+        row.enabled = False
+        row.removed = True
+        row.name = builtin["name"]
+        row.description = builtin["description"]
+        row.version = builtin["version"]
+        await db.flush()
+        return {"id": plugin_id, "removed": True, "name": builtin["name"]}
     if row is not None:
-        if plugin_id in BUILTIN_BY_ID:
-            row.source = "builtin"
-            row.entry = ""
-            row.uploaded_by = None
-            row.enabled = True
-            row.name = BUILTIN_BY_ID[plugin_id]["name"]
-            row.description = BUILTIN_BY_ID[plugin_id]["description"]
-            row.version = BUILTIN_BY_ID[plugin_id]["version"]
-            await db.flush()
-            return _payload_from_builtin(BUILTIN_BY_ID[plugin_id], row)
         await db.delete(row)
         await db.flush()
         return {"id": plugin_id, "removed": True}
-    if plugin_id in BUILTIN_BY_ID:
-        return _payload_from_builtin(BUILTIN_BY_ID[plugin_id], None)
     raise KeyError(plugin_id)
