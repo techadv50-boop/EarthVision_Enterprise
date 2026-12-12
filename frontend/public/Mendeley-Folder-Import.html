@@ -62,7 +62,7 @@
 </head>
 <body>
 <main>
-  <h1>Mendeley folder import <span class="small">1.8.0</span></h1>
+  <h1>Mendeley folder import <span class="small">1.9.0</span></h1>
   <p class="muted">Paste a reference list, name the Mendeley folder, and download one file. Each reference is checked on Crossref and OpenAlex. Confident matches replace the title, author names, DOI, journal, and pages. ORCID numbers go into the Mendeley notes field.</p>
   <div class="card">
     <label for="folder">Mendeley folder name</label>
@@ -1104,7 +1104,7 @@ function citationCluster(items, style, shownOverride) {
   };
   return {
     field: mendeleyField(
-      " ADDIN Mendeley.Bibliography.Citation CSL_CITATION " + JSON.stringify(payload) + " ",
+      " ADDIN CSL_CITATION " + JSON.stringify(payload) + " ",
       '<w:r><w:t xml:space="preserve">' + xmlEscape(shown) + "</w:t></w:r>",
     ),
     ids: citationItems.map((item) => item.id),
@@ -1114,7 +1114,6 @@ function isBlockingCode(code) {
   const text = String(code || "").replace(/\s+/g, " ").trim();
   if (/^(XE|INDEX|TOC|TOA)\b/i.test(text)) return true;
   if (!/^ADDIN\b/i.test(text)) return false;
-  if (/^ADDIN Mendeley\.Bibliography\.Citation CSL_CITATION\b/.test(text)) return false;
   if (/^ADDIN CSL_CITATION\b/.test(text)) return false;
   if (/^ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY\b/.test(text)) return false;
   return true;
@@ -1552,7 +1551,7 @@ if (typeof document !== "undefined") {
         : result.placed.map((item) => inTextCitation(style, [item]) + " " + (item.ref.title || "Untitled"));
       const missed = result.unused.map((ref) => ref.title || "Untitled");
       wordStatus.className = "muted";
-      wordStatus.textContent = "Plugin 1.8.0 removed " + (result.indexMarks || 0) + " hidden index marks. " + (result.mode === "inline"
+      wordStatus.textContent = "Plugin 1.9.0. " + (result.mode === "inline"
         ? "Linked " + result.hits.length + " citations in the sentences to " + result.placed.length + " references."
         : result.placed.length + " citations were placed.");
       const note = document.createElement("div");
