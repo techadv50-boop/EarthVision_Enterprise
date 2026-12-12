@@ -1,0 +1,1247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mendeley Folder Import</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", sans-serif;
+      background: #0b1020;
+      color: #e5e7eb;
+      line-height: 1.45;
+    }
+    main { max-width: 980px; margin: 0 auto; padding: 28px 20px 64px; }
+    h1 { font-size: 1.6rem; margin: 0 0 8px; }
+    h2 { font-size: 1.05rem; margin: 0 0 10px; }
+    p { margin: 0 0 10px; }
+    .muted { color: #9ca3af; }
+    .card {
+      background: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 10px;
+      padding: 16px;
+      margin-top: 16px;
+    }
+    label { display: block; font-size: 0.92rem; margin-bottom: 6px; }
+    input, textarea, select {
+      width: 100%;
+      background: #1f2937;
+      color: #f9fafb;
+      border: 1px solid #374151;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font: inherit;
+    }
+    textarea { min-height: 220px; font-family: Consolas, monospace; font-size: 0.86rem; }
+    button, .btn {
+      display: inline-block;
+      background: #0f766e;
+      color: white;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font: inherit;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button[disabled] { opacity: 0.55; cursor: wait; }
+    .secondary { background: #374151; margin-left: 8px; }
+    .error { color: #fca5a5; }
+    .warn { color: #fcd34d; font-size: 0.78rem; }
+    ol { margin: 8px 0 0; padding-left: 1.2rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 8px 8px 0; border-top: 1px solid #1f2937; }
+    th { color: #9ca3af; font-weight: 600; }
+    .small { color: #9ca3af; font-size: 0.75rem; }
+    #status { min-height: 1.2em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Mendeley folder import</h1>
+  <p class="muted">Paste a reference list, name the Mendeley folder, and download one file. Each reference is checked on Crossref and OpenAlex. Confident matches replace the title, author names, DOI, journal, and pages. ORCID numbers go into the Mendeley notes field.</p>
+  <div class="card">
+    <label for="folder">Mendeley folder name</label>
+    <input id="folder" maxlength="80" placeholder="Chapter 3" />
+    <label for="refs" style="margin-top:14px">References</label>
+    <p class="small">Up to 300. Numbered lists, blank lines, DOI lines, IEEE, APA, Vancouver, or an existing RIS file.</p>
+    <textarea id="refs" placeholder='[1] J. R. Landis and G. G. Koch, "The measurement of observer agreement for categorical data," Biometrics, vol. 33, no. 1, pp. 159-174, 1977.'></textarea>
+    <p id="status" class="error"></p>
+    <button id="go" type="button">Look up and download</button>
+  </div>
+  <div class="card">
+    <h2>Place these references in a Word file</h2>
+    <p class="muted">Upload the manuscript. Citations are added from the Introduction through Materials and Methods, where a paragraph matches a reference. Choose the same style here and in the Mendeley Style box, then click Refresh so author, year, and journal stay in that style.</p>
+    <p class="muted">Each citation is a Mendeley field, and the reference list is the Mendeley bibliography field. With the Mendeley tab on, Refresh rebuilds the reference list from the citations in the text. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
+    <label for="style">Reference style</label>
+    <select id="style" class="input-field">
+      <option value="ieee">IEEE</option>
+      <option value="apa">APA</option>
+      <option value="chicago">Chicago (author-date)</option>
+      <option value="harvard">Harvard</option>
+      <option value="vancouver">Vancouver</option>
+    </select>
+    <label for="docx" style="margin-top:14px">Word manuscript (.docx)</label>
+    <input id="docx" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+    <p id="word-status" class="error"></p>
+    <button id="place" type="button">Place citations and download Word</button>
+  </div>
+  <div id="out"></div>
+</main>
+<script>
+const MAIL = "citation@xdgen.com";
+const MAX_REFERENCES = 300;
+const MAX_CHARS = 500000;
+const DOI_RE = /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i;
+const URL_RE = /https?:\/\/[^\s<>]+/i;
+const YEAR_RE = /\b((?:19|20)\d{2})\b/g;
+const APA_YEAR_RE = /\(((?:19|20)\d{2})[a-z]?\)\.?/;
+const QUOTE_RE = /["“](?<title>.+?)["”]\s*,?\s*(?<rest>[\s\S]*)\s*$/;
+const VOL_RE = /\bvol\.?\s*(\d+)/i;
+const ISSUE_RE = /\b(?:no|iss)\.?\s*(\d+)/i;
+const VOL_ISSUE_RE = /\b(\d+)\s*\((\d+)\)/;
+const PAGES_RE = /\bpp?\.?\s*(\d{1,5})\s*[-–—]\s*(\d{1,5})/i;
+const PAGES_AFTER_ISSUE_RE = /\(\d+\)\s*,?\s*(\d{1,5})\s*[-–—]\s*(\d{1,5})/;
+const VANCOUVER_RE = /^(?<authors>.+?)\.\s+(?<title>.+?)\.\s+(?<journal>.+?)\.\s+(?<year>(?:19|20)\d{2});(?<volume>\d+)(?:\((?<issue>\d+)\))?:(?<start>\d+)(?:\s*[-–—]\s*(?<end>\d+))?/s;
+const RIS_TAG_RE = /^([A-Z0-9]{2})\s+-\s?(.*)$/;
+const LEADING_NUMBER_RE = /^\s*(?:\[\d+\]|\d{1,3}[.)])\s+/;
+const ORCID_RE = /(\d{4}-\d{4}-\d{4}-\d{3}[\dXx])/;
+const STOP = new Set(["the","a","an","of","and","for","in","on","to","with","from","by"]);
+const TY_FROM_CROSSREF = {
+  "journal-article": "JOUR",
+  book: "BOOK",
+  "book-chapter": "CHAP",
+  "proceedings-article": "CONF",
+  "posted-content": "GEN",
+  report: "RPRT",
+  dissertation: "THES",
+};
+
+function collapse(text) {
+  return String(text || "").replace(/\s+/g, " ").replace(/^[\s,;.]+|[\s,;.]+$/g, "");
+}
+function normalizeDoi(value) {
+  if (!value) return "";
+  let doi = String(value).trim().replace(/^(https?:\/\/)?(dx\.)?doi\.org\//i, "");
+  doi = doi.replace(/^doi:\s*/i, "").replace(/^\/+|\/+$/g, "");
+  return doi;
+}
+function orcidId(value) {
+  const match = ORCID_RE.exec(String(value || ""));
+  return match ? match[1].toUpperCase() : "";
+}
+function lastYear(text) {
+  const years = String(text || "").match(YEAR_RE) || [];
+  return years.length ? years[years.length - 1] : "";
+}
+function stripIds(text) {
+  const doiMatch = DOI_RE.exec(text);
+  let doi = doiMatch ? normalizeDoi(doiMatch[0].replace(/[.,;)]+$/g, "")) : "";
+  const urlMatch = URL_RE.exec(text);
+  let url = urlMatch ? urlMatch[0].replace(/[.,;)]+$/g, "") : "";
+  if (url && /doi\.org\//i.test(url) && !doi) doi = normalizeDoi(url);
+  let work = text.replace(DOI_RE, " ").replace(URL_RE, " ");
+  work = work.replace(/\b(?:doi|available at|retrieved from)\s*:?\s*/ig, " ");
+  return [collapse(work), doi, url || (doi ? "https://doi.org/" + doi : "")];
+}
+function pagesVolume(text) {
+  let volume = "", issue = "", start = "", end = "";
+  const vol = VOL_RE.exec(text);
+  if (vol) volume = vol[1];
+  const iss = ISSUE_RE.exec(text);
+  if (iss) issue = iss[1];
+  const both = VOL_ISSUE_RE.exec(text);
+  if (both && !volume) {
+    volume = both[1];
+    issue = issue || both[2];
+  }
+  const pages = PAGES_RE.exec(text) || PAGES_AFTER_ISSUE_RE.exec(text);
+  if (pages) {
+    start = pages[1];
+    end = pages[2];
+  }
+  return [volume, issue, start, end];
+}
+function personToRis(name) {
+  let cleaned = collapse(name).replace(/\s+et al\.?$/i, "");
+  if (!cleaned) return "";
+  if (cleaned.includes(",")) {
+    const [family, ...rest] = cleaned.split(",");
+    const given = rest.join(",").trim();
+    return given ? family.trim() + ", " + given : (family.trim() || given);
+  }
+  const parts = cleaned.split(" ");
+  if (parts.length === 1) return parts[0];
+  if (/^[A-Z]\.?$/.test(parts[parts.length - 1])) return cleaned;
+  return parts[parts.length - 1] + ", " + parts.slice(0, -1).join(" ");
+}
+function splitPeople(raw) {
+  let blob = collapse(raw).replace(/\s+et al\.?$/i, "");
+  if (!blob) return [];
+  const chunks = blob.split(/\s*(?:&| and )\s*/i);
+  const people = [];
+  for (const chunk of chunks) {
+    let pieces = [chunk];
+    if ((chunk.match(/,/g) || []).length >= 2) {
+      pieces = chunk.split(/,\s+(?=[A-Z][^,]{1,40},\s)/).map((part) => part.trim()).filter(Boolean);
+      if (pieces.length === 1) pieces = chunk.split(";").map((part) => part.trim()).filter(Boolean);
+    }
+    for (const piece of pieces) {
+      const name = personToRis(piece);
+      if (name) people.push(name);
+    }
+  }
+  return people.slice(0, 40);
+}
+function itemType(journal, raw) {
+  const blob = (journal + " " + raw).toLowerCase();
+  if (blob.includes("proceedings") || blob.includes("conference")) return "CONF";
+  if (journal) return "JOUR";
+  if (/\bbook\b/.test(blob)) return "BOOK";
+  return "GEN";
+}
+function blankRef(index, raw) {
+  return {
+    index, raw, authors: [], orcids: [], title: "", journal: "", year: "",
+    volume: "", issue: "", pageStart: "", pageEnd: "", doi: "", url: "",
+    publisher: "", issn: "", itemType: "GEN", keywords: [], warning: "",
+    fromRis: false, lookup: "",
+  };
+}
+function applyTail(ref, tail) {
+  const [volume, issue, start, end] = pagesVolume(tail);
+  ref.volume = ref.volume || volume;
+  ref.issue = ref.issue || issue;
+  ref.pageStart = ref.pageStart || start;
+  ref.pageEnd = ref.pageEnd || end;
+  if (!ref.year) ref.year = lastYear(tail);
+}
+function parseProse(raw, index) {
+  const original = raw.trim();
+  const stripped = original.replace(LEADING_NUMBER_RE, "").trim();
+  const [work, doi, url] = stripIds(stripped);
+  const ref = blankRef(index, original);
+  ref.doi = doi;
+  ref.url = url;
+  ref.year = lastYear(work);
+  const quoted = QUOTE_RE.exec(work);
+  const apa = APA_YEAR_RE.exec(work);
+  const vancouver = VANCOUVER_RE.exec(work);
+  if (quoted && (!apa || quoted.index < apa.index)) {
+    ref.authors = splitPeople(work.slice(0, quoted.index));
+    ref.title = collapse(quoted.groups.title);
+    const rest = quoted.groups.rest;
+    ref.journal = collapse(rest.split(/,\s*(?:vol\.?|no\.?|pp?\.?|(?:19|20)\d{2}\b)/i)[0]);
+    applyTail(ref, rest);
+  } else if (apa) {
+    ref.year = apa[1];
+    ref.authors = splitPeople(work.slice(0, apa.index));
+    const rest = work.slice(apa.index + apa[0].length).replace(/^[\s.]+|[\s.]+$/g, "");
+    const sentences = rest.split(/\.\s+/).map((part) => part.trim()).filter(Boolean);
+    if (sentences[0]) ref.title = collapse(sentences[0]);
+    if (sentences.length > 1) {
+      ref.journal = collapse(sentences[1].split(/,\s*\d/)[0]);
+      applyTail(ref, sentences.slice(1).join(". "));
+    } else {
+      applyTail(ref, rest);
+    }
+  } else if (vancouver) {
+    const g = vancouver.groups;
+    ref.authors = splitPeople(g.authors);
+    ref.title = collapse(g.title);
+    ref.journal = collapse(g.journal);
+    ref.year = g.year;
+    ref.volume = g.volume;
+    ref.issue = g.issue || "";
+    ref.pageStart = g.start;
+    ref.pageEnd = g.end || "";
+  } else {
+    ref.title = work.slice(0, 500);
+    ref.warning = "Authors and title could not be split. The full line is the title. You can correct the fields in Mendeley after import.";
+    applyTail(ref, work);
+  }
+  if (!ref.title) {
+    ref.title = work.slice(0, 500) || "Untitled reference";
+    ref.warning = ref.warning || "Title was missing, so the full line was used.";
+  }
+  if (!ref.authors.length && !String(ref.warning).includes("could not be split")) {
+    ref.warning = (ref.warning ? ref.warning + " " : "") + "No authors were detected.";
+  }
+  ref.itemType = itemType(ref.journal, original);
+  if (doi && !ref.url) ref.url = "https://doi.org/" + doi;
+  return ref;
+}
+function isRis(text) {
+  return /^TY\s+-\s+\S+/m.test(text) && /^ER\s+-/m.test(text);
+}
+function parseRisRecord(block, index) {
+  const ref = blankRef(index, block.trim());
+  ref.fromRis = true;
+  for (const line of block.split(/\n/)) {
+    const match = RIS_TAG_RE.exec(line.trim());
+    if (!match) continue;
+    const tag = match[1];
+    const value = collapse(match[2]);
+    if ((tag === "AU" || tag === "A1") && value) ref.authors.push(value);
+    else if ((tag === "TI" || tag === "T1") && value && !ref.title) ref.title = value;
+    else if (["T2", "JO", "JF", "JA"].includes(tag) && value && !ref.journal) ref.journal = value;
+    else if ((tag === "PY" || tag === "Y1") && value && !ref.year) ref.year = (value.match(/\b((?:19|20)\d{2})\b/) || [null, value.slice(0, 4)])[1];
+    else if (tag === "VL" && value) ref.volume = value;
+    else if (tag === "IS" && value && !ref.issue) ref.issue = value;
+    else if (tag === "SP" && value) ref.pageStart = value;
+    else if (tag === "EP" && value) ref.pageEnd = value;
+    else if (tag === "DO" && value && !ref.doi) ref.doi = normalizeDoi(value) || value;
+    else if ((tag === "UR" || tag === "L1") && value && !ref.url) ref.url = value;
+    else if (tag === "TY" && value) ref.itemType = value.toUpperCase().slice(0, 4);
+    else if (tag === "KW" && value) ref.keywords.push(value);
+  }
+  if (!ref.title) {
+    ref.title = "Untitled reference";
+    ref.warning = "This RIS record had no title.";
+  }
+  if (ref.doi && !ref.url) ref.url = "https://doi.org/" + ref.doi;
+  return ref;
+}
+function splitReferences(text) {
+  const cleaned = String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (!cleaned) return [];
+  if (isRis(cleaned)) {
+    return cleaned.split(/^ER\s+-\s*$/m).map((part) => part.trim()).filter((part) => /^TY\s+-/m.test(part));
+  }
+  const numbered = cleaned.split(/(?=^\[\d+\]\s+|^\d{1,3}[.)]\s+\S)/m).map((part) => part.trim()).filter(Boolean);
+  if (numbered.length >= 2) return numbered;
+  const blocks = cleaned.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
+  if (blocks.length >= 2) return blocks;
+  const lines = cleaned.split("\n").map((line) => line.trim()).filter(Boolean);
+  const yearLines = lines.filter((line) => /\b(?:19|20)\d{2}\b/.test(line) || DOI_RE.test(line));
+  if (lines.length >= 2 && yearLines.length >= Math.max(2, Math.floor(lines.length * 0.6))) return lines;
+  return [cleaned];
+}
+function parseReferenceList(text) {
+  if (String(text || "").length > MAX_CHARS) throw new Error("Paste at most " + MAX_CHARS.toLocaleString() + " characters.");
+  const chunks = splitReferences(text);
+  if (!chunks.length) throw new Error("Paste at least one reference.");
+  if (chunks.length > MAX_REFERENCES) throw new Error("Paste at most " + MAX_REFERENCES + " references at a time.");
+  const ris = isRis(text || "");
+  return chunks.map((chunk, index) => ris ? parseRisRecord(chunk, index + 1) : parseProse(chunk, index + 1));
+}
+function cleanFolderName(name) {
+  const folder = String(name || "").replace(/\s+/g, " ").trim();
+  if (!folder) throw new Error("Type the Mendeley folder name.");
+  if (folder.length > 80) throw new Error("Folder name must be 80 characters or fewer.");
+  if (/[\\/:*?"<>|]/.test(folder)) throw new Error('Folder name cannot include \\ / : * ? " < > |');
+  return folder;
+}
+function risFilename(folder) {
+  const slug = folder.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "mendeley-folder";
+  return slug.slice(0, 60) + ".ris";
+}
+function risLine(tag, value) {
+  const cleaned = collapse(value).replace(/\n/g, " ");
+  return cleaned ? tag + "  - " + cleaned : "";
+}
+function renderRis(refs, folder) {
+  const blocks = refs.map((ref) => {
+    const lines = [risLine("TY", ref.itemType || "GEN")];
+    ref.authors.forEach((author) => lines.push(risLine("AU", author)));
+    lines.push(risLine("TI", ref.title));
+    if (ref.journal) {
+      lines.push(risLine("T2", ref.journal));
+      if (ref.itemType === "JOUR") lines.push(risLine("JO", ref.journal));
+    }
+    if (ref.year) lines.push(risLine("PY", ref.year));
+    if (ref.volume) lines.push(risLine("VL", ref.volume));
+    if (ref.issue) lines.push(risLine("IS", ref.issue));
+    if (ref.pageStart) lines.push(risLine("SP", ref.pageStart));
+    if (ref.pageEnd) lines.push(risLine("EP", ref.pageEnd));
+    if (ref.doi) lines.push(risLine("DO", ref.doi));
+    if (ref.url) lines.push(risLine("UR", ref.url));
+    if (ref.publisher) lines.push(risLine("PB", ref.publisher));
+    if (ref.issn) lines.push(risLine("SN", ref.issn));
+    const keywords = [folder, ...ref.keywords.filter((keyword) => keyword !== folder)];
+    keywords.forEach((keyword) => lines.push(risLine("KW", keyword)));
+    const notes = ["Mendeley folder: " + folder];
+    if (ref.lookup) notes.push("Web record: " + ref.lookup);
+    ref.authors.forEach((name, index) => {
+      if (ref.orcids[index]) notes.push("ORCID: " + name + ": " + ref.orcids[index]);
+    });
+    if (!ref.fromRis && ref.raw) notes.push("Original: " + ref.raw);
+    lines.push(risLine("N1", notes.join(" | ")));
+    lines.push("ER  - ");
+    return lines.filter(Boolean).join("\n");
+  });
+  return blocks.join("\n\n") + "\n";
+}
+function family(name) {
+  return name.split(",")[0].trim().toLowerCase().replace(/[^a-z]/g, "");
+}
+function given(name) {
+  return name.includes(",") ? name.split(",").slice(1).join(",").trim() : "";
+}
+function titleTokens(text) {
+  return new Set((String(text || "").toLowerCase().match(/[a-z0-9]+/g) || []).filter((word) => word.length > 2 && !STOP.has(word)));
+}
+function titleContained(candidate, pasted) {
+  const tokens = titleTokens(candidate);
+  if (tokens.size < 3) return 0;
+  const pastedTokens = titleTokens(pasted);
+  let shared = 0;
+  tokens.forEach((token) => { if (pastedTokens.has(token)) shared += 1; });
+  return shared / tokens.size;
+}
+function yearOk(pasted, found) {
+  if (!pasted || !found || !/^\d+$/.test(pasted) || !/^\d+$/.test(found)) return true;
+  return Math.abs(Number(pasted) - Number(found)) <= 1;
+}
+function authorsOk(pasted, found) {
+  const pastedFamilies = new Set(pasted.map(family).filter(Boolean));
+  if (!pastedFamilies.size) return true;
+  return found.map(family).some((name) => pastedFamilies.has(name));
+}
+function pastedTitle(ref) {
+  if (ref.title && !String(ref.warning).includes("could not be split") && ref.title !== "Untitled reference") return ref.title;
+  return ref.raw || ref.title;
+}
+function acceptWebHit(ref, title, year, authorNames) {
+  const score = titleContained(title, pastedTitle(ref));
+  if (!yearOk(ref.year, year)) return false;
+  if (!authorsOk(ref.authors, authorNames)) return false;
+  return score >= (ref.authors.length ? 0.72 : 0.9);
+}
+function crossrefPeople(message) {
+  const people = [];
+  for (const item of message.author || []) {
+    const fam = (item.family || "").trim();
+    const giv = (item.given || "").trim();
+    const name = fam && giv ? fam + ", " + giv : (fam || giv || String(item.name || "").trim());
+    if (!name) continue;
+    people.push({ name, orcid: orcidId(item.ORCID) });
+    if (people.length >= 40) break;
+  }
+  return people;
+}
+function crossrefYear(message) {
+  for (const key of ["published-print", "published-online", "issued", "published", "created"]) {
+    const parts = ((((message[key] || {})["date-parts"]) || [[null]])[0]) || [];
+    if (parts[0]) return String(parts[0]);
+  }
+  return "";
+}
+function crossrefTitle(message) {
+  const title = Array.isArray(message.title) ? message.title[0] : message.title;
+  return collapse(title || "");
+}
+function openalexPeople(work) {
+  const people = [];
+  for (const row of work.authorships || []) {
+    const author = row.author || {};
+    const display = (author.display_name || row.raw_author_name || "").trim();
+    if (!display) continue;
+    people.push({ name: personToRis(display), orcid: orcidId(author.orcid) });
+    if (people.length >= 40) break;
+  }
+  return people;
+}
+function mergePeople(primary, extra) {
+  if (!primary.length) return extra;
+  const byFamily = new Map();
+  extra.forEach((person) => { const key = family(person.name); if (key) byFamily.set(key, person); });
+  return primary.map((person) => {
+    const other = byFamily.get(family(person.name));
+    let name = person.name;
+    let orcid = person.orcid;
+    if (other) {
+      orcid = orcid || other.orcid;
+      if (given(other.name).length > given(name).length) name = other.name;
+    }
+    return { name, orcid };
+  });
+}
+function applyPeople(ref, people) {
+  if (!people.length) return;
+  ref.authors = people.map((person) => person.name);
+  ref.orcids = people.map((person) => person.orcid || "");
+}
+function applyCrossref(ref, message) {
+  const title = crossrefTitle(message);
+  if (title) ref.title = title;
+  applyPeople(ref, crossrefPeople(message));
+  let venue = message["container-title"];
+  if (Array.isArray(venue)) venue = venue[0] || "";
+  if (venue) ref.journal = collapse(venue);
+  const year = crossrefYear(message);
+  if (year) ref.year = year;
+  if (message.volume) ref.volume = String(message.volume);
+  if (message.issue) ref.issue = String(message.issue);
+  const page = String(message.page || "");
+  const pageMatch = /(\d+)\s*[-–—]\s*(\d+)/.exec(page);
+  if (pageMatch) {
+    ref.pageStart = pageMatch[1];
+    ref.pageEnd = pageMatch[2];
+  } else if (/^\d+$/.test(page)) ref.pageStart = page;
+  const doi = normalizeDoi(message.DOI);
+  if (doi) {
+    ref.doi = doi;
+    ref.url = "https://doi.org/" + doi;
+  }
+  if (message.publisher) ref.publisher = collapse(message.publisher);
+  const issn = message.ISSN;
+  if (Array.isArray(issn) && issn[0]) ref.issn = String(issn[0]);
+  else if (typeof issn === "string" && issn) ref.issn = issn;
+  const mapped = TY_FROM_CROSSREF[String(message.type || "")];
+  if (mapped) ref.itemType = mapped;
+  ref.warning = "";
+  ref.lookup = "Crossref";
+}
+function applyOpenalex(ref, work, bibliographic) {
+  const people = openalexPeople(work);
+  if (bibliographic) {
+    const title = collapse(work.display_name || work.title || "");
+    if (title) ref.title = title;
+    applyPeople(ref, people);
+    const source = ((work.primary_location || {}).source || {}).display_name || "";
+    if (source) ref.journal = collapse(source);
+    if (work.publication_year) ref.year = String(work.publication_year);
+    const biblio = work.biblio || {};
+    if (biblio.volume) ref.volume = String(biblio.volume);
+    if (biblio.issue) ref.issue = String(biblio.issue);
+    if (biblio.first_page) ref.pageStart = String(biblio.first_page);
+    if (biblio.last_page) ref.pageEnd = String(biblio.last_page);
+    const doi = normalizeDoi((work.ids || {}).doi || work.doi);
+    if (doi) {
+      ref.doi = doi;
+      ref.url = "https://doi.org/" + doi;
+    }
+    ref.warning = "";
+    ref.lookup = "OpenAlex";
+    return;
+  }
+  if (!people.length) return;
+  const current = ref.authors.map((name, index) => ({ name, orcid: ref.orcids[index] || "" }));
+  applyPeople(ref, mergePeople(current, people));
+  if (ref.lookup === "Crossref") ref.lookup = "Crossref and OpenAlex";
+  else if (!ref.lookup) ref.lookup = "OpenAlex";
+}
+function chooseCrossrefHit(ref, items) {
+  for (const item of items) {
+    const names = crossrefPeople(item).map((person) => person.name);
+    if (acceptWebHit(ref, crossrefTitle(item), crossrefYear(item), names)) return item;
+  }
+  return null;
+}
+function chooseOpenalexHit(ref, works) {
+  for (const work of works) {
+    const names = openalexPeople(work).map((person) => person.name);
+    const year = work.publication_year ? String(work.publication_year) : "";
+    if (acceptWebHit(ref, collapse(work.display_name || ""), year, names)) return work;
+  }
+  return null;
+}
+function markUnmatched(ref, hadDoi) {
+  const note = hadDoi
+    ? "Could not find this DOI on Crossref or OpenAlex. The pasted text was kept."
+    : "No matching record on Crossref or OpenAlex. The pasted text was kept.";
+  ref.warning = ref.warning ? ref.warning + " " + note : note;
+}
+
+let crossrefChain = Promise.resolve();
+function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+async function crossrefGet(url) {
+  const run = crossrefChain.then(async () => {
+    await sleep(250);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const response = await fetch(url);
+      if (response.status === 429) {
+        await sleep(1000 * (attempt + 1));
+        continue;
+      }
+      if (!response.ok) return null;
+      return response.json();
+    }
+    return null;
+  });
+  crossrefChain = run.then(() => {}, () => {});
+  return run;
+}
+async function openalexGet(url) {
+  const joiner = url.includes("?") ? "&" : "?";
+  const response = await fetch(url + joiner + "mailto=" + encodeURIComponent(MAIL));
+  if (!response.ok) return null;
+  return response.json();
+}
+async function fetchCrossrefDoi(doi) {
+  const body = await crossrefGet("https://api.crossref.org/works/" + encodeURIComponent(doi));
+  return body && body.message ? body.message : null;
+}
+async function searchCrossref(ref) {
+  const query = pastedTitle(ref).slice(0, 400);
+  if (titleTokens(query).size < 3) return null;
+  const params = new URLSearchParams({ "query.bibliographic": query, rows: "5" });
+  const families = ref.authors.map(family).filter(Boolean);
+  if (families[0]) params.set("query.author", families[0]);
+  const body = await crossrefGet("https://api.crossref.org/works?" + params.toString());
+  const items = (((body || {}).message || {}).items || []).filter((item) => item && typeof item === "object");
+  return chooseCrossrefHit(ref, items);
+}
+async function fetchOpenalexDoi(doi) {
+  const body = await openalexGet("https://api.openalex.org/works/https://doi.org/" + doi);
+  if (!body || body.error || !(body.id || body.display_name)) return null;
+  return body;
+}
+async function searchOpenalex(ref) {
+  const query = pastedTitle(ref).slice(0, 400);
+  if (titleTokens(query).size < 3) return null;
+  async function run(withYear) {
+    const params = new URLSearchParams({ search: query, "per-page": "5" });
+    if (withYear && /^\d{4}$/.test(ref.year)) params.set("filter", "publication_year:" + ref.year);
+    const body = await openalexGet("https://api.openalex.org/works?" + params.toString());
+    const results = ((body || {}).results || []).filter((item) => item && typeof item === "object");
+    return chooseOpenalexHit(ref, results);
+  }
+  const found = await run(true);
+  if (found || !/^\d{4}$/.test(ref.year)) return found;
+  return run(false);
+}
+async function enrichOne(ref) {
+  const hadDoi = Boolean(ref.doi);
+  let crossrefMsg = null;
+  let openalexWork = null;
+  try {
+    if (ref.doi) {
+      [crossrefMsg, openalexWork] = await Promise.all([
+        fetchCrossrefDoi(ref.doi),
+        fetchOpenalexDoi(ref.doi),
+      ]);
+    }
+    if (!crossrefMsg && !hadDoi) crossrefMsg = await searchCrossref(ref);
+    if (!openalexWork) {
+      const doi = normalizeDoi((crossrefMsg || {}).DOI) || "";
+      if (doi) openalexWork = await fetchOpenalexDoi(doi);
+      else if (!hadDoi) openalexWork = await searchOpenalex(ref);
+    }
+  } catch (err) {
+    ref.warning = (ref.warning ? ref.warning + " " : "") + "Web lookup failed. The pasted text was kept.";
+    return;
+  }
+  if (crossrefMsg) {
+    applyCrossref(ref, crossrefMsg);
+    if (openalexWork) applyOpenalex(ref, openalexWork, false);
+    return;
+  }
+  if (openalexWork && (hadDoi || acceptWebHit(
+    ref,
+    collapse(openalexWork.display_name || ""),
+    openalexWork.publication_year ? String(openalexWork.publication_year) : "",
+    openalexPeople(openalexWork).map((person) => person.name),
+  ))) {
+    applyOpenalex(ref, openalexWork, true);
+    return;
+  }
+  markUnmatched(ref, hadDoi);
+}
+async function enrichAll(refs, onProgress) {
+  const queue = refs.slice();
+  let done = 0;
+  async function worker() {
+    while (queue.length) {
+      const ref = queue.shift();
+      await enrichOne(ref);
+      done += 1;
+      onProgress(done, refs.length);
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
+}
+function downloadText(filename, text, type) {
+  const blob = new Blob([text], { type: type || "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+function escapeHtml(value) {
+  return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+function xmlEscape(value) {
+  return String(value || "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" }[ch]));
+}
+function xmlDecode(value) {
+  return String(value || "")
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&");
+}
+function headingKind(text) {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (!compact || compact.length > 140) return null;
+  const label = compact.replace(/^\d+(?:\.\d+)*\s+/, "").replace(/[:.\s]+$/g, "").toLowerCase();
+  if (label === "introduction" || (label.startsWith("introduction") && label.split(/\s+/).length <= 8)) return "introduction";
+  if (/^(materials and methods|material and methods|methodology|methods|experimental setup|experimental|research methodology)\b/.test(label)) return "methods";
+  if (/^(results?|discussion|conclusions?|references|bibliography|works cited|acknowledg)/.test(label)) return "stop";
+  return null;
+}
+function citationWindow(texts) {
+  let intro = -1;
+  let stop = texts.length;
+  for (let index = 0; index < texts.length; index += 1) {
+    const kind = headingKind(texts[index]);
+    if (kind === "introduction" && intro < 0) {
+      intro = index;
+      continue;
+    }
+    if (intro >= 0 && kind === "stop") {
+      stop = index;
+      break;
+    }
+  }
+  if (intro >= 0) return [intro, stop];
+  const refAt = texts.findIndex((text) => /^(references|bibliography|works cited)\b/i.test(text.trim()));
+  return [0, refAt >= 0 ? refAt : texts.length];
+}
+function matchScore(ref, paragraph) {
+  if (paragraph.replace(/\s+/g, " ").trim().length < 80) return 0;
+  const title = titleTokens(ref.title);
+  const para = titleTokens(paragraph);
+  if (title.size < 2) return 0;
+  let shared = 0;
+  title.forEach((token) => { if (para.has(token)) shared += 1; });
+  let score = shared / title.size;
+  const lower = paragraph.toLowerCase();
+  if (ref.authors.map(family).some((name) => name.length > 2 && lower.includes(name))) score += 0.15;
+  return score;
+}
+function assignPlacements(refs, texts) {
+  const window = citationWindow(texts);
+  const placed = [];
+  const unused = [];
+  refs.forEach((ref, refIndex) => {
+    let best = -1;
+    let bestScore = 0;
+    texts.forEach((text, index) => {
+      if (index < window[0] || index >= window[1] || headingKind(text)) return;
+      const score = matchScore(ref, text);
+      if (score > bestScore) {
+        bestScore = score;
+        best = index;
+      }
+    });
+    if (best >= 0 && bestScore >= 0.34) placed.push({ ref, refIndex, para: best, score: bestScore });
+    else unused.push(ref);
+  });
+  placed.sort((a, b) => a.para - b.para || a.refIndex - b.refIndex);
+  placed.forEach((item, index) => { item.number = index + 1; });
+  return { placed, unused, window };
+}
+function ieeeAuthor(name) {
+  if (!name.includes(",")) return name;
+  const familyName = name.split(",")[0].trim();
+  const givenName = name.split(",").slice(1).join(",").trim();
+  return givenName ? givenName + " " + familyName : familyName;
+}
+function joinAuthors(names) {
+  if (!names.length) return "Unknown";
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return names[0] + " and " + names[1];
+  return names.slice(0, -1).join(", ") + ", and " + names[names.length - 1];
+}
+function ieeeEntry(ref, number) {
+  const authors = joinAuthors(ref.authors.map(ieeeAuthor));
+  let line = "[" + number + "] " + authors + ', "' + (ref.title || "Untitled") + ',"';
+  if (ref.journal) line += " " + ref.journal + ",";
+  if (ref.volume) line += " vol. " + ref.volume + ",";
+  if (ref.issue) line += " no. " + ref.issue + ",";
+  if (ref.pageStart) line += " pp. " + ref.pageStart + (ref.pageEnd ? "-" + ref.pageEnd : "") + ",";
+  if (ref.year) line += " " + ref.year + ".";
+  if (ref.doi) line += " doi: " + ref.doi + ".";
+  return line.replace(/\s+/g, " ").replace(/,\s*\./g, ".").trim();
+}
+function uuid() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+}
+function ensureUuid(ref) {
+  if (!ref._uuid) ref._uuid = uuid();
+  return ref._uuid;
+}
+function cslAuthors(ref) {
+  return ref.authors.map((name) => {
+    if (!name.includes(",")) return { family: name };
+    return { family: name.split(",")[0].trim(), given: name.split(",").slice(1).join(",").trim() };
+  }).filter((person) => person.family);
+}
+function cslType(ref) {
+  if (ref.itemType === "BOOK") return "book";
+  if (ref.itemType === "CONF") return "paper-conference";
+  if (ref.itemType === "CHAP") return "chapter";
+  if (ref.itemType === "RPRT") return "report";
+  if (ref.itemType === "THES") return "thesis";
+  return "article-journal";
+}
+function referenceYear(ref) {
+  if (/^\d{4}$/.test(ref.year || "")) return ref.year;
+  const fromRaw = lastYear(ref.raw || "");
+  return /^\d{4}$/.test(fromRaw) ? fromRaw : "";
+}
+function cslItem(ref, id) {
+  const item = { id, type: cslType(ref), title: ref.title || "Untitled" };
+  const authors = cslAuthors(ref);
+  if (authors.length) item.author = authors;
+  if (ref.journal) item["container-title"] = ref.journal;
+  if (ref.volume) item.volume = String(ref.volume);
+  if (ref.issue) item.issue = String(ref.issue);
+  if (ref.pageStart) item.page = ref.pageEnd ? ref.pageStart + "-" + ref.pageEnd : String(ref.pageStart);
+  const year = referenceYear(ref);
+  if (year) item.issued = { "date-parts": [[Number(year)]] };
+  if (ref.doi) item.DOI = ref.doi;
+  if (ref.url) item.URL = ref.url;
+  if (ref.publisher) item.publisher = ref.publisher;
+  if (ref.issn) item.ISSN = ref.issn;
+  return item;
+}
+function personParts(name) {
+  if (!String(name || "").includes(",")) return { family: String(name || "").trim(), given: "" };
+  return { family: name.split(",")[0].trim(), given: name.split(",").slice(1).join(",").trim() };
+}
+function givenInitials(given) {
+  return String(given || "").split(/\s+/).filter(Boolean).map((part) => {
+    const letter = part.replace(/\./g, "");
+    return letter ? letter[0].toUpperCase() + "." : "";
+  }).filter(Boolean).join(" ");
+}
+function familyOf(name) {
+  return personParts(name).family || "Unknown";
+}
+function citeAuthors(ref, style) {
+  const families = ref.authors.map(familyOf);
+  if (!families.length) return "Unknown";
+  if (families.length === 1) return families[0];
+  const pair = style === "apa" ? " & " : " and ";
+  if (families.length === 2) return families[0] + pair + families[1];
+  return families[0] + " et al.";
+}
+function inTextCitation(style, items) {
+  if (style === "ieee" || style === "vancouver") return items.map((item) => "[" + item.number + "]").join(", ");
+  const bits = items.map((item) => {
+    const year = referenceYear(item.ref) || "n.d.";
+    return style === "chicago" ? citeAuthors(item.ref, style) + " " + year : citeAuthors(item.ref, style) + ", " + year;
+  });
+  return "(" + bits.join("; ") + ")";
+}
+function bibAuthors(ref, style) {
+  const people = ref.authors.map((name) => ({ ...personParts(name), initials: givenInitials(personParts(name).given) }));
+  if (!people.length) return "Unknown";
+  if (style === "vancouver") {
+    return people.map((person) => person.family + (person.initials ? " " + person.initials.replace(/\.\s*/g, "").replace(/\./g, "") : "")).join(", ");
+  }
+  if (style === "chicago") {
+    return people.map((person, index) => {
+      const given = person.given || person.initials;
+      if (index === 0) return given ? person.family + ", " + given : person.family;
+      return given ? given + " " + person.family : person.family;
+    }).reduce((text, name, index, all) => text + (index === all.length - 1 ? ", and " : ", ") + name);
+  }
+  const rendered = people.map((person) => person.initials ? person.family + ", " + person.initials : person.family);
+  if (rendered.length === 1) return rendered[0];
+  const joiner = style === "apa" ? ", & " : style === "harvard" ? " and " : ", and ";
+  if (rendered.length === 2) return style === "apa" ? rendered[0] + ", & " + rendered[1] : rendered[0] + joiner + rendered[1];
+  return rendered.slice(0, -1).join(", ") + joiner + rendered[rendered.length - 1];
+}
+function pagesOf(ref) {
+  if (!ref.pageStart) return "";
+  return ref.pageEnd ? ref.pageStart + "–" + ref.pageEnd : String(ref.pageStart);
+}
+function bibliographyEntry(style, ref, number) {
+  const year = referenceYear(ref) || "n.d.";
+  const title = ref.title || "Untitled";
+  const journal = ref.journal || "";
+  const pages = pagesOf(ref);
+  const doi = ref.doi ? "https://doi.org/" + ref.doi : "";
+  if (style === "apa") {
+    let line = bibAuthors(ref, style) + " (" + year + "). " + title + ".";
+    if (journal) line += " " + journal;
+    if (ref.volume) line += ", " + ref.volume;
+    if (ref.issue) line += "(" + ref.issue + ")";
+    if (pages) line += ", " + pages;
+    line += ".";
+    if (doi) line += " " + doi;
+    return line.replace(/\s+/g, " ").trim();
+  }
+  if (style === "chicago") {
+    let line = bibAuthors(ref, style) + ". " + year + ". \"" + title + ".\"";
+    if (journal) line += " " + journal;
+    if (ref.volume) line += " " + ref.volume;
+    if (ref.issue) line += ", no. " + ref.issue;
+    if (pages) line += ": " + pages;
+    line += ".";
+    if (doi) line += " " + doi;
+    return line.replace(/\s+/g, " ").trim();
+  }
+  if (style === "harvard") {
+    let line = bibAuthors(ref, style) + " (" + year + ") '" + title + "'";
+    if (journal) line += ", " + journal;
+    if (ref.volume) line += ", " + ref.volume;
+    if (ref.issue) line += "(" + ref.issue + ")";
+    if (pages) line += ", pp. " + pages.replace("–", "-");
+    line += ".";
+    if (ref.doi) line += " doi: " + ref.doi + ".";
+    return line.replace(/\s+/g, " ").trim();
+  }
+  if (style === "vancouver") {
+    let line = number + ". " + bibAuthors(ref, style) + ". " + title + ".";
+    if (journal) line += " " + journal + ".";
+    line += " " + year;
+    if (ref.volume) line += ";" + ref.volume;
+    if (ref.issue) line += "(" + ref.issue + ")";
+    if (pages) line += ":" + pages.replace("–", "-");
+    line += ".";
+    if (ref.doi) line += " doi: " + ref.doi + ".";
+    return line.replace(/\s+/g, " ").trim();
+  }
+  return ieeeEntry(ref, number);
+}
+function instrRuns(instruction) {
+  let xml = "";
+  for (let index = 0; index < instruction.length; index += 180) {
+    xml += '<w:r><w:instrText xml:space="preserve">' + xmlEscape(instruction.slice(index, index + 180)) + "</w:instrText></w:r>";
+  }
+  return xml;
+}
+function mendeleyField(instruction, shownXml) {
+  return '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    + instrRuns(instruction)
+    + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    + shownXml
+    + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+}
+function citationCluster(items, style) {
+  const shown = inTextCitation(style || "ieee", items);
+  const citationItems = items.map((item) => {
+    const id = ensureUuid(item.ref);
+    return {
+      id,
+      itemData: cslItem(item.ref, id),
+      uris: ["http://www.mendeley.com/documents/?uuid=" + id],
+    };
+  });
+  const payload = {
+    schema: "https://github.com/citation-style-language/schema/raw/master/csl-citation.json",
+    citationID: uuid().replace(/-/g, "").slice(0, 12),
+    citationItems,
+    mendeley: {
+      formattedCitation: shown,
+      plainTextFormattedCitation: shown,
+      previouslyFormattedCitation: shown,
+    },
+    properties: { noteIndex: 0 },
+  };
+  return {
+    field: mendeleyField(
+      " ADDIN Mendeley.Bibliography.Citation CSL_CITATION " + JSON.stringify(payload) + " ",
+      '<w:r><w:t xml:space="preserve">' + xmlEscape(shown) + "</w:t></w:r>",
+    ),
+    ids: citationItems.map((item) => item.id),
+  };
+}
+function bibliographyField(placed, style) {
+  const shown = placed.map((item) => '<w:r><w:t xml:space="preserve">' + xmlEscape(bibliographyEntry(style || "ieee", item.ref, item.number)) + "</w:t></w:r><w:r><w:br/></w:r>").join("");
+  return "<w:p>" + mendeleyField(" ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY ", shown) + "</w:p>";
+}
+function injectCitation(paragraphXml, fieldXml) {
+  let xml = paragraphXml;
+  let trailing = "";
+  const matches = [...xml.matchAll(/<w:t(\s[^>]*)?>([^<]*)<\/w:t>/g)];
+  if (matches.length) {
+    const last = matches[matches.length - 1];
+    const text = xmlDecode(last[2]);
+    const punct = text.match(/([.!?])(["”']?)\s*$/);
+    if (punct) {
+      const replaced = "<w:t" + (last[1] || "") + ">" + xmlEscape(text.slice(0, text.length - punct[0].length)) + "</w:t>";
+      const at = xml.lastIndexOf(last[0]);
+      xml = xml.slice(0, at) + replaced + xml.slice(at + last[0].length);
+      trailing = punct[1] + (punct[2] || "");
+    }
+  }
+  const tail = trailing ? '<w:r><w:t xml:space="preserve">' + xmlEscape(" " + trailing) + "</w:t></w:r>" : "";
+  return xml.replace(/<\/w:p>\s*$/, " " + fieldXml + tail + "</w:p>");
+}
+function wordParagraph(text) {
+  return '<w:p><w:r><w:t xml:space="preserve">' + xmlEscape(text) + "</w:t></w:r></w:p>";
+}
+function readWordParagraphs(xml) {
+  const paras = [];
+  const re = /<w:p[\s>][\s\S]*?<\/w:p>/g;
+  let match;
+  while ((match = re.exec(xml))) {
+    const texts = [...match[0].matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((item) => xmlDecode(item[1]));
+    paras.push({ start: match.index, end: re.lastIndex, xml: match[0], text: texts.join("") });
+  }
+  return paras;
+}
+function stitchDocumentXml(xml, placed, style) {
+  const paras = readWordParagraphs(xml);
+  const byPara = new Map();
+  placed.forEach((item) => {
+    if (!byPara.has(item.para)) byPara.set(item.para, []);
+    byPara.get(item.para).push(item);
+  });
+  const refHeading = paras.findIndex((para) => /^(references|bibliography|works cited)\b/i.test(para.text.trim()));
+  const pieces = [];
+  let cursor = 0;
+  paras.forEach((para, index) => {
+    pieces.push(xml.slice(cursor, para.start));
+    let chunk = para.xml;
+    const cluster = byPara.get(index);
+    if (cluster && cluster.length) chunk = injectCitation(chunk, citationCluster(cluster, style).field);
+    pieces.push(chunk);
+    if (index === refHeading) pieces.push(bibliographyField(placed, style));
+    cursor = para.end;
+  });
+  pieces.push(xml.slice(cursor));
+  let out = pieces.join("");
+  if (refHeading < 0 && placed.length) {
+    const block = wordParagraph("References") + bibliographyField(placed, style);
+    if (out.includes("</w:body>")) out = out.replace("</w:body>", block + "</w:body>");
+    else out += block;
+  }
+  return out;
+}
+function crc32(bytes) {
+  let crc = -1;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc ^= bytes[i];
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (~crc) >>> 0;
+}
+async function unzip(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65536); i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("That file is not a Word document.");
+  const count = view.getUint16(eocd + 10, true);
+  let pos = view.getUint32(eocd + 16, true);
+  const files = new Map();
+  for (let n = 0; n < count; n += 1) {
+    if (view.getUint32(pos, true) !== 0x02014b50) throw new Error("That file is not a Word document.");
+    const method = view.getUint16(pos + 10, true);
+    const compSize = view.getUint32(pos + 20, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOff = view.getUint32(pos + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+    const localNameLen = view.getUint16(localOff + 26, true);
+    const localExtraLen = view.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + localNameLen + localExtraLen;
+    const compressed = bytes.subarray(dataStart, dataStart + compSize);
+    let data = compressed;
+    if (method === 8) {
+      data = new Uint8Array(await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    } else if (method !== 0) {
+      throw new Error("This Word file uses a compression method the plugin cannot read.");
+    }
+    files.set(name, data);
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return files;
+}
+function zipStore(files) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  const encoder = new TextEncoder();
+  files.forEach((data, name) => {
+    const nameBytes = encoder.encode(name);
+    const crc = crc32(data);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const view = new DataView(local.buffer);
+    view.setUint32(0, 0x04034b50, true);
+    view.setUint16(4, 20, true);
+    view.setUint16(8, 0, true);
+    view.setUint32(14, crc, true);
+    view.setUint32(18, data.length, true);
+    view.setUint32(22, data.length, true);
+    view.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    parts.push(local, data);
+    const cen = new Uint8Array(46 + nameBytes.length);
+    const cenView = new DataView(cen.buffer);
+    cenView.setUint32(0, 0x02014b50, true);
+    cenView.setUint16(4, 20, true);
+    cenView.setUint16(6, 20, true);
+    cenView.setUint32(16, crc, true);
+    cenView.setUint32(20, data.length, true);
+    cenView.setUint32(24, data.length, true);
+    cenView.setUint16(28, nameBytes.length, true);
+    cenView.setUint32(42, offset, true);
+    cen.set(nameBytes, 46);
+    central.push(cen);
+    offset += local.length + data.length;
+  });
+  const centralStart = offset;
+  let centralSize = 0;
+  central.forEach((part) => { centralSize += part.length; });
+  const eocd = new Uint8Array(22);
+  const eocdView = new DataView(eocd.buffer);
+  eocdView.setUint32(0, 0x06054b50, true);
+  eocdView.setUint16(8, files.size, true);
+  eocdView.setUint16(10, files.size, true);
+  eocdView.setUint32(12, centralSize, true);
+  eocdView.setUint32(16, centralStart, true);
+  const blobParts = parts.concat(central, [eocd]);
+  return new Blob(blobParts, { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+async function stitchDocx(buffer, refs, style) {
+  const files = await unzip(buffer);
+  const documentBytes = files.get("word/document.xml");
+  if (!documentBytes) throw new Error("That Word file has no document body.");
+  const xml = new TextDecoder().decode(documentBytes);
+  const paras = readWordParagraphs(xml);
+  const { placed, unused } = assignPlacements(refs, paras.map((para) => para.text));
+  if (!placed.length) {
+    throw new Error("No paragraph in the citation sections matched these references. The file was not changed.");
+  }
+  const next = stitchDocumentXml(xml, placed, style || "ieee");
+  files.set("word/document.xml", new TextEncoder().encode(next));
+  return { blob: zipStore(files), placed, unused };
+}
+
+if (typeof document !== "undefined") {
+  const status = document.getElementById("status");
+  const out = document.getElementById("out");
+  document.getElementById("go").addEventListener("click", async () => {
+    status.className = "error";
+    status.textContent = "";
+    out.innerHTML = "";
+    let folder = "";
+    let refs = [];
+    try {
+      folder = cleanFolderName(document.getElementById("folder").value);
+      refs = parseReferenceList(document.getElementById("refs").value);
+    } catch (err) {
+      status.textContent = err.message || "The reference list could not be read.";
+      return;
+    }
+    const button = document.getElementById("go");
+    button.disabled = true;
+    status.className = "muted";
+    status.textContent = "Looking up 0 of " + refs.length + "…";
+    try {
+      await enrichAll(refs, (done, total) => {
+        status.textContent = "Looking up " + done + " of " + total + "…";
+      });
+    } finally {
+      button.disabled = false;
+    }
+    const filename = risFilename(folder);
+    const ris = renderRis(refs, folder);
+    const enriched = refs.filter((ref) => ref.lookup).length;
+    status.className = "muted";
+    status.textContent = enriched + " of " + refs.length + " matched. The file " + filename + " is downloading.";
+    downloadText(filename, ris, "application/x-research-info-systems;charset=utf-8");
+    const steps = [
+      "In Mendeley Desktop, right-click the left panel and choose Create Folder. Name it exactly: " + folder,
+      'Click the folder "' + folder + '" once so it stays highlighted. Leave All Documents unselected.',
+      "Open the File menu and click Add Files. Choose the downloaded file " + filename + ".",
+      'The references are filed in "' + folder + '". Then click File and Synchronize Library, or press F5.',
+      "In Word, open the References tab and click Refresh in the Mendeley group. Insert Citation can then find them.",
+    ];
+    const rows = refs.map((ref) => {
+      const authors = ref.authors.map((name, index) => {
+        const orcid = ref.orcids[index] ? "<span class=\"small\">" + escapeHtml(ref.orcids[index]) + "</span>" : "";
+        return "<div>" + escapeHtml(name) + orcid + "</div>";
+      }).join("") || "—";
+      return "<tr><td>" + ref.index + "</td><td>" + escapeHtml(ref.year || "—") + "</td><td>" + authors +
+        "</td><td>" + escapeHtml(ref.title) +
+        (ref.journal ? "<div class=\"small\">" + escapeHtml(ref.journal) + "</div>" : "") +
+        (ref.warning ? "<div class=\"warn\">" + escapeHtml(ref.warning) + "</div>" : "") +
+        "</td><td>" + escapeHtml(ref.doi || "—") + "</td><td>" + escapeHtml(ref.lookup || "Pasted only") + "</td></tr>";
+    }).join("");
+    out.innerHTML = "<section class=\"card\"><h2>" + refs.length + " references for “" + escapeHtml(folder) + "”</h2>" +
+      "<p class=\"muted\">ORCID numbers are stored in the Mendeley notes field.</p>" +
+      "<button id=\"again\" type=\"button\" class=\"secondary\">Download " + escapeHtml(filename) + " again</button>" +
+      "<ol>" + steps.map((step) => "<li>" + escapeHtml(step) + "</li>").join("") + "</ol></section>" +
+      "<section class=\"card\"><h2>What will be imported</h2><div style=\"overflow-x:auto\"><table><thead><tr>" +
+      "<th>#</th><th>Year</th><th>Authors</th><th>Title</th><th>DOI</th><th>Web</th></tr></thead><tbody>" +
+      rows + "</tbody></table></div></section>";
+    document.getElementById("again").addEventListener("click", () => downloadText(filename, ris, "application/x-research-info-systems;charset=utf-8"));
+    window.__mendeleyRefs = refs;
+    window.__mendeleyFolder = folder;
+    window.__mendeleyPaste = document.getElementById("refs").value;
+  });
+
+  document.getElementById("place").addEventListener("click", async () => {
+    const wordStatus = document.getElementById("word-status");
+    wordStatus.className = "error";
+    wordStatus.textContent = "";
+    const file = document.getElementById("docx").files && document.getElementById("docx").files[0];
+    if (!file) {
+      wordStatus.textContent = "Choose the Word manuscript first.";
+      return;
+    }
+    let folder = "";
+    let refs = [];
+    try {
+      folder = cleanFolderName(document.getElementById("folder").value);
+      const paste = document.getElementById("refs").value;
+      if (window.__mendeleyRefs && window.__mendeleyFolder === folder && window.__mendeleyPaste === paste) refs = window.__mendeleyRefs;
+      else refs = parseReferenceList(paste);
+    } catch (err) {
+      wordStatus.textContent = err.message || "Paste the references and folder name first.";
+      return;
+    }
+    const button = document.getElementById("place");
+    button.disabled = true;
+    wordStatus.className = "muted";
+    wordStatus.textContent = "Placing citations…";
+    try {
+      const style = (document.getElementById("style") && document.getElementById("style").value) || "ieee";
+      const result = await stitchDocx(await file.arrayBuffer(), refs, style);
+      const stem = file.name.replace(/\.docx$/i, "");
+      const filename = stem + "-with-" + risFilename(folder).replace(/\.ris$/, "") + ".docx";
+      const url = URL.createObjectURL(result.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      const lines = result.placed.map((item) => inTextCitation(style, [item]) + " " + (item.ref.title || "Untitled"));
+      const missed = result.unused.map((ref) => ref.title || "Untitled");
+      wordStatus.className = "muted";
+      wordStatus.textContent = "Downloaded " + filename + ". " + result.placed.length + " citations were placed. " + result.unused.length + " references had no matching paragraph.";
+      const note = document.createElement("div");
+      note.className = "card";
+      note.innerHTML = "<h2>Citations placed for folder “" + escapeHtml(folder) + "”</h2>" +
+        "<p class=\"muted\">Style: " + escapeHtml(style) + ". In Word, set the Mendeley Style box to the same style and click Refresh. The citation fields already contain the author, year, and journal, so Mendeley can keep or switch the style. Insert Citation adds another linked reference. Delete a citation in the sentence and click Refresh to remove it from the list.</p>" +
+        "<p>" + lines.map((line) => escapeHtml(line)).join("<br>") + "</p>" +
+        (missed.length ? "<p class=\"small\">Not placed: " + missed.map((title) => escapeHtml(title)).join("; ") + "</p>" : "");
+      out.appendChild(note);
+    } catch (err) {
+      wordStatus.className = "error";
+      wordStatus.textContent = err.message || "The Word file could not be updated.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+</script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { BookOpen, GitCompare } from 'lucide-react';
+import { BookOpen, FolderInput, GitCompare } from 'lucide-react';
 import { isCitationAdmin, useAuthStore } from '@/store/authStore';
 
 export default function HomePage() {
@@ -41,6 +41,23 @@ export default function HomePage() {
           <p className="text-earth-400 text-sm mt-6">Open Article Review / Comparison →</p>
         </Link>
       </div>
+      <Link
+        to="/mendeley"
+        className="panel p-6 mt-6 hover:border-earth-500 transition-colors flex gap-4 items-start"
+      >
+        <FolderInput className="w-8 h-8 text-earth-400 shrink-0" />
+        <div>
+          <h3 className="text-xl font-semibold">Mendeley folder file</h3>
+          <p className="text-gray-400 mt-2 leading-relaxed">
+            Paste a reference list and a folder name. Titles, author names, DOIs, and ORCIDs are
+            filled from Crossref and OpenAlex, then the file lands in the Mendeley folder you named.
+          </p>
+          <p className="text-earth-400 text-sm mt-4">Open Mendeley import →</p>
+          <p className="text-gray-500 text-sm mt-2">
+            Or download the plugin zip from that page and upload it under Admin, then Plugins.
+          </p>
+        </div>
+      </Link>
     </div>
   );
 }
