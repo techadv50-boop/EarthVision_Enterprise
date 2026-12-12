@@ -76,7 +76,7 @@
   <div class="card">
     <h2>Place these references in a Word file</h2>
     <p class="muted">Upload the manuscript. Citations are added from the Introduction through Materials and Methods, where a paragraph matches a reference. The download is a new Word file with IEEE numbers and a reference list.</p>
-    <p class="warn">The Mendeley tab will not add, delete, or refresh these citations the way it does after Insert Citation. Mendeley only controls citations that store the hidden ID of a record already in your library, and that ID is created when Mendeley inserts the citation. You can still use Insert Citation in this same file for other references. Those stay live. The placed ones stay as text.</p>
+    <p class="muted">Each citation is a Mendeley field, and the reference list is the Mendeley bibliography field. With the Mendeley tab on, Refresh rebuilds the reference list from the citations in the text. Insert Citation can add another one. To remove one, delete that citation in the sentence and click Refresh.</p>
     <label for="docx">Word manuscript (.docx)</label>
     <input id="docx" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
     <p id="word-status" class="error"></p>
@@ -757,20 +757,110 @@ function ieeeEntry(ref, number) {
   if (ref.doi) line += " doi: " + ref.doi + ".";
   return line.replace(/\s+/g, " ").replace(/,\s*\./g, ".").trim();
 }
-function injectCitation(paragraphXml, mark) {
-  const matches = [...paragraphXml.matchAll(/<w:t(\s[^>]*)?>([^<]*)<\/w:t>/g)];
-  if (!matches.length) {
-    return paragraphXml.replace(/<\/w:p>\s*$/, '<w:r><w:t xml:space="preserve">' + xmlEscape(mark) + "</w:t></w:r></w:p>");
+function uuid() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+}
+function ensureUuid(ref) {
+  if (!ref._uuid) ref._uuid = uuid();
+  return ref._uuid;
+}
+function cslAuthors(ref) {
+  return ref.authors.map((name) => {
+    if (!name.includes(",")) return { family: name };
+    return { family: name.split(",")[0].trim(), given: name.split(",").slice(1).join(",").trim() };
+  }).filter((person) => person.family);
+}
+function cslType(ref) {
+  if (ref.itemType === "BOOK") return "book";
+  if (ref.itemType === "CONF") return "paper-conference";
+  if (ref.itemType === "CHAP") return "chapter";
+  if (ref.itemType === "RPRT") return "report";
+  if (ref.itemType === "THES") return "thesis";
+  return "article-journal";
+}
+function cslItem(ref, id) {
+  const item = { id, type: cslType(ref), title: ref.title || "Untitled" };
+  const authors = cslAuthors(ref);
+  if (authors.length) item.author = authors;
+  if (ref.journal) item["container-title"] = ref.journal;
+  if (ref.volume) item.volume = String(ref.volume);
+  if (ref.issue) item.issue = String(ref.issue);
+  if (ref.pageStart) item.page = ref.pageEnd ? ref.pageStart + "-" + ref.pageEnd : String(ref.pageStart);
+  if (/^\d{4}$/.test(ref.year || "")) item.issued = { "date-parts": [[Number(ref.year)]] };
+  if (ref.doi) item.DOI = ref.doi;
+  if (ref.url) item.URL = ref.url;
+  if (ref.publisher) item.publisher = ref.publisher;
+  if (ref.issn) item.ISSN = ref.issn;
+  return item;
+}
+function instrRuns(instruction) {
+  let xml = "";
+  for (let index = 0; index < instruction.length; index += 180) {
+    xml += '<w:r><w:instrText xml:space="preserve">' + xmlEscape(instruction.slice(index, index + 180)) + "</w:instrText></w:r>";
   }
-  const last = matches[matches.length - 1];
-  let text = xmlDecode(last[2]);
-  const trimmed = text.replace(/\s+$/g, "");
-  const punct = trimmed.match(/([.!?])(["”']?)$/);
-  if (punct) text = trimmed.slice(0, trimmed.length - punct[0].length) + mark + punct[0];
-  else text += mark;
-  const replaced = '<w:t' + (last[1] || "") + ">" + xmlEscape(text) + "</w:t>";
-  const at = paragraphXml.lastIndexOf(last[0]);
-  return paragraphXml.slice(0, at) + replaced + paragraphXml.slice(at + last[0].length);
+  return xml;
+}
+function mendeleyField(instruction, shownXml) {
+  return '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    + instrRuns(instruction)
+    + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    + shownXml
+    + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+}
+function citationCluster(items) {
+  const shown = items.map((item) => "[" + item.number + "]").join(", ");
+  const citationItems = items.map((item) => {
+    const id = ensureUuid(item.ref);
+    return {
+      id,
+      itemData: cslItem(item.ref, id),
+      uris: ["http://www.mendeley.com/documents/?uuid=" + id],
+    };
+  });
+  const payload = {
+    schema: "https://github.com/citation-style-language/schema/raw/master/csl-citation.json",
+    citationID: uuid().replace(/-/g, "").slice(0, 12),
+    citationItems,
+    mendeley: {
+      formattedCitation: shown,
+      plainTextFormattedCitation: shown,
+      previouslyFormattedCitation: shown,
+    },
+    properties: { noteIndex: 0 },
+  };
+  return {
+    field: mendeleyField(
+      " ADDIN Mendeley.Bibliography.Citation CSL_CITATION " + JSON.stringify(payload) + " ",
+      '<w:r><w:t xml:space="preserve">' + xmlEscape(shown) + "</w:t></w:r>",
+    ),
+    ids: citationItems.map((item) => item.id),
+  };
+}
+function bibliographyField(placed) {
+  const shown = placed.map((item) => '<w:r><w:t xml:space="preserve">' + xmlEscape(ieeeEntry(item.ref, item.number)) + "</w:t></w:r><w:r><w:br/></w:r>").join("");
+  return "<w:p>" + mendeleyField(" ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY ", shown) + "</w:p>";
+}
+function injectCitation(paragraphXml, fieldXml) {
+  let xml = paragraphXml;
+  let trailing = "";
+  const matches = [...xml.matchAll(/<w:t(\s[^>]*)?>([^<]*)<\/w:t>/g)];
+  if (matches.length) {
+    const last = matches[matches.length - 1];
+    const text = xmlDecode(last[2]);
+    const punct = text.match(/([.!?])(["”']?)\s*$/);
+    if (punct) {
+      const replaced = "<w:t" + (last[1] || "") + ">" + xmlEscape(text.slice(0, text.length - punct[0].length)) + "</w:t>";
+      const at = xml.lastIndexOf(last[0]);
+      xml = xml.slice(0, at) + replaced + xml.slice(at + last[0].length);
+      trailing = punct[1] + (punct[2] || "");
+    }
+  }
+  const tail = trailing ? '<w:r><w:t xml:space="preserve">' + xmlEscape(" " + trailing) + "</w:t></w:r>" : "";
+  return xml.replace(/<\/w:p>\s*$/, " " + fieldXml + tail + "</w:p>");
 }
 function wordParagraph(text) {
   return '<w:p><w:r><w:t xml:space="preserve">' + xmlEscape(text) + "</w:t></w:r></w:p>";
@@ -790,7 +880,7 @@ function stitchDocumentXml(xml, placed) {
   const byPara = new Map();
   placed.forEach((item) => {
     if (!byPara.has(item.para)) byPara.set(item.para, []);
-    byPara.get(item.para).push(item.number);
+    byPara.get(item.para).push(item);
   });
   const refHeading = paras.findIndex((para) => /^(references|bibliography|works cited)\b/i.test(para.text.trim()));
   const pieces = [];
@@ -798,18 +888,16 @@ function stitchDocumentXml(xml, placed) {
   paras.forEach((para, index) => {
     pieces.push(xml.slice(cursor, para.start));
     let chunk = para.xml;
-    const nums = byPara.get(index);
-    if (nums && nums.length) chunk = injectCitation(chunk, " [" + nums.join("], [") + "]");
+    const cluster = byPara.get(index);
+    if (cluster && cluster.length) chunk = injectCitation(chunk, citationCluster(cluster).field);
     pieces.push(chunk);
-    if (index === refHeading) {
-      placed.forEach((item) => pieces.push(wordParagraph(ieeeEntry(item.ref, item.number))));
-    }
+    if (index === refHeading) pieces.push(bibliographyField(placed));
     cursor = para.end;
   });
   pieces.push(xml.slice(cursor));
   let out = pieces.join("");
   if (refHeading < 0 && placed.length) {
-    const block = wordParagraph("References") + placed.map((item) => wordParagraph(ieeeEntry(item.ref, item.number))).join("");
+    const block = wordParagraph("References") + bibliographyField(placed);
     if (out.includes("</w:body>")) out = out.replace("</w:body>", block + "</w:body>");
     else out += block;
   }
@@ -1026,7 +1114,7 @@ if (typeof document !== "undefined") {
       const note = document.createElement("div");
       note.className = "card";
       note.innerHTML = "<h2>Citations placed for folder “" + escapeHtml(folder) + "”</h2>" +
-        "<p class=\"warn\">These are ordinary IEEE text. With the Mendeley tab on, Insert Citation and Insert Bibliography still work for references you insert yourself. They do not edit the citations this plugin wrote, and Refresh will not update them.</p>" +
+        "<p class=\"muted\">Open the file in Word with the Mendeley tab on, then click Refresh. That rebuilds the reference list from the citations in the text. Insert Citation adds another linked reference. Delete a citation in the sentence and click Refresh to remove it from the list.</p>" +
         "<p>" + lines.map((line) => escapeHtml(line)).join("<br>") + "</p>" +
         (missed.length ? "<p class=\"small\">Not placed: " + missed.map((title) => escapeHtml(title)).join("; ") + "</p>" : "");
       out.appendChild(note);
