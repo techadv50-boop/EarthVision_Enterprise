@@ -19,6 +19,9 @@ public class LinkApp : Application
         {
             desktop.MainWindow = Program.Mode switch
             {
+                AppMode.Setup => new SetupWindow(),
+                AppMode.Desk => new EmployeeDeskWindow(),
+                AppMode.Watch => new WatchWindow(),
                 AppMode.Host => new HostWindow(),
                 AppMode.View => new ViewerWindow(),
                 _ => new ChooserWindow()

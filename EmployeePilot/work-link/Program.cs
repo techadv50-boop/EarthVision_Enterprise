@@ -11,12 +11,27 @@ public static class Program
     {
         try
         {
+            if (Has(args, "--guard"))
+            {
+                GuardApp.Run();
+                return;
+            }
+            if (Has(args, "--setup") && !IsAdmin())
+            {
+                Relaunch("--setup");
+                return;
+            }
             if (Has(args, "--host") && !IsAdmin())
             {
                 Relaunch("--host");
                 return;
             }
-            Mode = Has(args, "--host") ? AppMode.Host : Has(args, "--view") ? AppMode.View : AppMode.Choose;
+            Mode = Has(args, "--setup") ? AppMode.Setup
+                : Has(args, "--desk") ? AppMode.Desk
+                : Has(args, "--watch") ? AppMode.Watch
+                : Has(args, "--host") ? AppMode.Host
+                : Has(args, "--view") ? AppMode.View
+                : AppMode.Choose;
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)
@@ -92,5 +107,8 @@ public enum AppMode
 {
     Choose,
     Host,
-    View
+    View,
+    Setup,
+    Desk,
+    Watch
 }

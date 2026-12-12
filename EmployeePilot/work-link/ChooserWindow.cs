@@ -21,23 +21,23 @@ public class ChooserWindow : Window
 
     private Control Build()
     {
-        var host = new Button { Content = "This is my computer", MinHeight = 52, FontSize = 18, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var view = new Button { Content = "I am the employee", MinHeight = 52, FontSize = 18, HorizontalAlignment = HorizontalAlignment.Stretch };
-        host.Click += (_, _) => Open(AppMode.Host);
-        view.Click += (_, _) => Open(AppMode.View);
+        var setup = new Button { Content = "Set up this employee computer", MinHeight = 52, FontSize = 18, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var watch = new Button { Content = "Watch the employee", MinHeight = 52, FontSize = 18, HorizontalAlignment = HorizontalAlignment.Stretch };
+        setup.Click += (_, _) => Open(AppMode.Setup);
+        watch.Click += (_, _) => Open(AppMode.Watch);
         var page = new StackPanel { Margin = new Avalonia.Thickness(28), Spacing = 14 };
         page.Children.Add(new TextBlock { Text = "WorkLink", FontSize = 28, FontWeight = FontWeight.SemiBold });
         page.Children.Add(new TextBlock
         {
-            Text = "The employee works on this computer through a small picture, so a slow connection stays usable. The timer runs on both screens only while the employee is connected. If the connection drops, both screens alarm. The employee cannot turn that alarm off.",
+            Text = "The employee works on their own computer. You choose Word, Excel, PDF, Chrome, Mendeley, or any other program. Those programs run only while your screen is connected. If the connection drops, they stop. The employee cannot close the monitor or delete it. Only your password ends the session. The timer counts only while the connection is up.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16
         });
-        page.Children.Add(host);
-        page.Children.Add(view);
+        page.Children.Add(setup);
+        page.Children.Add(watch);
         page.Children.Add(new TextBlock
         {
-            Text = "Open this program on your computer and choose This is my computer. The employee opens the same program and chooses I am the employee. Do not use Remote Desktop for this session.",
+            Text = "On the employee computer, choose Set up this employee computer and approve the administrator prompt. On your computer, choose Watch the employee. Tailscale must be connected on both. The employee account must not be an administrator.",
             TextWrapping = TextWrapping.Wrap,
             FontSize = 16
         });
@@ -46,9 +46,9 @@ public class ChooserWindow : Window
 
     private void Open(AppMode mode)
     {
-        if (mode == AppMode.Host && !Program.IsAdmin())
+        if (mode == AppMode.Setup && !Program.IsAdmin())
         {
-            Program.Relaunch("--host");
+            Program.Relaunch("--setup");
             Close();
             return;
         }
@@ -56,7 +56,7 @@ public class ChooserWindow : Window
         {
             return;
         }
-        Window next = mode == AppMode.Host ? new HostWindow() : new ViewerWindow();
+        Window next = mode == AppMode.Setup ? new SetupWindow() : new WatchWindow();
         desktop.MainWindow = next;
         next.Show();
         Close();
