@@ -42,13 +42,13 @@ public static class Installer
 
     public static void RunTask(string name)
     {
-        Run("schtasks.exe", "/Run", "/TN", name);
+        Run(Tool("schtasks.exe"), "/Run", "/TN", name);
     }
 
     private static void StopRunningCopies()
     {
-        Run("schtasks.exe", "/End", "/TN", WorkPaths.GuardTask);
-        Run("schtasks.exe", "/End", "/TN", WorkPaths.DeskTask);
+        Run(Tool("schtasks.exe"), "/End", "/TN", WorkPaths.GuardTask);
+        Run(Tool("schtasks.exe"), "/End", "/TN", WorkPaths.DeskTask);
         foreach (var process in Process.GetProcessesByName("WorkLink"))
         {
             try
@@ -72,37 +72,53 @@ public static class Installer
 
     private static void CopyProgram(string source, Action<string> log)
     {
-        Run("takeown.exe", "/F", WorkPaths.Root, "/R", "/D", "Y");
-        Run("icacls.exe", WorkPaths.Root, "/grant", "*S-1-5-32-544:(OI)(CI)F", "/T");
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 4; attempt++)
         {
+            OpenFolder();
+            StopRunningCopies();
             try
             {
+                if (File.Exists(WorkPaths.Exe))
+                {
+                    var previous = Path.Combine(WorkPaths.Root, "WorkLink." + Environment.TickCount64 + ".old");
+                    File.Move(WorkPaths.Exe, previous);
+                }
                 File.Copy(source, WorkPaths.Exe, true);
                 log("Copied the program to " + WorkPaths.Exe);
                 return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                StopRunningCopies();
+                // The file is still open. The next pass closes it and tries again.
             }
         }
         throw new InvalidOperationException("Access to the path '" + WorkPaths.Exe + "' is denied.");
     }
 
+    private static void OpenFolder()
+    {
+        Run(Tool("takeown.exe"), "/F", WorkPaths.Root, "/A", "/R", "/D", "Y");
+        Run(Tool("icacls.exe"), WorkPaths.Root, "/reset", "/T");
+        Run(Tool("icacls.exe"), WorkPaths.Root, "/grant", "Administrators:(OI)(CI)F", "/T");
+    }
+
     private static void LockFolder(Action<string> log)
     {
-        Run("icacls.exe", WorkPaths.Root, "/grant:r", "*S-1-5-18:(OI)(CI)F", "/T");
-        Run("icacls.exe", WorkPaths.Root, "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/T");
-        Run("icacls.exe", WorkPaths.Root, "/grant:r", "*S-1-5-32-545:(OI)(CI)RX", "/T");
-        Run("icacls.exe", WorkPaths.Root, "/inheritance:r", "/T");
+        var icacls = Tool("icacls.exe");
+        Run(icacls, WorkPaths.Root, "/inheritance:r");
+        Run(icacls, WorkPaths.Root, "/grant:r", "SYSTEM:(OI)(CI)F");
+        Run(icacls, WorkPaths.Root, "/grant:r", "Administrators:(OI)(CI)F");
+        Run(icacls, WorkPaths.Root, "/grant:r", "Users:(OI)(CI)RX");
+        Run(icacls, WorkPaths.Root, "/grant", "SYSTEM:(OI)(CI)F", "/T");
+        Run(icacls, WorkPaths.Root, "/grant", "Administrators:(OI)(CI)F", "/T");
+        Run(icacls, WorkPaths.Root, "/grant", "Users:(OI)(CI)RX", "/T");
         log("The employee can run the monitor. The employee cannot delete it or change the session.");
     }
 
     private static void AllowPort(Action<string> log)
     {
-        Run("netsh.exe", "http", "add", "urlacl", "url=http://+:8788/", "user=Everyone");
-        Run("netsh.exe", "advfirewall", "firewall", "add", "rule", "name=WorkLink", "dir=in", "action=allow", "protocol=TCP", "localport=8788", "profile=any");
+        Run(Tool("netsh.exe"), "http", "add", "urlacl", "url=http://+:8788/", "user=Everyone");
+        Run(Tool("netsh.exe"), "advfirewall", "firewall", "add", "rule", "name=WorkLink", "dir=in", "action=allow", "protocol=TCP", "localport=8788", "profile=any");
         log("The watch connection uses port 8788 on Tailscale. Do not open that port on the router.");
     }
 
@@ -110,7 +126,7 @@ public static class Installer
     {
         var path = Path.Combine(WorkPaths.Root, name.Replace(' ', '-') + ".xml");
         File.WriteAllText(path, xml, System.Text.Encoding.Unicode);
-        var result = Run("schtasks.exe", "/Create", "/TN", name, "/XML", path, "/F");
+        var result = Run(Tool("schtasks.exe"), "/Create", "/TN", name, "/XML", path, "/F");
         if (result != 0)
         {
             throw new InvalidOperationException("Windows could not create the task " + name + ".");
@@ -185,7 +201,7 @@ public static class Installer
             {
                 return 1;
             }
-            process.WaitForExit(8000);
+            process.WaitForExit(30000);
             return process.ExitCode;
         }
         catch
@@ -193,6 +209,8 @@ public static class Installer
             return 1;
         }
     }
+
+    private static string Tool(string name) => Path.Combine(Environment.SystemDirectory, name);
 
     private static string Quote(string value) => value.Contains(' ') ? "\"" + value + "\"" : value;
 }
