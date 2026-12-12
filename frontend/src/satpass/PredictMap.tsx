@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { addBaseMap, createSatPassMap } from './baseMap';
+import { addBaseMap, canvasGeoJSON, createSatPassMap, paneCanvas } from './baseMap';
 import MapGrid from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
@@ -99,6 +99,39 @@ function timeIcon(text: string, color: string, side: 'left' | 'right', yOffset =
     iconSize: [0, 0],
     html: `<div style="position:absolute;transform:${shift};white-space:nowrap;pointer-events:none;color:${color};font:600 10px Inter,sans-serif;background:rgba(7,12,18,.78);padding:1px 5px;border-radius:3px;border:1px solid ${color}66">${text}</div>`,
   });
+}
+
+const TRACK_DRAW_MAX = 180;
+const FOOTPRINT_DRAW_MAX = 360;
+
+function thinList<T>(items: T[], max: number): T[] {
+  if (items.length <= max) return items;
+  const step = (items.length - 1) / (max - 1);
+  const out: T[] = [];
+  for (let i = 0; i < max; i += 1) out.push(items[Math.round(i * step)]);
+  return out;
+}
+
+function thinRing(ring: GeoJSON.Position[], max: number): GeoJSON.Position[] {
+  if (ring.length <= 3) return ring;
+  const closed =
+    ring.length > 1 &&
+    ring[0][0] === ring[ring.length - 1][0] &&
+    ring[0][1] === ring[ring.length - 1][1];
+  const body = closed ? ring.slice(0, -1) : ring.slice();
+  const thin = thinList(body, Math.max(3, max - 1));
+  if (closed) thin.push(thin[0]);
+  return thin;
+}
+
+function thinFootprint(geom: GeoJSON.Polygon | GeoJSON.MultiPolygon): GeoJSON.Polygon | GeoJSON.MultiPolygon {
+  if (geom.type === 'Polygon') {
+    return { type: 'Polygon', coordinates: geom.coordinates.map((ring) => thinRing(ring, FOOTPRINT_DRAW_MAX)) };
+  }
+  return {
+    type: 'MultiPolygon',
+    coordinates: geom.coordinates.map((poly) => poly.map((ring) => thinRing(ring, FOOTPRINT_DRAW_MAX))),
+  };
 }
 
 function splitLon(samples: { lat: number; lon: number }[]) {
@@ -216,11 +249,13 @@ export default function PredictMap({
     const map = mapRef.current;
     const overlay = overlayRef.current;
     if (!map || !overlay) return;
+    let fitFrame = 0;
     overlay.clearLayers();
+    const draw = paneCanvas(map, 'overlayPane');
     const passById = new Map((result?.passes || []).map((p) => [p.passId, p]));
 
     if (aoiDraw === 'off' && adminGeojson?.features?.length) {
-      const admin = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject, {
+      const admin = canvasGeoJSON(adminGeojson as GeoJSON.GeoJsonObject, {
         pane: 'overlayPane',
         style: (feat) => {
           const name = String((feat?.properties as { name?: string } | null)?.name || '');
@@ -240,12 +275,12 @@ export default function PredictMap({
             onAdminAoiRef.current?.(feat as GeoJSON.Feature);
           });
         },
-      });
+      }, draw);
       overlay.addLayer(admin);
     }
 
     if (showLibrary && libraryGeojson?.features?.length) {
-      const lib = L.geoJSON(libraryGeojson as GeoJSON.GeoJsonObject, {
+      const lib = canvasGeoJSON(libraryGeojson as GeoJSON.GeoJsonObject, {
         pane: 'overlayPane',
         style: (feat) => {
           const fid = feat ? libraryFeatureId(feat as GeoJSON.Feature, 0) : '';
@@ -268,7 +303,7 @@ export default function PredictMap({
             if (fid) onLibraryFeatureClickRef.current?.(fid);
           });
         },
-      });
+      }, draw);
       overlay.addLayer(lib);
     }
 
@@ -276,7 +311,7 @@ export default function PredictMap({
       targets.forEach((area, index) => {
         const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
         const weight = area.weight ?? 3;
-        const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject, {
+        const layer = canvasGeoJSON(area.geometry as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           pointToLayer: (_f, latlng) =>
             L.circleMarker(latlng, {
@@ -293,7 +328,7 @@ export default function PredictMap({
             fillColor: color,
             fillOpacity: 0.28,
           },
-        });
+        }, draw);
         overlay.addLayer(layer);
         const at = area.name.trim() ? areaLabelPoint(area.geometry) : null;
         if (at) {
@@ -331,7 +366,7 @@ export default function PredictMap({
       const yOffset = (Math.floor(slot / 2) - 1) * 16;
 
       if (swathOn?.has(track.satelliteId) && track.footprint) {
-        const poly = L.geoJSON(track.footprint as GeoJSON.GeoJsonObject, {
+        const poly = canvasGeoJSON(thinFootprint(track.footprint) as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           style: {
             color: paint,
@@ -340,17 +375,20 @@ export default function PredictMap({
             fillColor: paint,
             fillOpacity: selected ? Math.min(0.45, fillOpacity + 0.12) : fillOpacity,
           },
-        });
+        }, draw);
         poly.on('click', pinPass(track.passId));
         overlay.addLayer(poly);
       }
 
       for (const seg of splitLon(track.samples)) {
-        if (seg.length < 2) continue;
+        const drawn = thinList(seg, TRACK_DRAW_MAX);
+        if (drawn.length < 2) continue;
         const line = L.polyline(
-          seg.map((p) => L.latLng(p.lat, p.lon)),
+          drawn.map((p) => L.latLng(p.lat, p.lon)),
           {
             pane: 'overlayPane',
+            renderer: draw,
+            smoothFactor: 0,
             color: paint,
             weight: selected ? 5 : 2.5,
             opacity: trackOpacity,
@@ -414,14 +452,14 @@ export default function PredictMap({
         const padded = bounds.pad(hasTrack && !aoiPassesOnly ? 0.02 : hasTrack ? 0.25 : 0.35);
         lastFitRef.current = { bounds: padded, maxZoom };
         const apply = () => {
-          map.invalidateSize();
+          const container = map.getContainer();
+          if (!container?.isConnected || !map.getPane('mapPane')) return;
+          map.invalidateSize({ animate: false, pan: false });
           const size = map.getSize();
           if (size.x < 80 || size.y < 80) return;
           map.fitBounds(padded, { padding: [28, 28], maxZoom, animate: false });
         };
-        apply();
-        window.setTimeout(apply, 80);
-        window.setTimeout(apply, 250);
+        fitFrame = window.requestAnimationFrame(apply);
       }
       fittedKeyRef.current = fitKey;
     }
@@ -429,8 +467,13 @@ export default function PredictMap({
     if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
       adminFitRef.current = adminGeojson;
       const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
-      if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
+      if (bounds.isValid() && map.getPane('mapPane')) {
+        map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
+      }
     }
+    return () => {
+      if (fitFrame) window.cancelAnimationFrame(fitFrame);
+    };
   }, [
     targets,
     result,
