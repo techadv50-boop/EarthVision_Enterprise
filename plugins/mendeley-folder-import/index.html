@@ -62,8 +62,8 @@
 </head>
 <body>
 <main>
-  <h1>Mendeley folder import <span class="small">1.10.0</span></h1>
-  <p class="muted">Paste a reference list, name the Mendeley folder, and download one file. Each reference is checked on Crossref and OpenAlex. Confident matches replace the title, author names, DOI, journal, and pages. ORCID numbers go into the Mendeley notes field.</p>
+  <h1>Mendeley folder import <span class="small">1.11.0</span></h1>
+  <p class="muted">Paste a reference list, name the Mendeley folder, and download one file. Each reference is checked on Crossref, OpenAlex, and Semantic Scholar. A matching title replaces the author names, DOI, journal, and pages, including when the pasted names are incomplete. ORCID numbers go into the Mendeley notes field.</p>
   <div class="card">
     <label for="folder">Mendeley folder name</label>
     <input id="folder" maxlength="80" placeholder="Chapter 3" />
@@ -381,6 +381,17 @@ function renderRis(refs, folder) {
 function family(name) {
   return name.split(",")[0].trim().toLowerCase().replace(/[^a-z]/g, "");
 }
+function nameTokens(name) {
+  return (String(name || "").split(",")[0].toLowerCase().match(/[a-z]{2,}/g) || []);
+}
+function samePerson(pasted, found) {
+  const left = nameTokens(pasted);
+  const right = nameTokens(found);
+  if (!left.length || !right.length) return false;
+  const surname = left[left.length - 1];
+  const other = right[right.length - 1];
+  return surname === other || right.includes(surname) || left.includes(other);
+}
 function given(name) {
   return name.includes(",") ? name.split(",").slice(1).join(",").trim() : "";
 }
@@ -400,25 +411,42 @@ function yearOk(pasted, found) {
   return Math.abs(Number(pasted) - Number(found)) <= 1;
 }
 function authorsOk(pasted, found) {
-  const pastedFamilies = new Set(pasted.map(family).filter(Boolean));
-  if (!pastedFamilies.size) return true;
-  return found.map(family).some((name) => pastedFamilies.has(name));
+  if (!pasted.length) return true;
+  return pasted.some((name) => found.some((other) => samePerson(name, other)));
+}
+function titleOverlap(candidate, pasted) {
+  const cand = titleTokens(candidate);
+  const past = titleTokens(pasted);
+  if (cand.size < 4 || past.size < 4) return 0;
+  let shared = 0;
+  cand.forEach((token) => { if (past.has(token)) shared += 1; });
+  return Math.min(shared / cand.size, shared / past.size);
 }
 function pastedTitle(ref) {
   if (ref.title && !String(ref.warning).includes("could not be split") && ref.title !== "Untitled reference") return ref.title;
   return ref.raw || ref.title;
 }
 function acceptWebHit(ref, title, year, authorNames) {
-  const score = titleContained(title, pastedTitle(ref));
+  const pasted = pastedTitle(ref);
   if (!yearOk(ref.year, year)) return false;
-  if (!authorsOk(ref.authors, authorNames)) return false;
-  return score >= (ref.authors.length ? 0.72 : 0.9);
+  // A near-exact title is the same paper even when the pasted "authors" are cities or a shortened surname.
+  if (titleOverlap(title, pasted) >= 0.9) return true;
+  if (!authorsOk(ref.authors, authorNames || [])) return false;
+  return titleContained(title, pasted) >= (ref.authors.length ? 0.72 : 0.9);
 }
 function crossrefPeople(message) {
   const people = [];
-  for (const item of message.author || []) {
-    const fam = (item.family || "").trim();
-    const giv = (item.given || "").trim();
+  const particles = new Set(["van", "von", "de", "da", "di", "del", "der", "den", "la", "le", "st", "bin", "al"]);
+  const authors = Array.isArray(message.author) ? message.author : [];
+  for (const item of authors) {
+    let fam = (item.family || "").trim();
+    let giv = (item.given || "").trim();
+    const words = fam.split(/\s+/).filter(Boolean);
+    const particle = words.some((word) => particles.has(word.toLowerCase().replace(/\./g, "")));
+    if (words.length > 1 && !particle) {
+      giv = (giv + " " + words.slice(0, -1).join(" ")).trim();
+      fam = words[words.length - 1];
+    }
     const name = fam && giv ? fam + ", " + giv : (fam || giv || String(item.name || "").trim());
     if (!name) continue;
     people.push({ name, orcid: orcidId(item.ORCID) });
@@ -439,7 +467,9 @@ function crossrefTitle(message) {
 }
 function openalexPeople(work) {
   const people = [];
-  for (const row of work.authorships || []) {
+  const rows = Array.isArray(work.authorships) ? work.authorships : [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
     const author = row.author || {};
     const display = (author.display_name || row.raw_author_name || "").trim();
     if (!display) continue;
@@ -450,10 +480,8 @@ function openalexPeople(work) {
 }
 function mergePeople(primary, extra) {
   if (!primary.length) return extra;
-  const byFamily = new Map();
-  extra.forEach((person) => { const key = family(person.name); if (key) byFamily.set(key, person); });
   return primary.map((person) => {
-    const other = byFamily.get(family(person.name));
+    const other = extra.find((candidate) => samePerson(person.name, candidate.name));
     let name = person.name;
     let orcid = person.orcid;
     if (other) {
@@ -482,8 +510,11 @@ function applyCrossref(ref, message) {
   const page = String(message.page || "");
   const pageMatch = /(\d+)\s*[-–—]\s*(\d+)/.exec(page);
   if (pageMatch) {
-    ref.pageStart = pageMatch[1];
-    ref.pageEnd = pageMatch[2];
+    let start = pageMatch[1];
+    let end = pageMatch[2];
+    if (Number(start) > Number(end)) { const swap = start; start = end; end = swap; }
+    ref.pageStart = start;
+    ref.pageEnd = end;
   } else if (/^\d+$/.test(page)) ref.pageStart = page;
   const doi = normalizeDoi(message.DOI);
   if (doi) {
@@ -545,8 +576,8 @@ function chooseOpenalexHit(ref, works) {
 }
 function markUnmatched(ref, hadDoi) {
   const note = hadDoi
-    ? "Could not find this DOI on Crossref or OpenAlex. The pasted text was kept."
-    : "No matching record on Crossref or OpenAlex. The pasted text was kept.";
+    ? "Could not find this DOI on Crossref, OpenAlex, or Semantic Scholar. The pasted text was kept."
+    : "No matching record on Crossref, OpenAlex, or Semantic Scholar. The pasted text was kept.";
   ref.warning = ref.warning ? ref.warning + " " + note : note;
 }
 
@@ -562,7 +593,7 @@ async function crossrefGet(url) {
         continue;
       }
       if (!response.ok) return null;
-      return response.json();
+      try { return await response.json(); } catch (err) { return null; }
     }
     return null;
   });
@@ -573,7 +604,25 @@ async function openalexGet(url) {
   const joiner = url.includes("?") ? "&" : "?";
   const response = await fetch(url + joiner + "mailto=" + encodeURIComponent(MAIL));
   if (!response.ok) return null;
-  return response.json();
+  try { return await response.json(); } catch (err) { return null; }
+}
+let scholarChain = Promise.resolve();
+async function semanticGet(url) {
+  const run = scholarChain.then(async () => {
+    await sleep(400);
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    try { return await response.json(); } catch (err) { return null; }
+  });
+  scholarChain = run.then(() => {}, () => {});
+  return run;
+}
+async function safeLookup(work) {
+  try {
+    return await work();
+  } catch (err) {
+    return null;
+  }
 }
 async function fetchCrossrefDoi(doi) {
   const body = await crossrefGet("https://api.crossref.org/works/" + encodeURIComponent(doi));
@@ -582,12 +631,17 @@ async function fetchCrossrefDoi(doi) {
 async function searchCrossref(ref) {
   const query = pastedTitle(ref).slice(0, 400);
   if (titleTokens(query).size < 3) return null;
-  const params = new URLSearchParams({ "query.bibliographic": query, rows: "5" });
-  const families = ref.authors.map(family).filter(Boolean);
-  if (families[0]) params.set("query.author", families[0]);
-  const body = await crossrefGet("https://api.crossref.org/works?" + params.toString());
-  const items = (((body || {}).message || {}).items || []).filter((item) => item && typeof item === "object");
-  return chooseCrossrefHit(ref, items);
+  async function run(withAuthor) {
+    const params = new URLSearchParams({ "query.bibliographic": query, rows: "8" });
+    const families = ref.authors.map(family).filter(Boolean);
+    if (withAuthor && families[0]) params.set("query.author", families[0]);
+    const body = await crossrefGet("https://api.crossref.org/works?" + params.toString());
+    const items = (((body || {}).message || {}).items || []).filter((item) => item && typeof item === "object");
+    return chooseCrossrefHit(ref, items);
+  }
+  const found = await run(true);
+  if (found || !ref.authors.length) return found;
+  return run(false);
 }
 async function fetchOpenalexDoi(doi) {
   const body = await openalexGet("https://api.openalex.org/works/https://doi.org/" + doi);
@@ -608,39 +662,88 @@ async function searchOpenalex(ref) {
   if (found || !/^\d{4}$/.test(ref.year)) return found;
   return run(false);
 }
+function semanticPeople(paper) {
+  return (Array.isArray(paper.authors) ? paper.authors : []).map((author) => {
+    const name = personToRis((author && author.name) || "");
+    return name ? { name, orcid: "" } : null;
+  }).filter(Boolean);
+}
+function applySemanticScholar(ref, paper) {
+  const title = collapse(paper.title || "");
+  if (title) ref.title = title;
+  applyPeople(ref, semanticPeople(paper));
+  const journal = (paper.journal && paper.journal.name) || paper.venue || "";
+  if (journal) ref.journal = collapse(journal);
+  if (paper.year) ref.year = String(paper.year);
+  const doi = normalizeDoi((paper.externalIds || {}).DOI);
+  if (doi) {
+    ref.doi = doi;
+    ref.url = "https://doi.org/" + doi;
+  }
+  ref.warning = "";
+  ref.lookup = "Semantic Scholar";
+}
+async function searchSemanticScholar(ref) {
+  const query = pastedTitle(ref).slice(0, 300);
+  if (titleTokens(query).size < 3) return null;
+  const params = new URLSearchParams({
+    query,
+    limit: "5",
+    fields: "title,year,authors,externalIds,venue,journal",
+  });
+  const body = await semanticGet("https://api.semanticscholar.org/graph/v1/paper/search?" + params.toString());
+  const papers = ((body || {}).data || []).filter((item) => item && typeof item === "object");
+  for (const paper of papers) {
+    const names = semanticPeople(paper).map((person) => person.name);
+    const year = paper.year ? String(paper.year) : "";
+    if (acceptWebHit(ref, collapse(paper.title || ""), year, names)) return paper;
+  }
+  return null;
+}
+function openalexAccepted(ref, work, hadDoi) {
+  if (!work) return false;
+  if (hadDoi) return true;
+  return acceptWebHit(
+    ref,
+    collapse(work.display_name || ""),
+    work.publication_year ? String(work.publication_year) : "",
+    openalexPeople(work).map((person) => person.name),
+  );
+}
 async function enrichOne(ref) {
   const hadDoi = Boolean(ref.doi);
   let crossrefMsg = null;
   let openalexWork = null;
-  try {
-    if (ref.doi) {
-      [crossrefMsg, openalexWork] = await Promise.all([
-        fetchCrossrefDoi(ref.doi),
-        fetchOpenalexDoi(ref.doi),
-      ]);
-    }
-    if (!crossrefMsg && !hadDoi) crossrefMsg = await searchCrossref(ref);
-    if (!openalexWork) {
-      const doi = normalizeDoi((crossrefMsg || {}).DOI) || "";
-      if (doi) openalexWork = await fetchOpenalexDoi(doi);
-      else if (!hadDoi) openalexWork = await searchOpenalex(ref);
-    }
-  } catch (err) {
-    ref.warning = (ref.warning ? ref.warning + " " : "") + "Web lookup failed. The pasted text was kept.";
-    return;
+  let scholarPaper = null;
+  if (ref.doi) {
+    [crossrefMsg, openalexWork] = await Promise.all([
+      safeLookup(() => fetchCrossrefDoi(ref.doi)),
+      safeLookup(() => fetchOpenalexDoi(ref.doi)),
+    ]);
+  }
+  if (!crossrefMsg && !hadDoi) crossrefMsg = await safeLookup(() => searchCrossref(ref));
+  if (!openalexWork) {
+    const doi = normalizeDoi((crossrefMsg || {}).DOI) || "";
+    if (doi) openalexWork = await safeLookup(() => fetchOpenalexDoi(doi));
+    else if (!hadDoi) openalexWork = await safeLookup(() => searchOpenalex(ref));
+  }
+  if (!crossrefMsg && !openalexAccepted(ref, openalexWork, hadDoi) && !hadDoi) {
+    scholarPaper = await safeLookup(() => searchSemanticScholar(ref));
+    const doi = normalizeDoi(((scholarPaper || {}).externalIds || {}).DOI) || "";
+    if (doi && !crossrefMsg) crossrefMsg = await safeLookup(() => fetchCrossrefDoi(doi));
+    if (doi && !openalexWork) openalexWork = await safeLookup(() => fetchOpenalexDoi(doi));
   }
   if (crossrefMsg) {
     applyCrossref(ref, crossrefMsg);
     if (openalexWork) applyOpenalex(ref, openalexWork, false);
     return;
   }
-  if (openalexWork && (hadDoi || acceptWebHit(
-    ref,
-    collapse(openalexWork.display_name || ""),
-    openalexWork.publication_year ? String(openalexWork.publication_year) : "",
-    openalexPeople(openalexWork).map((person) => person.name),
-  ))) {
+  if (openalexAccepted(ref, openalexWork, hadDoi)) {
     applyOpenalex(ref, openalexWork, true);
+    return;
+  }
+  if (scholarPaper) {
+    applySemanticScholar(ref, scholarPaper);
     return;
   }
   markUnmatched(ref, hadDoi);
@@ -1611,7 +1714,7 @@ if (typeof document !== "undefined") {
         : result.placed.map((item) => inTextCitation(style, [item]) + " " + (item.ref.title || "Untitled"));
       const missed = result.unused.map((ref) => ref.title || "Untitled");
       wordStatus.className = "muted";
-      wordStatus.textContent = "Plugin 1.10.0. " + (result.mode === "inline"
+      wordStatus.textContent = "Plugin 1.11.0. " + (result.mode === "inline"
         ? "Linked " + result.hits.length + " citations in the sentences to " + result.placed.length + " references."
         : result.placed.length + " citations were placed.");
       const note = document.createElement("div");

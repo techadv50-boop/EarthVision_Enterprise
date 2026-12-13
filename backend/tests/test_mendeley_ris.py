@@ -10,6 +10,7 @@ from app.services.mendeley_ris import (
     apply_crossref,
     build_mendeley_export,
     choose_crossref_hit,
+    choose_openalex_hit,
     clean_folder_name,
     enrich_references,
     parse_reference_list,
@@ -188,6 +189,57 @@ def test_search_hit_rejects_a_different_paper():
     )
     assert chosen is not None
     assert chosen["DOI"] == "10.2307/2529310"
+
+
+def test_compound_surname_matches_when_crossref_joins_the_middle_name():
+    refs = parse_reference_list(
+        "Kamanda, L. T. (2023). Critical Issues Affecting Compliance with Professional "
+        "Codes of Conduct: A Case of Professional Construction Project Managers in South Africa. "
+        "African Journal of Development Studies."
+    )
+    chosen = choose_crossref_hit(
+        refs[0],
+        [
+            {
+                "title": [
+                    "Critical Issues Affecting Compliance with Professional Codes of Conduct: "
+                    "A Case of Professional Construction Project Managers in South Africa"
+                ],
+                "author": [{"family": "Tatenda Kamanda", "given": "Learnmore"}],
+                "issued": {"date-parts": [[2023]]},
+                "DOI": "10.31920/2634-3649/2023/v13n1a15",
+            }
+        ],
+    )
+    assert chosen is not None
+    assert chosen["DOI"] == "10.31920/2634-3649/2023/v13n1a15"
+
+
+def test_exact_title_accepts_the_paper_when_the_pasted_names_are_cities():
+    refs = parse_reference_list(
+        'Lawrence, K. S. and Charlotte, N. C., "Assessment of the Relationship between '
+        'Ethical Decision-Making and Human Dimensions of Construction Students,"'
+    )
+    assert [name.split(",")[0] for name in refs[0].authors] == ["Lawrence", "Charlotte"]
+    chosen = choose_openalex_hit(
+        refs[0],
+        [
+            {
+                "display_name": (
+                    "Assessment of the Relationship between Ethical Decision-Making "
+                    "and Human Dimensions of Construction Students"
+                ),
+                "publication_year": 2022,
+                "doi": "https://doi.org/10.29007/84vg",
+                "authorships": [
+                    {"author": {"display_name": "Rebecca Belay Kassa"}},
+                    {"author": {"display_name": "Omar Nazih Maali"}},
+                ],
+            }
+        ],
+    )
+    assert chosen is not None
+    assert chosen["doi"] == "https://doi.org/10.29007/84vg"
 
 
 @pytest.mark.asyncio
