@@ -1,5 +1,5 @@
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { BookOpen, FilePlus, GitCompare, Languages, LogOut, Shield } from 'lucide-react';
+import { BookOpen, FilePlus, FolderInput, GitCompare, Languages, LogOut, Shield } from 'lucide-react';
 import { isCitationAdmin, useAuthStore } from '@/store/authStore';
 
 function navClass(isActive: boolean) {
@@ -30,6 +30,11 @@ export default function AppLayout() {
         <nav className="flex items-center gap-3 text-sm flex-wrap justify-end">
           <NavLink to="/" end className={({ isActive }) => navClass(isActive)}>
             Home
+          </NavLink>
+          <NavLink to="/mendeley" className={({ isActive }) => navClass(isActive)}>
+            <span className="inline-flex items-center gap-1">
+              <FolderInput className="w-4 h-4" /> Mendeley
+            </span>
           </NavLink>
           {inCitation && (
             <>

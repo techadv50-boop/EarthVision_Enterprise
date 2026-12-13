@@ -16,6 +16,7 @@ import HomePage from '@/pages/HomePage';
 import ReviewHubPage from '@/pages/ReviewHubPage';
 import ReferenceCheckPage from '@/pages/ReferenceCheckPage';
 import LanguageReviewPage from '@/pages/LanguageReviewPage';
+import MendeleyImportPage from '@/pages/MendeleyImportPage';
 import CopernicusCallbackPage from '@/pages/CopernicusCallbackPage';
 import BillingSuccessPage from '@/pages/BillingSuccessPage';
 import BillingCancelPage from '@/pages/BillingCancelPage';
@@ -103,6 +104,7 @@ export default function App() {
         <Route path="/review" element={<ReviewHubPage />} />
         <Route path="/review/references" element={<ReferenceCheckPage />} />
         <Route path="/review/language" element={<LanguageReviewPage />} />
+        <Route path="/mendeley" element={<MendeleyImportPage />} />
         <Route
           path="/archive"
           element={
