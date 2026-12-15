@@ -131,21 +131,15 @@ function writeClosedWindows(value: { sidebar: boolean; layers: boolean; event: b
 
 export default function PredictView({
   trackedSats,
-  onUpgradeTles,
-  upgradingTles = false,
+  onSaveTles,
   layersEpoch = 0,
   notes = [],
   onNotes,
   active = true,
 }: {
   trackedSats: TrackedSat[];
-  /** Download the Who is overhead catalog and refresh every tracked satellite from it. */
-  onUpgradeTles?: () => Promise<{
-    tracked: { noradId: number; line1: string; line2: string }[];
-    note: string;
-    tleDate: string | null;
-  }>;
-  upgradingTles?: boolean;
+  /** Save upgraded lines onto a tracked satellite that uses the same NORAD id. */
+  onSaveTles?: (rows: { noradId: number; line1: string; line2: string }[]) => Promise<void>;
   layersEpoch?: number;
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
@@ -936,30 +930,33 @@ export default function PredictView({
   };
 
   const upgradeSelected = async () => {
+    if (!sats.length) {
+      setTleNote('Add a satellite on this page before upgrading TLEs.');
+      return;
+    }
     setBusy('tle');
     setError('');
     setTleNote('');
+    const fresh: { noradId: number; line1: string; line2: string }[] = [];
     try {
-      const result = await onUpgradeTles?.();
-      const fromTrack = result?.tracked ?? [];
-      if (result?.tleDate) setCatalogDate(result.tleDate);
-      const byNorad = new Map(fromTrack.map((row) => [row.noradId, row]));
-      let selected = sats.map((sat) => {
-        const norad = sat.noradId ?? noradFromLine1(sat.line1);
-        const hit = norad == null ? undefined : byNorad.get(norad);
-        return hit ? { ...sat, line1: hit.line1, line2: hit.line2 } : sat;
-      });
-      const pending = selected.filter((sat) => {
-        const norad = sat.noradId ?? noradFromLine1(sat.line1);
-        return norad != null && !byNorad.has(norad);
-      });
-      if (pending.length) {
-        const fresh = await replaceStaleTles(pending, fetchOrbit, true);
-        const byId = new Map(fresh.map((sat) => [sat.id, sat]));
-        selected = selected.map((sat) => byId.get(sat.id) ?? sat);
-      }
+      const selected = await replaceStaleTles(sats, fetchOrbit, true);
       setSats(selected);
-      setTleNote(result?.note || 'No TLE could be updated. The previous orbits are unchanged.');
+      for (let i = 0; i < selected.length; i += 1) {
+        const sat = selected[i];
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        if (norad == null) continue;
+        if (sat.line1 === sats[i].line1 && sat.line2 === sats[i].line2) continue;
+        fresh.push({ noradId: norad, line1: sat.line1, line2: sat.line2 });
+      }
+      if (fresh.length) await onSaveTles?.(fresh);
+      const date = tleDateSummary(selected.map((sat) => sat.line1), timeZone);
+      if (date) setCatalogDate(date);
+      const missed = sats.length - fresh.length;
+      setTleNote(
+        fresh.length
+          ? `Updated TLEs on ${fresh.length} satellite${fresh.length === 1 ? '' : 's'} on the Predict map${date ? `. TLE date ${date}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          : 'No TLE could be updated. The previous orbits are unchanged.',
+      );
     } catch {
       setError('Could not upgrade TLEs.');
     } finally {
@@ -1145,9 +1142,7 @@ export default function PredictView({
     }, 30);
   };
 
-  const tleDate =
-    catalogDate ||
-    tleDateSummary((trackedSats.length ? trackedSats : sats).map((sat) => sat.line1), timeZone);
+  const tleDate = catalogDate || tleDateSummary(sats.map((sat) => sat.line1), timeZone);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1950,12 +1945,12 @@ export default function PredictView({
           </button>
           <button
             type="button"
-            disabled={busy === 'tle' || upgradingTles}
+            disabled={busy === 'tle'}
             onClick={() => void upgradeSelected()}
-            title="Download current orbits for every satellite in Who is overhead"
+            title="Download the current orbit for every satellite on this Predict page"
             className="rounded bg-amber-500 px-2 py-1 font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
           >
-            {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
+            {busy === 'tle' ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
           </button>
           <button
             type="button"

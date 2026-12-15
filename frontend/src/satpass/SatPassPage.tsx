@@ -25,7 +25,7 @@ import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
 import { tleDateSummary } from './predict/tleAge';
-import { upgradeActiveCatalog } from './watch/catalog';
+import type { ActiveSat } from './watch/catalog';
 
 const PALETTE = [
   '#22d3ee',
@@ -201,47 +201,79 @@ export default function SatPassPage() {
     }
   };
 
-  /** Download the Who is overhead catalog and save those orbits on the tracked satellites too. */
-  const upgradeTles = async () => {
+  /** Write new orbit lines onto tracked satellites that share a NORAD id. */
+  const saveLinesOnTracked = async (rows: { noradId: number; line1: string; line2: string }[]) => {
     const list = sats;
-    setUpgrading(true);
-    setTleNote('Downloading the Who is overhead catalog…');
-    setError('');
-    const upgraded: { noradId: number; line1: string; line2: string }[] = [];
-    try {
-      const catalog = await upgradeActiveCatalog();
-      const byNorad = new Map(
-        catalog.flatMap((sat) => (sat.noradId == null ? [] : [[sat.noradId, sat] as const])),
+    for (const row of rows) {
+      const sat = list.find((item) => (item.noradId ?? noradFromLine1(item.line1)) === row.noradId);
+      if (!sat) continue;
+      const id = await addFromTle(preferredSatName(row.noradId, sat.name), row.line1, row.line2, row.noradId);
+      if (!id) continue;
+      setSats((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, color: sat.color, visible: sat.visible, swathKm: sat.swathKm } : item,
+        ),
       );
-      for (const sat of list) {
-        const norad = sat.noradId ?? noradFromLine1(sat.line1);
-        const hit = norad == null ? undefined : byNorad.get(norad);
-        if (norad == null || !hit?.line1 || !hit.line2) continue;
-        const name = preferredSatName(norad, sat.name);
-        const id = await addFromTle(name, hit.line1, hit.line2, norad);
-        if (!id) continue;
-        setSats((prev) =>
-          prev.map((row) =>
-            row.id === id
-              ? { ...row, color: sat.color, visible: sat.visible, swathKm: sat.swathKm }
-              : row,
-          ),
+    }
+  };
+
+  /** Fetch a current TLE for each satellite saved on Track. */
+  const upgradeTracked = async () => {
+    const list = sats;
+    if (!list.length) {
+      setTleNote('Add a satellite before upgrading TLEs.');
+      return;
+    }
+    setUpgrading(true);
+    setTleNote('');
+    setError('');
+    const fresh: { noradId: number; line1: string; line2: string }[] = [];
+    try {
+      for (let i = 0; i < list.length; i += 4) {
+        const hits = await Promise.all(
+          list.slice(i, i + 4).map(async (sat) => {
+            const norad = sat.noradId ?? noradFromLine1(sat.line1);
+            if (norad == null) return null;
+            try {
+              const { data } = await satelliteApi.fetch(String(norad));
+              const hit = data.find((row) => row.norad_id === norad) ?? data[0];
+              if (!hit?.line1 || !hit.line2) return null;
+              return { noradId: norad, line1: hit.line1, line2: hit.line2 };
+            } catch {
+              return null;
+            }
+          }),
         );
-        upgraded.push({ noradId: norad, line1: hit.line1, line2: hit.line2 });
+        for (const hit of hits) if (hit) fresh.push(hit);
       }
+      await saveLinesOnTracked(fresh);
       const tleDate = tleDateSummary(
-        catalog.map((sat) => sat.line1),
+        fresh.map((row) => row.line1),
         'Asia/Karachi',
       );
-      const note = `Updated TLEs on ${catalog.length.toLocaleString()} satellites in Who is overhead${tleDate ? `. TLE date ${tleDate}` : ''}.`;
-      setTleNote(note);
-      return { tracked: upgraded, note, tleDate };
-    } catch {
-      setTleNote('Could not download the Who is overhead catalog. The previous orbits are unchanged.');
-      return { tracked: upgraded, note: 'Could not download the Who is overhead catalog. The previous orbits are unchanged.', tleDate: null };
+      const missed = list.length - fresh.length;
+      setTleNote(
+        fresh.length
+          ? `Updated TLEs on ${fresh.length} tracked satellite${fresh.length === 1 ? '' : 's'}${tleDate ? `. TLE date ${tleDate}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          : 'No TLE could be updated. The previous orbits are unchanged.',
+      );
     } finally {
       setUpgrading(false);
     }
+  };
+
+  /** Copy catalog orbits onto tracked satellites that share a NORAD id. */
+  const syncTrackedFromCatalog = async (catalog: ActiveSat[]) => {
+    const byNorad = new Map(
+      catalog.flatMap((sat) => (sat.noradId == null ? [] : [[sat.noradId, sat] as const])),
+    );
+    const rows = sats.flatMap((sat) => {
+      const norad = sat.noradId ?? noradFromLine1(sat.line1);
+      const hit = norad == null ? undefined : byNorad.get(norad);
+      if (norad == null || !hit?.line1 || !hit.line2) return [];
+      return [{ noradId: norad, line1: hit.line1, line2: hit.line2 }];
+    });
+    await saveLinesOnTracked(rows);
   };
 
   /** Fetch the current Celestrak TLE, then add or replace that NORAD id. */
@@ -415,15 +447,14 @@ export default function SatPassPage() {
           key={user?.id ?? 'predict'}
           active={mode === 'predict'}
           trackedSats={sats}
-          onUpgradeTles={upgradeTles}
-          upgradingTles={upgrading}
+          onSaveTles={saveLinesOnTracked}
           layersEpoch={layersEpoch}
           notes={notes}
           onNotes={setNotes}
         />
       </div>
       {mode === 'predict' ? null : mode === 'watch' ? (
-        <WatchView notes={notes} onNotes={setNotes} />
+        <WatchView notes={notes} onNotes={setNotes} onCatalogUpgraded={syncTrackedFromCatalog} />
       ) : mode === 'history' ? (
         <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
       ) : (
@@ -565,7 +596,7 @@ export default function SatPassPage() {
               <button
                 type="button"
                 disabled={upgrading || searching}
-                onClick={() => void upgradeTles()}
+                onClick={() => void upgradeTracked()}
                 className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
               >
                 {upgrading ? 'Upgrading…' : trackedTleDate ? `Upgrade TLEs · ${trackedTleDate}` : 'Upgrade TLEs'}
