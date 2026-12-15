@@ -380,11 +380,11 @@ export default function PredictMap({
   const mapRef = useRef<L.Map | null>(null);
   const overlayRef = useRef<L.LayerGroup | null>(null);
   const fittedKeyRef = useRef<string>('');
+  const pendingFitRef = useRef<(() => void) | null>(null);
   const openedRef = useRef(false);
   const adminFitRef = useRef<GeoJSON.FeatureCollection | null>(null);
   const onAdminAoiRef = useRef(onAdminAoi);
   onAdminAoiRef.current = onAdminAoi;
-  const lastFitRef = useRef<{ bounds: L.LatLngBounds; maxZoom: number } | null>(null);
   const finishPolyRef = useRef<() => void>(() => undefined);
   const onAoiDrawnRef = useRef(onAoiDrawn);
   const onAoiCancelRef = useRef(onAoiCancel);
@@ -430,7 +430,7 @@ export default function PredictMap({
     map.setMaxZoom(12);
     mapRef.current = map;
     fittedKeyRef.current = '';
-    lastFitRef.current = null;
+    pendingFitRef.current = null;
     setLeafletMap(map);
     addBaseMap(map);
     overlayRef.current = L.layerGroup().addTo(map);
@@ -439,31 +439,27 @@ export default function PredictMap({
     };
     map.on('mousemove', onMove);
     let homeSet = false;
-    const applyStoredFit = () => {
-      map.invalidateSize();
-      const size = map.getSize();
-      if (size.x < 80 || size.y < 80) return;
-      const stored = lastFitRef.current;
-      if (!stored) {
-        if (!homeSet) homeSet = frameIndiaPakistan(map);
-        return;
-      }
-      const c = stored.bounds.getCenter();
-      map.setView(c, stored.maxZoom, { animate: false });
-      map.fitBounds(stored.bounds, { padding: [40, 40], maxZoom: stored.maxZoom, animate: false });
+    let zooming = false;
+    map.on('zoomstart', () => { zooming = true; });
+    map.on('zoomend', () => { zooming = false; });
+    const onResize = () => {
+      if (zooming || !map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      map.invalidateSize({ animate: false, pan: false });
+      if (!homeSet && !fittedKeyRef.current) homeSet = frameIndiaPakistan(map);
+      pendingFitRef.current?.();
     };
-    const raf = window.setTimeout(applyStoredFit, 50);
-    const ro = new ResizeObserver(applyStoredFit);
+    const raf = window.setTimeout(onResize, 50);
+    const ro = new ResizeObserver(onResize);
     ro.observe(containerRef.current);
     return () => {
       map.off('mousemove', onMove);
       window.clearTimeout(raf);
       ro.disconnect();
+      pendingFitRef.current = null;
       map.remove();
       mapRef.current = null;
       overlayRef.current = null;
       overlaySigRef.current = { key: '', library: undefined, admin: undefined };
-      lastFitRef.current = null;
       setLeafletMap(null);
     };
   }, [onCursor]);
@@ -493,6 +489,7 @@ export default function PredictMap({
     const map = mapRef.current;
     const overlay = overlayRef.current;
     if (!map || !overlay) return;
+    let fitFrame = 0;
     const drawKey = [
       targets
         .map(
@@ -718,9 +715,13 @@ export default function PredictMap({
           root.dataset.passArmed = '1';
           root.style.touchAction = 'none';
           root.style.overflow = 'visible';
-          L.DomEvent.disableScrollPropagation(root);
-          // Bound after Leaflet's own drag listener, so the label moves and the map stays still.
-          L.DomEvent.on(root, 'mousedown touchstart dblclick', L.DomEvent.stopPropagation);
+          // A single finger still drags the name. A pinch or a scroll reaches the map.
+          L.DomEvent.on(root, 'mousedown dblclick', L.DomEvent.stopPropagation);
+          L.DomEvent.on(root, 'touchstart', (ev: Event) => {
+            const touches = (ev as TouchEvent).touches;
+            if (touches && touches.length > 1) return;
+            L.DomEvent.stopPropagation(ev);
+          });
         };
         marker.on('add', arm);
         const remember = (persist: boolean) => {
@@ -844,8 +845,8 @@ export default function PredictMap({
     }
 
     const anchor = targets[0];
-    const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${targets.map((area) => `${area.name}:${area.lat}:${area.lon}:${area.bufferKm ?? ''}`).join('|')}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
-    if (anchor && fitKey !== fittedKeyRef.current) {
+    const passKey = (result?.passes || []).map((pass) => pass.passId).join(',');
+    if (anchor && passKey && passKey !== fittedKeyRef.current) {
       const opening = !openedRef.current;
       const worldwide = visibleTracks.length > 0 && !aoiPassesOnly;
       openedRef.current = true;
@@ -879,25 +880,24 @@ export default function PredictMap({
         const bounds = countryView ? INDIA_PAKISTAN_BOUNDS : L.latLngBounds(pts);
         const maxZoom = countryView ? 6 : 8;
         const padded = countryView ? bounds : bounds.pad(visibleTracks.length ? 0.25 : 0.35);
-        lastFitRef.current = { bounds: padded, maxZoom };
         const apply = () => {
+          if (!map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+          const size = map.getSize();
+          if (size.x < 80 || size.y < 80) return;
           try {
-            map.invalidateSize();
-            const size = map.getSize();
-            if (size.x < 80 || size.y < 80) return;
             map.fitBounds(padded, { padding: [28, 28], maxZoom, animate: false });
+            fittedKeyRef.current = passKey;
+            pendingFitRef.current = null;
           } catch {
             /* Pane position is not ready on the first paint. */
           }
         };
-        apply();
-        window.setTimeout(apply, 80);
-        window.setTimeout(apply, 250);
+        pendingFitRef.current = apply;
+        fitFrame = window.requestAnimationFrame(apply);
       }
-      fittedKeyRef.current = fitKey;
     }
 
-    if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
+    if (!passKey && adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
       adminFitRef.current = adminGeojson;
       const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
       if (bounds.isValid()) {
@@ -929,6 +929,7 @@ export default function PredictMap({
     map.on('move', placeEditor);
     map.on('click', closeEditor);
     return () => {
+      if (fitFrame) window.cancelAnimationFrame(fitFrame);
       map.off('move', placeEditor);
       map.off('click', closeEditor);
     };
