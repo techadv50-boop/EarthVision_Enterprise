@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { addBaseMap, createSatPassMap } from './baseMap';
+import { addBaseMap, canvasGeoJSON, createSatPassMap, paneCanvas } from './baseMap';
 import MapGrid from './mapGrid';
 import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
@@ -101,6 +101,39 @@ function timeIcon(text: string, color: string, side: 'left' | 'right', yOffset =
   });
 }
 
+const TRACK_DRAW_MAX = 180;
+const FOOTPRINT_DRAW_MAX = 360;
+
+function thinList<T>(items: T[], max: number): T[] {
+  if (items.length <= max) return items;
+  const step = (items.length - 1) / (max - 1);
+  const out: T[] = [];
+  for (let i = 0; i < max; i += 1) out.push(items[Math.round(i * step)]);
+  return out;
+}
+
+function thinRing(ring: GeoJSON.Position[], max: number): GeoJSON.Position[] {
+  if (ring.length <= 3) return ring;
+  const closed =
+    ring.length > 1 &&
+    ring[0][0] === ring[ring.length - 1][0] &&
+    ring[0][1] === ring[ring.length - 1][1];
+  const body = closed ? ring.slice(0, -1) : ring.slice();
+  const thin = thinList(body, Math.max(3, max - 1));
+  if (closed) thin.push(thin[0]);
+  return thin;
+}
+
+function thinFootprint(geom: GeoJSON.Polygon | GeoJSON.MultiPolygon): GeoJSON.Polygon | GeoJSON.MultiPolygon {
+  if (geom.type === 'Polygon') {
+    return { type: 'Polygon', coordinates: geom.coordinates.map((ring) => thinRing(ring, FOOTPRINT_DRAW_MAX)) };
+  }
+  return {
+    type: 'MultiPolygon',
+    coordinates: geom.coordinates.map((poly) => poly.map((ring) => thinRing(ring, FOOTPRINT_DRAW_MAX))),
+  };
+}
+
 function splitLon(samples: { lat: number; lon: number }[]) {
   const segs: { lat: number; lon: number }[][] = [];
   let cur: { lat: number; lon: number }[] = [];
@@ -159,7 +192,7 @@ export default function PredictMap({
   const adminFitRef = useRef<GeoJSON.FeatureCollection | null>(null);
   const onAdminAoiRef = useRef(onAdminAoi);
   onAdminAoiRef.current = onAdminAoi;
-  const lastFitRef = useRef<{ bounds: L.LatLngBounds; maxZoom: number } | null>(null);
+  const pendingFitRef = useRef<(() => void) | null>(null);
   const finishPolyRef = useRef<() => void>(() => undefined);
   const onAoiDrawnRef = useRef(onAoiDrawn);
   const onAoiCancelRef = useRef(onAoiCancel);
@@ -180,7 +213,6 @@ export default function PredictMap({
     map.setMaxZoom(12);
     mapRef.current = map;
     fittedKeyRef.current = '';
-    lastFitRef.current = null;
     setLeafletMap(map);
     addBaseMap(map);
     overlayRef.current = L.layerGroup().addTo(map);
@@ -188,17 +220,20 @@ export default function PredictMap({
       onCursor?.(`${e.latlng.lat.toFixed(4)}°, ${e.latlng.lng.toFixed(4)}°`);
     };
     map.on('mousemove', onMove);
-    const applyStoredFit = () => {
-      map.invalidateSize();
-      const stored = lastFitRef.current;
-      const size = map.getSize();
-      if (!stored || size.x < 80 || size.y < 80) return;
-      const c = stored.bounds.getCenter();
-      map.setView(c, stored.maxZoom, { animate: false });
-      map.fitBounds(stored.bounds, { padding: [40, 40], maxZoom: stored.maxZoom, animate: false });
+    let zooming = false;
+    map.on('zoomstart', () => {
+      zooming = true;
+    });
+    map.on('zoomend', () => {
+      zooming = false;
+    });
+    const onResize = () => {
+      if (zooming || !map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      map.invalidateSize({ animate: false, pan: false });
+      pendingFitRef.current?.();
     };
-    const raf = window.setTimeout(applyStoredFit, 50);
-    const ro = new ResizeObserver(applyStoredFit);
+    const raf = window.setTimeout(onResize, 50);
+    const ro = new ResizeObserver(onResize);
     ro.observe(containerRef.current);
     return () => {
       map.off('mousemove', onMove);
@@ -207,7 +242,7 @@ export default function PredictMap({
       map.remove();
       mapRef.current = null;
       overlayRef.current = null;
-      lastFitRef.current = null;
+      pendingFitRef.current = null;
       setLeafletMap(null);
     };
   }, [onCursor]);
@@ -216,11 +251,13 @@ export default function PredictMap({
     const map = mapRef.current;
     const overlay = overlayRef.current;
     if (!map || !overlay) return;
+    let fitFrame = 0;
     overlay.clearLayers();
+    const draw = paneCanvas(map, 'overlayPane');
     const passById = new Map((result?.passes || []).map((p) => [p.passId, p]));
 
     if (aoiDraw === 'off' && adminGeojson?.features?.length) {
-      const admin = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject, {
+      const admin = canvasGeoJSON(adminGeojson as GeoJSON.GeoJsonObject, {
         pane: 'overlayPane',
         style: (feat) => {
           const name = String((feat?.properties as { name?: string } | null)?.name || '');
@@ -240,12 +277,12 @@ export default function PredictMap({
             onAdminAoiRef.current?.(feat as GeoJSON.Feature);
           });
         },
-      });
+      }, draw);
       overlay.addLayer(admin);
     }
 
     if (showLibrary && libraryGeojson?.features?.length) {
-      const lib = L.geoJSON(libraryGeojson as GeoJSON.GeoJsonObject, {
+      const lib = canvasGeoJSON(libraryGeojson as GeoJSON.GeoJsonObject, {
         pane: 'overlayPane',
         style: (feat) => {
           const fid = feat ? libraryFeatureId(feat as GeoJSON.Feature, 0) : '';
@@ -268,7 +305,7 @@ export default function PredictMap({
             if (fid) onLibraryFeatureClickRef.current?.(fid);
           });
         },
-      });
+      }, draw);
       overlay.addLayer(lib);
     }
 
@@ -276,7 +313,7 @@ export default function PredictMap({
       targets.forEach((area, index) => {
         const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
         const weight = area.weight ?? 3;
-        const layer = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject, {
+        const layer = canvasGeoJSON(area.geometry as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           pointToLayer: (_f, latlng) =>
             L.circleMarker(latlng, {
@@ -293,7 +330,7 @@ export default function PredictMap({
             fillColor: color,
             fillOpacity: 0.28,
           },
-        });
+        }, draw);
         overlay.addLayer(layer);
         const at = area.name.trim() ? areaLabelPoint(area.geometry) : null;
         if (at) {
@@ -331,7 +368,7 @@ export default function PredictMap({
       const yOffset = (Math.floor(slot / 2) - 1) * 16;
 
       if (swathOn?.has(track.satelliteId) && track.footprint) {
-        const poly = L.geoJSON(track.footprint as GeoJSON.GeoJsonObject, {
+        const poly = canvasGeoJSON(thinFootprint(track.footprint) as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           style: {
             color: paint,
@@ -340,17 +377,20 @@ export default function PredictMap({
             fillColor: paint,
             fillOpacity: selected ? Math.min(0.45, fillOpacity + 0.12) : fillOpacity,
           },
-        });
+        }, draw);
         poly.on('click', pinPass(track.passId));
         overlay.addLayer(poly);
       }
 
       for (const seg of splitLon(track.samples)) {
-        if (seg.length < 2) continue;
+        const drawn = thinList(seg, TRACK_DRAW_MAX);
+        if (drawn.length < 2) continue;
         const line = L.polyline(
-          seg.map((p) => L.latLng(p.lat, p.lon)),
+          drawn.map((p) => L.latLng(p.lat, p.lon)),
           {
             pane: 'overlayPane',
+            renderer: draw,
+            smoothFactor: 0,
             color: paint,
             weight: selected ? 5 : 2.5,
             opacity: trackOpacity,
@@ -376,8 +416,8 @@ export default function PredictMap({
     });
 
     const anchor = targets[0];
-    const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${targets.map((area) => `${area.name}:${area.lat}:${area.lon}:${area.bufferKm ?? ''}`).join('|')}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
-    if (anchor && fitKey !== fittedKeyRef.current) {
+    const passKey = (result?.passes || []).map((pass) => pass.passId).join(',');
+    if (anchor && passKey && passKey !== fittedKeyRef.current) {
       const pts: L.LatLng[] = [];
       for (const area of targets) {
         const gb = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
@@ -412,25 +452,30 @@ export default function PredictMap({
             : L.latLngBounds(pts);
         const maxZoom = hasTrack && !aoiPassesOnly ? 3 : 8;
         const padded = bounds.pad(hasTrack && !aoiPassesOnly ? 0.02 : hasTrack ? 0.25 : 0.35);
-        lastFitRef.current = { bounds: padded, maxZoom };
         const apply = () => {
-          map.invalidateSize();
+          const container = map.getContainer();
+          if (!container?.isConnected || !map.getPane('mapPane')) return;
           const size = map.getSize();
           if (size.x < 80 || size.y < 80) return;
           map.fitBounds(padded, { padding: [28, 28], maxZoom, animate: false });
+          fittedKeyRef.current = passKey;
+          pendingFitRef.current = null;
         };
-        apply();
-        window.setTimeout(apply, 80);
-        window.setTimeout(apply, 250);
+        pendingFitRef.current = apply;
+        fitFrame = window.requestAnimationFrame(apply);
       }
-      fittedKeyRef.current = fitKey;
     }
 
-    if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
+    if (!passKey && adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
       adminFitRef.current = adminGeojson;
       const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
-      if (bounds.isValid()) map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
+      if (bounds.isValid() && map.getPane('mapPane')) {
+        map.fitBounds(bounds, { padding: [28, 28], maxZoom: 6, animate: false });
+      }
     }
+    return () => {
+      if (fitFrame) window.cancelAnimationFrame(fitFrame);
+    };
   }, [
     targets,
     result,

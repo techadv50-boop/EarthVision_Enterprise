@@ -50,6 +50,41 @@ export function ensureBaseMapPanes(map: L.Map) {
   if (marker) marker.style.zIndex = '600';
 }
 
+type CanvasHooks = L.Canvas & {
+  _redraw: (this: CanvasHooks) => void;
+  _ctx?: CanvasRenderingContext2D | null;
+};
+
+const paneCanvases = new WeakMap<L.Map, Map<string, CanvasHooks>>();
+
+/** One canvas per pane. Zoom scales that picture, then redraws it once. */
+export function paneCanvas(map: L.Map, pane: string): L.Canvas {
+  let byPane = paneCanvases.get(map);
+  if (!byPane) {
+    byPane = new Map();
+    paneCanvases.set(map, byPane);
+  }
+  const existing = byPane.get(pane);
+  if (existing) return existing;
+  const canvas = L.canvas({ pane }) as CanvasHooks;
+  const redraw = canvas._redraw;
+  canvas._redraw = function redrawWhenReady(this: CanvasHooks) {
+    if (!this._ctx) return;
+    redraw.call(this);
+  };
+  byPane.set(pane, canvas);
+  return canvas;
+}
+
+/** Leaflet accepts a canvas renderer on GeoJSON at runtime. The published types omit it. */
+export function canvasGeoJSON(
+  data: GeoJSON.GeoJsonObject,
+  options: L.GeoJSONOptions,
+  renderer: L.Renderer,
+): L.GeoJSON {
+  return L.geoJSON(data, { ...options, renderer } as L.GeoJSONOptions);
+}
+
 function landmarkIcon(
   name: string,
   kind: 'city' | 'port' | 'station',
@@ -179,16 +214,20 @@ export function addBaseMap(map: L.Map) {
   fetch('/world-countries-110m.txt')
     .then((r) => r.json())
     .then((geo: GeoJSON.FeatureCollection) => {
-      L.geoJSON(geo, {
-        pane: 'basemapPane',
-        interactive: false,
-        style: {
-          color: '#3d5670',
-          weight: 0.8,
-          fillColor: '#1c2c3d',
-          fillOpacity: 1,
+      canvasGeoJSON(
+        geo,
+        {
+          pane: 'basemapPane',
+          interactive: false,
+          style: {
+            color: '#3d5670',
+            weight: 0.8,
+            fillColor: '#1c2c3d',
+            fillOpacity: 1,
+          },
         },
-      }).addTo(map);
+        paneCanvas(map, 'basemapPane'),
+      ).addTo(map);
 
       for (const f of geo.features) {
         const p = (f.properties || {}) as Record<string, unknown>;
@@ -233,6 +272,7 @@ export function createSatPassMap(container: HTMLElement): L.Map {
     minZoom: 0,
     maxZoom: 8,
     worldCopyJump: false,
+    zoomAnimation: true,
     attributionControl: false,
     maxBounds: [
       [-90, -180],
