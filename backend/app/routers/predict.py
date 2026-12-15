@@ -40,6 +40,35 @@ def _features_from_geojson(data: dict[str, Any]) -> dict[str, Any]:
 KML_PARSE_ERROR = "Could not parse KML. Try a GeoJSON/shapefile, or a simpler KML."
 
 
+def _kml_xml(raw: bytes) -> bytes:
+    """Turn a KML or KMZ payload into XML text the simple parser can read."""
+    import re
+
+    if raw.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                names = [n for n in zf.namelist() if n.lower().endswith(".kml") and not n.endswith("/")]
+                if names:
+                    names.sort(key=lambda n: (0 if n.lower().endswith("doc.kml") else 1, len(n)))
+                    raw = zf.read(names[0])
+        except zipfile.BadZipFile:
+            pass
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raw = raw.decode("utf-16").encode("utf-8")
+    text = raw.decode("utf-8", errors="replace")
+    text = re.sub(r"&nbsp;|&#160;|&#x0*a0;", " ", text, flags=re.I)
+    text = re.sub(
+        r"<(?:description|snippet|BalloonStyle)\b[^>]*>[\s\S]*?</(?:description|snippet|BalloonStyle)>",
+        "",
+        text,
+        flags=re.I,
+    )
+    text = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#)\b)", "&amp;", text)
+    return text.encode("utf-8")
+
+
 def _parse_kml_simple(raw: bytes) -> dict[str, Any]:
     """Minimal KML Point/Polygon/LineString reader used when Fiona has no KML driver."""
     import re
@@ -72,11 +101,7 @@ def _parse_kml_simple(raw: bytes) -> dict[str, Any]:
             out.append([nums[i], nums[i + 1]])
         return out
 
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    elif raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
-        raw = raw.decode("utf-16").encode("utf-8")
-    root = ET.fromstring(raw)
+    root = ET.fromstring(_kml_xml(raw))
     parents = {child: parent for parent in root.iter() for child in list(parent)}
 
     def inside_other_placemark(node: ET.Element, root_pm: ET.Element) -> bool:
@@ -87,15 +112,30 @@ def _parse_kml_simple(raw: bytes) -> dict[str, Any]:
             current = parents.get(current)
         return False
 
+    def inside_named(node: ET.Element, names: set[str], stop: ET.Element) -> bool:
+        current = parents.get(node)
+        while current is not None and current is not stop:
+            if local(current.tag) in names:
+                return True
+            current = parents.get(current)
+        return False
+
     features: list[dict[str, Any]] = []
-    placemarks = [el for el in root.iter() if local(el.tag) == "placemark"] or [root]
-    for el in placemarks:
+    hosts: list[ET.Element] = []
+    for el in root.iter():
+        kind = local(el.tag)
+        if kind == "placemark" or (
+            kind in {"groundoverlay", "photooverlay"} and not inside_other_placemark(el, root)
+        ):
+            hosts.append(el)
+    for el in hosts or [root]:
         name = ""
         for child in list(el):
             if local(child.tag) == "name" and (child.text or "").strip():
                 name = (child.text or "").strip()
                 break
         geoms: list[dict[str, Any]] = []
+        boxes: list[dict[str, Any]] = []
         for child in el.iter():
             if child is el or inside_other_placemark(child, el):
                 continue
@@ -133,6 +173,34 @@ def _parse_kml_simple(raw: bytes) -> dict[str, Any]:
                     if ring[0] != ring[-1]:
                         ring.append(ring[0])
                     geoms.append({"type": "Polygon", "coordinates": [ring]})
+            elif kind in {"latlonbox", "latlonaltbox"} and not inside_named(child, {"region"}, el):
+                vals: dict[str, float] = {}
+                for node in list(child):
+                    tag = local(node.tag)
+                    if tag in {"north", "south", "east", "west"} and (node.text or "").strip():
+                        try:
+                            vals[tag] = float((node.text or "").strip())
+                        except ValueError:
+                            continue
+                if {"north", "south", "east", "west"} <= vals.keys():
+                    west, south, east, north = vals["west"], vals["south"], vals["east"], vals["north"]
+                    boxes.append(
+                        {
+                            "type": "Polygon",
+                            "coordinates": [[[west, south], [east, south], [east, north], [west, north], [west, south]]],
+                        }
+                    )
+            elif kind == "latlonquad":
+                for node in child.iter():
+                    if local(node.tag) == "coordinates":
+                        ring = coords(node.text)
+                        if len(ring) >= 3:
+                            if ring[0] != ring[-1]:
+                                ring.append(ring[0])
+                            boxes.append({"type": "Polygon", "coordinates": [ring]})
+                        break
+        if not any(geom["type"] == "Polygon" for geom in geoms):
+            geoms.extend(boxes)
         for geom in geoms:
             features.append({"type": "Feature", "properties": {"name": name}, "geometry": geom})
     if not features:
@@ -141,6 +209,7 @@ def _parse_kml_simple(raw: bytes) -> dict[str, Any]:
 
 
 def _parse_kml_bytes(raw: bytes) -> dict[str, Any]:
+    raw = _kml_xml(raw)
     try:
         import geopandas as gpd
 

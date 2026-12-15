@@ -21,7 +21,7 @@ import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, 
 import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
 import { replaceStaleTles, tleDateSummary } from './predict/tleAge';
-import { KML_PARSE_ERROR, decodeKmlBytes, parseKmlToGeoJSON } from './predict/kml';
+import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { downloadAoiMapPng } from './predict/mapExport';
 import { computePasses, targetFromGeometry, trackAsDisplayed, validateTle } from './predict/passes';
@@ -836,20 +836,10 @@ export default function PredictView({
     setError('');
     setBusy('kml');
     try {
-      const lower = file.name.toLowerCase();
-      if (lower.endsWith('.kmz')) {
-        applyGeoJSON(await uploadGeometryFiles([file]), file.name);
-        return;
-      }
       const bytes = new Uint8Array(await file.arrayBuffer());
-      if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-        applyGeoJSON(await uploadGeometryFiles([file]), file.name);
-        return;
-      }
-      const text = decodeKmlBytes(bytes);
-      const fc = parseKmlToGeoJSON(text);
-      if (fc.features.length) applyGeoJSON(fc, file.name);
-      else applyGeoJSON(await uploadGeometryFiles([file]), file.name);
+      const fc = await kmlBytesToGeoJSON(bytes);
+      if (!fc.features.length) throw new Error(KML_PARSE_ERROR);
+      applyGeoJSON(fc, file.name);
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
       const failed =
