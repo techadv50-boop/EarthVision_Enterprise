@@ -139,8 +139,12 @@ export default function PredictView({
   active = true,
 }: {
   trackedSats: TrackedSat[];
-  /** Save a current TLE on every tracked satellite. */
-  onUpgradeTles?: () => Promise<{ noradId: number; line1: string; line2: string }[]>;
+  /** Download the Who is overhead catalog and refresh every tracked satellite from it. */
+  onUpgradeTles?: () => Promise<{
+    tracked: { noradId: number; line1: string; line2: string }[];
+    note: string;
+    tleDate: string | null;
+  }>;
   upgradingTles?: boolean;
   layersEpoch?: number;
   notes?: MapNote[];
@@ -206,6 +210,7 @@ export default function PredictView({
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
   const [tleNote, setTleNote] = useState('');
+  const [catalogDate, setCatalogDate] = useState<string | null>(null);
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
   const [mapExporting, setMapExporting] = useState(false);
   const [adminCountry, setAdminCountry] = useState<'pak' | 'ind' | null>(null);
@@ -935,7 +940,9 @@ export default function PredictView({
     setError('');
     setTleNote('');
     try {
-      const fromTrack = (await onUpgradeTles?.()) ?? [];
+      const result = await onUpgradeTles?.();
+      const fromTrack = result?.tracked ?? [];
+      if (result?.tleDate) setCatalogDate(result.tleDate);
       const byNorad = new Map(fromTrack.map((row) => [row.noradId, row]));
       let selected = sats.map((sat) => {
         const norad = sat.noradId ?? noradFromLine1(sat.line1);
@@ -952,20 +959,7 @@ export default function PredictView({
         selected = selected.map((sat) => byId.get(sat.id) ?? sat);
       }
       setSats(selected);
-      const extra = pending.filter((sat) => {
-        const next = selected.find((row) => row.id === sat.id);
-        return next != null && (next.line1 !== sat.line1 || next.line2 !== sat.line2);
-      }).length;
-      const updated = fromTrack.length + extra;
-      const tleDate = tleDateSummary(
-        [...fromTrack.map((row) => row.line1), ...selected.map((sat) => sat.line1)],
-        timeZone,
-      );
-      setTleNote(
-        updated
-          ? `Updated TLEs on ${updated} satellite${updated === 1 ? '' : 's'}${tleDate ? `. TLE date ${tleDate}` : ''}.`
-          : 'No TLE could be updated. The previous orbits are unchanged.',
-      );
+      setTleNote(result?.note || 'No TLE could be updated. The previous orbits are unchanged.');
     } catch {
       setError('Could not upgrade TLEs.');
     } finally {
@@ -1151,10 +1145,9 @@ export default function PredictView({
     }, 30);
   };
 
-  const tleDate = tleDateSummary(
-    (trackedSats.length ? trackedSats : sats).map((sat) => sat.line1),
-    timeZone,
-  );
+  const tleDate =
+    catalogDate ||
+    tleDateSummary((trackedSats.length ? trackedSats : sats).map((sat) => sat.line1), timeZone);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1965,7 +1958,7 @@ export default function PredictView({
             type="button"
             disabled={busy === 'tle' || upgradingTles}
             onClick={() => void upgradeSelected()}
-            title="Fetch the current orbit for every satellite and show the TLE date"
+            title="Download current orbits for every satellite in Who is overhead"
             className="rounded bg-amber-500 px-2 py-1 font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
           >
             {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}

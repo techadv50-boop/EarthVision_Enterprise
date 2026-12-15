@@ -226,9 +226,13 @@ async function readSaved(): Promise<ActiveSat[] | null> {
 
 const LIVE_WAIT_MS = 12_000;
 
-async function fetchLive(signal?: AbortSignal): Promise<ActiveSat[]> {
+async function fetchLive(signal?: AbortSignal, refresh = false): Promise<ActiveSat[]> {
   try {
-    const resp = await fetch('/celestrak/NORAD/elements/gp.php?GROUP=active&FORMAT=TLE', { signal });
+    const resp = await fetch('/celestrak/NORAD/elements/gp.php?GROUP=active&FORMAT=TLE', {
+      signal,
+      cache: 'no-store',
+      headers: refresh ? { 'X-Satpass-Refresh': '1' } : undefined,
+    });
     const text = await resp.text();
     if (!resp.ok || isCelestrakStub(text)) {
       throw new Error(
@@ -274,6 +278,19 @@ async function fetchCatalog(): Promise<ActiveSat[]> {
  * One download is shared by the whole page. A repeat download is refused by
  * Celestrak, so a refusal falls back to the last good copy.
  */
+/** Download the full Who is overhead catalog again, ignoring the saved copy. */
+export async function upgradeActiveCatalog(): Promise<ActiveSat[]> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 90_000);
+  try {
+    const sats = await fetchLive(ctrl.signal, true);
+    remember(sats, 'live');
+    return sats;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function loadActiveCatalog(force = false): Promise<ActiveSat[]> {
   const ttl = memory?.source === 'live' ? LIVE_TTL_MS : SAVED_TTL_MS;
   if (!force && memory && Date.now() - memory.at < ttl) return Promise.resolve(memory.sats);

@@ -25,6 +25,7 @@ import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
 import { tleDateSummary } from './predict/tleAge';
+import { upgradeActiveCatalog } from './watch/catalog';
 
 const PALETTE = [
   '#22d3ee',
@@ -200,59 +201,44 @@ export default function SatPassPage() {
     }
   };
 
-  /** Fetch a current TLE for every tracked satellite and save it on that satellite. */
+  /** Download the Who is overhead catalog and save those orbits on the tracked satellites too. */
   const upgradeTles = async () => {
     const list = sats;
-    if (!list.length) {
-      setTleNote('Add a satellite before upgrading TLEs.');
-      return [];
-    }
     setUpgrading(true);
-    setTleNote('');
+    setTleNote('Downloading the Who is overhead catalog…');
     setError('');
     const upgraded: { noradId: number; line1: string; line2: string }[] = [];
     try {
-      for (let i = 0; i < list.length; i += 4) {
-        const hits = await Promise.all(
-          list.slice(i, i + 4).map(async (sat) => {
-            const norad = sat.noradId ?? noradFromLine1(sat.line1);
-            if (norad == null) return null;
-            try {
-              const { data } = await satelliteApi.fetch(String(norad));
-              const hit = data.find((row) => row.norad_id === norad) ?? data[0];
-              if (!hit?.line1 || !hit.line2) return null;
-              return { sat, norad, hit };
-            } catch {
-              return null;
-            }
-          }),
+      const catalog = await upgradeActiveCatalog();
+      const byNorad = new Map(
+        catalog.flatMap((sat) => (sat.noradId == null ? [] : [[sat.noradId, sat] as const])),
+      );
+      for (const sat of list) {
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        const hit = norad == null ? undefined : byNorad.get(norad);
+        if (norad == null || !hit?.line1 || !hit.line2) continue;
+        const name = preferredSatName(norad, sat.name);
+        const id = await addFromTle(name, hit.line1, hit.line2, norad);
+        if (!id) continue;
+        setSats((prev) =>
+          prev.map((row) =>
+            row.id === id
+              ? { ...row, color: sat.color, visible: sat.visible, swathKm: sat.swathKm }
+              : row,
+          ),
         );
-        for (const item of hits) {
-          if (!item) continue;
-          const name = preferredSatName(item.norad, item.sat.name);
-          const id = await addFromTle(name, item.hit.line1, item.hit.line2, item.norad);
-          if (!id) continue;
-          setSats((prev) =>
-            prev.map((row) =>
-              row.id === id
-                ? { ...row, color: item.sat.color, visible: item.sat.visible, swathKm: item.sat.swathKm }
-                : row,
-            ),
-          );
-          upgraded.push({ noradId: item.norad, line1: item.hit.line1, line2: item.hit.line2 });
-        }
+        upgraded.push({ noradId: norad, line1: hit.line1, line2: hit.line2 });
       }
-      const missed = list.length - upgraded.length;
       const tleDate = tleDateSummary(
-        upgraded.map((row) => row.line1),
+        catalog.map((sat) => sat.line1),
         'Asia/Karachi',
       );
-      setTleNote(
-        upgraded.length
-          ? `Updated TLEs on ${upgraded.length} satellite${upgraded.length === 1 ? '' : 's'}${tleDate ? `. TLE date ${tleDate}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
-          : 'No TLE could be updated. The previous orbits are unchanged.',
-      );
-      return upgraded;
+      const note = `Updated TLEs on ${catalog.length.toLocaleString()} satellites in Who is overhead${tleDate ? `. TLE date ${tleDate}` : ''}.`;
+      setTleNote(note);
+      return { tracked: upgraded, note, tleDate };
+    } catch {
+      setTleNote('Could not download the Who is overhead catalog. The previous orbits are unchanged.');
+      return { tracked: upgraded, note: 'Could not download the Who is overhead catalog. The previous orbits are unchanged.', tleDate: null };
     } finally {
       setUpgrading(false);
     }
