@@ -1923,7 +1923,7 @@ export default function PredictView({
             type="button"
             disabled={busy === 'tle' || upgradingTles}
             onClick={() => void upgradeSelected()}
-            className="flex w-full items-center justify-center rounded bg-white/10 py-2 text-[12px] font-semibold text-cyan-100 ring-1 ring-cyan-500/40 hover:bg-white/20 disabled:opacity-50"
+            className="flex w-full items-center justify-center rounded bg-amber-500 py-2 text-[12px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
           >
             {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
           </button>
@@ -1960,6 +1960,15 @@ export default function PredictView({
           >
             <ImageDown className="h-3.5 w-3.5" />
             {mapExporting ? 'Exporting…' : 'Export map'}
+          </button>
+          <button
+            type="button"
+            disabled={busy === 'tle' || upgradingTles}
+            onClick={() => void upgradeSelected()}
+            title="Fetch the current orbit for every satellite and show the TLE date"
+            className="rounded bg-amber-500 px-2 py-1 font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
           </button>
           <button
             type="button"
