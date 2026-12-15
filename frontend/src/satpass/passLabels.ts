@@ -75,3 +75,78 @@ export function trackHeadingDeg(from: { lat: number; lon: number }, to: { lat: n
   if (deg < -90) deg += 180;
   return deg;
 }
+
+function lonNear(value: number, origin: number): number {
+  let delta = value - origin;
+  while (delta > 180) delta -= 360;
+  while (delta < -180) delta += 360;
+  return origin + delta;
+}
+
+function wrapLon(value: number): number {
+  let lon = value;
+  while (lon > 180) lon -= 360;
+  while (lon < -180) lon += 360;
+  return lon;
+}
+
+/** A point a fraction of the way along a pass, from the enter end toward the leave end. */
+export function pointAlongTrack(
+  samples: { lat: number; lon: number }[],
+  fraction: number,
+): { lat: number; lon: number; along: number } {
+  if (!samples.length) return { lat: 0, lon: 0, along: 0 };
+  if (samples.length === 1) return { lat: samples[0].lat, lon: samples[0].lon, along: 0 };
+  const along = Math.min(samples.length - 1, Math.max(0, fraction * (samples.length - 1)));
+  const index = Math.min(samples.length - 2, Math.floor(along));
+  const t = along - index;
+  const start = samples[index];
+  const end = samples[index + 1];
+  return {
+    lat: start.lat + (end.lat - start.lat) * t,
+    lon: wrapLon(start.lon + (lonNear(end.lon, start.lon) - start.lon) * t),
+    along,
+  };
+}
+
+/** Drop a point onto the nearest place on the pass. It cannot land off the line. */
+export function projectOntoTrack(
+  lat: number,
+  lon: number,
+  samples: { lat: number; lon: number }[],
+): { lat: number; lon: number; along: number } {
+  if (!samples.length) return { lat, lon, along: 0 };
+  if (samples.length === 1) return { lat: samples[0].lat, lon: samples[0].lon, along: 0 };
+  const cos = Math.cos((lat * Math.PI) / 180) || 0.2;
+  let bestD = Infinity;
+  let best = { lat: samples[0].lat, lon: samples[0].lon, along: 0 };
+  for (let i = 0; i < samples.length - 1; i += 1) {
+    const start = samples[i];
+    const end = samples[i + 1];
+    const ax = lonNear(start.lon, lon) * cos;
+    const ay = start.lat;
+    const bx = lonNear(end.lon, lon) * cos;
+    const by = end.lat;
+    const px = lon * cos;
+    const py = lat;
+    const abx = bx - ax;
+    const aby = by - ay;
+    const length2 = abx * abx + aby * aby;
+    const t = length2 === 0 ? 0 : Math.min(1, Math.max(0, ((px - ax) * abx + (py - ay) * aby) / length2));
+    const qx = ax + abx * t;
+    const qy = ay + aby * t;
+    const dist = (qx - px) ** 2 + (qy - py) ** 2;
+    if (dist < bestD) {
+      bestD = dist;
+      best = { lat: qy, lon: wrapLon(qx / cos), along: i + t };
+    }
+  }
+  return best;
+}
+
+/** Heading of the pass at a distance along it, in the same units projectOntoTrack returns. */
+export function headingAlongTrack(samples: { lat: number; lon: number }[], along: number): number {
+  if (samples.length < 2) return 0;
+  const index = Math.min(samples.length - 2, Math.max(0, Math.floor(along)));
+  return trackHeadingDeg(samples[index], samples[index + 1]);
+}

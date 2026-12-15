@@ -18,7 +18,7 @@ import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/cat
 import { clockInZone, durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
-import { planPassLabels, trackHeadingDeg } from './passLabels';
+import { headingAlongTrack, pointAlongTrack, projectOntoTrack } from './passLabels';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
 
@@ -225,65 +225,29 @@ function wordEdge(px: number, outline: boolean, outlineColor: string) {
   return `text-shadow:${haloShadow(px, outline, outlineColor)}`;
 }
 
-function timeIcon(
-  text: string,
-  color: string,
-  side: 'above' | 'below',
-  size = 12,
-  outline = true,
-  outlineColor = '#041018',
-) {
-  const safe = escapeHtml(text);
-  const paint = cssColor(color, '#38bdf8');
-  const px = clampLabelSize(size, 12);
-  const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
-  const height = px + 8 + pad * 2;
-  const width = Math.max(108, Math.ceil(text.length * px * 0.62) + 16 + pad * 2);
-  const anchor: [number, number] = side === 'above' ? [Math.round(width / 2), height] : [Math.round(width / 2), 0];
-  return L.divIcon({
-    className: '',
-    iconSize: [width, height],
-    iconAnchor: anchor,
-    html: `<div data-pass-label title="Drag to move. Click to edit the time, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 ${px}px Inter,sans-serif;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
-  });
-}
-
-function areaFrame(areas: PredictTarget[]): L.LatLngBounds | null {
-  let bounds: L.LatLngBounds | null = null;
-  for (const area of areas) {
-    let next: L.LatLngBounds;
-    if (area.kind === 'point' || area.geometry.type === 'Point') {
-      const dLat = (area.bufferKm ?? 20) / 110.574;
-      const dLon = dLat / Math.max(0.2, Math.cos((area.lat * Math.PI) / 180));
-      next = L.latLngBounds([area.lat - dLat, area.lon - dLon], [area.lat + dLat, area.lon + dLon]);
-    } else {
-      next = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
-    }
-    if (!next.isValid()) continue;
-    bounds = bounds ? bounds.extend(next) : next;
-  }
-  return bounds;
-}
-
-function trackNameIcon(
+function passLabelIcon(
   text: string,
   angle: number,
   color: string,
-  size = 13,
-  outline = true,
-  outlineColor = '#041018',
+  size: number,
+  outline: boolean,
+  outlineColor: string,
+  kind: 'name' | 'time',
 ) {
   const safe = escapeHtml(text);
-  const paint = cssColor(color, '#f8fafc');
-  const px = clampLabelSize(size, 13);
+  const paint = cssColor(color, kind === 'name' ? '#f8fafc' : '#38bdf8');
+  const px = clampLabelSize(size, kind === 'name' ? 13 : 12);
   const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
-  const height = px + 10 + pad * 2;
-  const width = Math.max(88, Math.ceil(text.length * px * 0.64) + 16 + pad * 2);
+  const height = px + (kind === 'name' ? 10 : 8) + pad * 2;
+  const width = Math.max(kind === 'name' ? 88 : 108, Math.ceil(text.length * px * (kind === 'name' ? 0.64 : 0.62)) + 16 + pad * 2);
+  const title = kind === 'name'
+    ? 'Drag along the pass. Click to edit the name, color, and size.'
+    : 'Drag along the pass. Click to edit the time, color, and size.';
   return L.divIcon({
     className: '',
     iconSize: [width, height],
     iconAnchor: [Math.round(width / 2), Math.round(height / 2)],
-    html: `<div data-pass-label title="Drag to move. Click to edit the name, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="${title}" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:${kind === 'name' ? 700 : 600} ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -693,7 +657,7 @@ export default function PredictMap({
         text: string,
         color: string,
         kind: 'name' | 'time',
-        iconFor: (value: string, paint: string, size: number, edge: boolean, edgeColor: string) => L.DivIcon,
+        rail: { lat: number; lon: number }[],
       ) => {
         const saved = draggedLabels.current.get(key);
         const shown = saved?.text ?? text;
@@ -701,21 +665,34 @@ export default function PredictMap({
         const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
         const edgeOn = saved?.outline ?? wordOutline;
         const edgeInk = cssColor(saved?.outlineColor || outlineColor, outlineColor);
-        const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
+        const parked = projectOntoTrack(saved?.lat ?? lat, saved?.lon ?? lon, rail);
+        let marker: L.Marker | null = null;
+        const iconFor = (value: string, ink: string, size: number, edge: boolean, edgeColor: string) => {
+          const at = marker?.getLatLng() ?? L.latLng(parked.lat, parked.lon);
+          const onLine = projectOntoTrack(at.lat, at.lng, rail);
+          return passLabelIcon(value, headingAlongTrack(rail, onLine.along), ink, size, edge, edgeColor, kind);
+        };
+        const turn = (at: L.LatLng) => {
+          const onLine = projectOntoTrack(at.lat, at.lng, rail);
+          const root = marker?.getElement()?.querySelector('[data-pass-label]') as HTMLElement | null;
+          if (root) root.style.transform = `rotate(${headingAlongTrack(rail, onLine.along).toFixed(1)}deg)`;
+          return onLine;
+        };
+        marker = L.marker([parked.lat, parked.lon], {
           pane: 'markerPane',
           draggable: true,
-          autoPan: true,
+          autoPan: false,
           bubblingMouseEvents: false,
           icon: iconFor(shown, paint, px, edgeOn, edgeInk),
           zIndexOffset: 900,
         });
         const arm = () => {
-          const root = marker.getElement();
+          const root = marker?.getElement();
           if (!root || root.dataset.passArmed) return;
           root.dataset.passArmed = '1';
           root.style.touchAction = 'none';
           root.style.overflow = 'visible';
-          // A single finger still drags the name. A pinch or a scroll reaches the map.
+          // A single finger still drags the label. A pinch or a scroll reaches the map.
           L.DomEvent.on(root, 'mousedown dblclick', L.DomEvent.stopPropagation);
           L.DomEvent.on(root, 'touchstart', (ev: Event) => {
             const touches = (ev as TouchEvent).touches;
@@ -725,11 +702,12 @@ export default function PredictMap({
         };
         marker.on('add', arm);
         const remember = (persist: boolean) => {
-          const at = marker.getLatLng();
+          const onLine = turn(marker!.getLatLng());
+          marker!.setLatLng([onLine.lat, onLine.lon]);
           const prev = draggedLabels.current.get(key);
           draggedLabels.current.set(key, {
-            lat: at.lat,
-            lon: at.lng,
+            lat: onLine.lat,
+            lon: onLine.lon,
             text: prev?.text,
             color: prev?.color,
             size: prev?.size,
@@ -737,11 +715,11 @@ export default function PredictMap({
             outlineColor: prev?.outlineColor,
           });
           if (persist) writeLabelEdits(draggedLabels.current);
-          return at;
+          return onLine;
         };
         marker.on('click', (ev) => {
           L.DomEvent.stop(ev);
-          const at = marker.getLatLng();
+          const at = marker!.getLatLng();
           const current = draggedLabels.current.get(key);
           const words = current?.text ?? text;
           const ink = cssColor(current?.color || color, color);
@@ -773,67 +751,42 @@ export default function PredictMap({
         marker.on('dragend', () => {
           map.dragging.enable();
           const at = remember(true);
-          const pt = map.latLngToContainerPoint(at);
+          const pt = map.latLngToContainerPoint([at.lat, at.lon]);
           setLabelEditor((current) => (current && current.key === key ? { ...current, x: pt.x, y: pt.y } : current));
         });
         labelMarkers.current.set(key, { marker, iconFor, arm });
         overlay.addLayer(marker);
       };
       sourceTracks.forEach((track) => {
-        if (timeHidden?.has(track.satelliteId)) return;
+        const rail = track.aoiSamples && track.aoiSamples.length >= 2 ? track.aoiSamples : track.samples;
+        if (rail.length < 2) return;
         const pass = passById.get(track.passId);
-        const plan = planPassLabels(track.samples, track.aoiSamples, targets);
-        if (!plan) return;
         const paint = paintFor(track.passId, track.satelliteId);
         const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
-        const heading =
-          plan.nameAt.utcMs <= plan.nameNear.utcMs
-            ? trackHeadingDeg(plan.nameAt, plan.nameNear)
-            : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(
-          `${track.passId}:name`,
-          plan.nameAt.lat,
-          plan.nameAt.lon,
-          name,
-          '#f8fafc',
-          'name',
-          (value, ink, size, edge, edgeColor) => trackNameIcon(value, heading, ink, size, edge, edgeColor),
-        );
-        const named = targets.filter((area) => area.name === pass?.targetName);
-        const frame = areaFrame(named.length ? named : targets);
-        const stagger = (sourceTracks.indexOf(track) % 5) * 26;
-        let above = L.latLng(plan.enter.lat, plan.enter.lon);
-        let below = L.latLng(plan.leave.lat, plan.leave.lon);
-        if (frame) {
-          try {
-            const midLon = (frame.getWest() + frame.getEast()) / 2;
-            const top = map.latLngToContainerPoint([frame.getNorth(), midLon]);
-            const bottom = map.latLngToContainerPoint([frame.getSouth(), midLon]);
-            above = map.containerPointToLatLng(L.point(top.x + stagger, top.y - 4));
-            below = map.containerPointToLatLng(L.point(bottom.x + stagger, bottom.y + 4));
-          } catch {
-            /* The map pane is not ready; keep the times on the track ends. */
-          }
-        }
-        const enterText = clockInZone(plan.enter.utcMs, timeZone, false, true);
-        const leaveText = clockInZone(plan.leave.utcMs, timeZone, false, true);
+        const middle = pointAlongTrack(rail, 0.5);
+        addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, '#f8fafc', 'name', rail);
+        if (timeHidden?.has(track.satelliteId)) return;
+        const enter = pointAlongTrack(rail, 0.12);
+        const leave = pointAlongTrack(rail, 0.88);
+        const enterSample = rail[0];
+        const leaveSample = rail[rail.length - 1];
         addDragLabel(
           `${track.passId}:enter`,
-          above.lat,
-          above.lng,
-          enterText,
+          enter.lat,
+          enter.lon,
+          clockInZone(enterSample.utcMs, timeZone, false, true),
           paint,
           'time',
-          (value, ink, size, edge, edgeColor) => timeIcon(value, ink, 'above', size, edge, edgeColor),
+          rail,
         );
         addDragLabel(
           `${track.passId}:leave`,
-          below.lat,
-          below.lng,
-          leaveText,
+          leave.lat,
+          leave.lon,
+          clockInZone(leaveSample.utcMs, timeZone, false, true),
           paint,
           'time',
-          (value, ink, size, edge, edgeColor) => timeIcon(value, ink, 'below', size, edge, edgeColor),
+          rail,
         );
       });
     }
