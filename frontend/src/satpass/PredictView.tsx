@@ -930,7 +930,9 @@ export default function PredictView({
   };
 
   const upgradeSelected = async () => {
-    if (!sats.length) {
+    const usingPage = sats.length > 0;
+    const onPage = usingPage ? sats : trackedSats;
+    if (!onPage.length) {
       setTleNote('Add a satellite on this page before upgrading TLEs.');
       return;
     }
@@ -939,23 +941,30 @@ export default function PredictView({
     setTleNote('');
     const fresh: { noradId: number; line1: string; line2: string }[] = [];
     try {
-      const selected = await replaceStaleTles(sats, fetchOrbit, true);
-      setSats(selected);
+      const selected = usingPage
+        ? await replaceStaleTles(sats, fetchOrbit, true)
+        : await replaceStaleTles(trackedSats, fetchOrbit, true);
+      if (usingPage) {
+        setSats(sats.map((sat, i) => ({ ...sat, line1: selected[i].line1, line2: selected[i].line2 })));
+      }
       for (let i = 0; i < selected.length; i += 1) {
         const sat = selected[i];
         const norad = sat.noradId ?? noradFromLine1(sat.line1);
         if (norad == null) continue;
-        if (sat.line1 === sats[i].line1 && sat.line2 === sats[i].line2) continue;
+        if (sat.line1 === onPage[i].line1 && sat.line2 === onPage[i].line2) continue;
         fresh.push({ noradId: norad, line1: sat.line1, line2: sat.line2 });
       }
       if (fresh.length) await onSaveTles?.(fresh);
-      const date = tleDateSummary(selected.map((sat) => sat.line1), timeZone);
+      const date = tleDateSummary(
+        selected.map((sat) => sat.line1),
+        timeZone,
+      );
       if (date) setCatalogDate(date);
-      const missed = sats.length - fresh.length;
+      const missed = onPage.length - fresh.length;
       setTleNote(
         fresh.length
-          ? `Updated TLEs on ${fresh.length} satellite${fresh.length === 1 ? '' : 's'} on the Predict map${date ? `. TLE date ${date}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
-          : 'No TLE could be updated. The previous orbits are unchanged.',
+          ? `Updated TLEs on ${fresh.length} satellite${fresh.length === 1 ? '' : 's'} on the Predict page${date ? `. TLE date ${date}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          : `TLEs on this page are already current${date ? `. TLE date ${date}` : ''}.`,
       );
     } catch {
       setError('Could not upgrade TLEs.');
@@ -1142,7 +1151,9 @@ export default function PredictView({
     }, 30);
   };
 
-  const tleDate = catalogDate || tleDateSummary(sats.map((sat) => sat.line1), timeZone);
+  const tleDate =
+    catalogDate ||
+    tleDateSummary((sats.length ? sats : trackedSats).map((sat) => sat.line1), timeZone);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">

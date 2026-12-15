@@ -528,6 +528,16 @@ export default function WatchView({
     other: matched.filter((hit) => markerGroup(hit.name) === 'other').length,
   };
   const chooseHighlight = (group: MarkerGroup) => setHighlight((current) => (current === group ? null : group));
+  const catalogDate = useMemo(
+    () =>
+      catalog?.length
+        ? tleDateSummary(
+            catalog.map((sat) => sat.line1),
+            'Asia/Karachi',
+          )
+        : null,
+    [catalog],
+  );
 
   const upgradeCatalog = async () => {
     setUpgrading(true);
@@ -545,10 +555,11 @@ export default function WatchView({
       );
       await onCatalogUpgraded?.(sats);
     } catch (err) {
+      if (catalogDate) setUpgradeDate(catalogDate);
+      const count = catalog?.length ?? 0;
+      const reason = err instanceof Error ? err.message : 'Could not download the catalog';
       setUpgradeNote(
-        err instanceof Error
-          ? `${err.message}. The previous catalog is unchanged.`
-          : 'Could not download the catalog. The previous orbits are unchanged.',
+        `${reason}. The previous catalog${count ? ` of ${count.toLocaleString()} satellites` : ''} is unchanged${catalogDate ? `. TLE date ${catalogDate}` : ''}.`,
       );
     } finally {
       setUpgrading(false);
@@ -581,7 +592,7 @@ export default function WatchView({
               title="Download current orbits for every satellite in the active catalog"
               className="mt-2 flex w-full items-center justify-center rounded bg-amber-500 py-2 text-[12px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
             >
-              {upgrading ? 'Upgrading…' : upgradeDate ? `Upgrade TLEs · ${upgradeDate}` : 'Upgrade TLEs'}
+              {upgrading ? 'Upgrading…' : (upgradeDate || catalogDate) ? `Upgrade TLEs · ${upgradeDate || catalogDate}` : 'Upgrade TLEs'}
             </button>
             {upgradeNote && <p className="mt-1 text-[11px] text-cyan-200">{upgradeNote}</p>}
           </div>
