@@ -20,6 +20,7 @@ import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
 import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
+import { replaceStaleTles } from './predict/tleAge';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { downloadAoiMapPng } from './predict/mapExport';
@@ -45,7 +46,6 @@ import {
   dateFromLocalInput,
   durationLabel,
   formatUtc,
-  spansAmAndPm,
 } from './predict/time';
 import {
   AOI_COLORS,
@@ -903,11 +903,28 @@ export default function PredictView({
     }
   };
 
-  const addAllTracked = () => {
+  const freshLines = <T extends { line1: string; line2: string; noradId?: number | null }>(rows: T[]) =>
+    replaceStaleTles(rows, async (norad) => {
+      const { data } = await satelliteApi.fetch(String(norad));
+      const hit = data.find((row) => row.norad_id === norad) ?? data[0];
+      return hit?.line1 && hit.line2 ? { line1: hit.line1, line2: hit.line2 } : null;
+    });
+
+  const addAllTracked = async () => {
+    setBusy('sat');
+    setError('');
+    let source = trackedSats;
+    try {
+      source = await freshLines(trackedSats);
+    } catch {
+      source = trackedSats;
+    } finally {
+      setBusy('');
+    }
     const used = new Set(sats.map((sat) => sat.color));
     const next = [...sats];
     let added = 0;
-    for (const sat of trackedSats) {
+    for (const sat of source) {
       if (validateTle(sat.name, sat.line1, sat.line2)) continue;
       const norad = sat.noradId ?? noradFromLine1(sat.line1);
       const exists =
@@ -1032,11 +1049,18 @@ export default function PredictView({
       return;
     }
     setComputing(true);
+    let working = sats;
+    try {
+      working = await freshLines(sats);
+      setSats(working);
+    } catch {
+      working = sats;
+    }
     window.setTimeout(() => {
       try {
         const parts = areas.map((area) => {
           try {
-            return tagResult(computePasses(sats, area, options), area.name);
+            return tagResult(computePasses(working, area, options), area.name);
           } catch (err) {
             return {
               warnings: [`${area.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`],
@@ -1455,7 +1479,7 @@ export default function PredictView({
               B. Satellite selection (TLE)
             </h2>
             <p className="mb-2 text-[11px] text-gray-500">
-              Prediction starts empty. Click a satellite from Track to load its latest TLE.
+              Prediction starts empty. Saved orbits refresh from Celestrak when you open the site, and again before Compute when a TLE is more than 12 hours old.
             </p>
             {trackedSats.length > 0 ? (
               <div className="mb-2">
@@ -1464,7 +1488,7 @@ export default function PredictView({
                   <button
                     type="button"
                     disabled={busy === 'sat'}
-                    onClick={addAllTracked}
+                    onClick={() => void addAllTracked()}
                     className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
                   >
                     Add all satellites
@@ -1674,7 +1698,7 @@ export default function PredictView({
               </div>
             </label>
             <p className="mt-1 text-[10px] text-gray-500">
-              Set the clock as well as the date. Times use the selected time zone. Today fills 12:00 AM through 11:59 PM.
+              Set the clock as well as the date. Times use the selected time zone, in 24-hour form. Today fills 00:00 through 23:59.
             </p>
             <div className="mt-2 flex flex-wrap gap-1">
               <button
@@ -2114,12 +2138,7 @@ export default function PredictView({
                           Swath
                         </label>
                       </div>
-                      {satPasses.map((p) => {
-                        const halfDay = spansAmAndPm(
-                          satPasses.map((pass) => Date.parse(pass.startUtc)),
-                          timeZone,
-                        );
-                        return (
+                      {satPasses.map((p) => (
                         <label key={p.passId} className="ml-5 flex items-start gap-1.5 text-[10px] text-gray-400">
                           <input
                             type="checkbox"
@@ -2152,12 +2171,11 @@ export default function PredictView({
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
                             </span>
                             <span className="block pl-2.5 text-gray-500">
-                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, halfDay, true)}–{clockInZone(Date.parse(p.endUtc), timeZone, halfDay, true)}
+                              {p.passDateUtc} {clockInZone(Date.parse(p.startUtc), timeZone, false, true)}–{clockInZone(Date.parse(p.endUtc), timeZone, false, true)}
                             </span>
                           </span>
                         </label>
-                        );
-                      })}
+                      ))}
                     </div>
                   );
                 })}

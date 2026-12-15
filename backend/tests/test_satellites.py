@@ -88,6 +88,40 @@ def test_canonicalize_collapsed_risat_line1():
     assert out[20:32].startswith("250.")
 
 
+def test_old_tle_is_not_fresh():
+    from datetime import datetime, timezone
+
+    from app.routers.satellites import _tle_is_fresh
+
+    now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+    assert not _tle_is_fresh(CARTOSAT_2A_L1, now)
+    fresh = CARTOSAT_2A_L1[:20] + "349.00000000" + CARTOSAT_2A_L1[32:]
+    assert _tle_is_fresh(fresh, now)
+
+
+@pytest.mark.asyncio
+async def test_refresh_replaces_a_stale_tle(client, auth_headers):
+    from app.schemas.satellite import TleResult
+
+    added = await client.post(
+        "/api/v1/satellites",
+        headers=auth_headers,
+        json={"name": "CARTOSAT-2A", "line1": CARTOSAT_2A_L1, "line2": CARTOSAT_2A_L2},
+    )
+    assert added.status_code == 201, added.text
+    newer = TleResult(
+        name="CARTOSAT-2A",
+        norad_id=32783,
+        line1=CARTOSAT_2A_L1[:20] + "349.00000000" + CARTOSAT_2A_L1[32:],
+        line2=CARTOSAT_2A_L2,
+    )
+    with patch("app.routers.satellites._fetch_current_tle", new_callable=AsyncMock, return_value=newer):
+        resp = await client.post("/api/v1/satellites/refresh", headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body[0]["tle_line1"][18:32] == "26349.00000000"
+
+
 def test_canonicalize_keeps_aligned_line():
     assert canonicalize_line1(CARTOSAT_2A_L1) == CARTOSAT_2A_L1
     assert canonicalize_line2(CARTOSAT_2A_L2) == CARTOSAT_2A_L2

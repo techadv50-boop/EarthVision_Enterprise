@@ -568,7 +568,7 @@ export default function HistoryView({
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wide text-cyan-400">History</h2>
             <p className="mt-1 text-[11px] leading-relaxed text-gray-400">
-              Pakistani and Indian imaging satellites start on the globe. Move the day from 12:00 AM to 11:59 PM and each satellite follows the slider, with a short track only where it is moving now. Watch a country, province, district, or a shape you draw, and the day report lists when each satellite enters and leaves it.
+              Pakistani and Indian imaging satellites start on the globe. Move the day from 00:00 to 23:59 and each satellite follows the slider, with a short track only where it is moving now. Watch a country, province, district, or a shape you draw, and the day report lists when each satellite enters and leaves it.
             </p>
             <p className="mt-1 text-[11px] text-gray-500">
               {catalogLoading
@@ -956,7 +956,7 @@ export default function HistoryView({
         <div className="shrink-0 border-t border-white/10 bg-gray-950 px-4 py-3">
           <div className="mb-1 flex items-baseline justify-between gap-3">
             <div className="text-lg font-semibold tabular-nums text-cyan-100">{formatSecond(second)}</div>
-            <div className="text-[11px] text-gray-500">12:00 AM to 11:59 PM · times follow this computer</div>
+            <div className="text-[11px] text-gray-500">00:00 to 23:59 · times follow this computer</div>
           </div>
           <input
             type="range"
