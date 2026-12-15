@@ -758,22 +758,21 @@ export default function PredictMap({
         overlay.addLayer(marker);
       };
       sourceTracks.forEach((track) => {
-        const rail = track.aoiSamples && track.aoiSamples.length >= 2 ? track.aoiSamples : track.samples;
+        const rail = track.samples;
         if (rail.length < 2) return;
+        const span = track.aoiSamples && track.aoiSamples.length >= 2 ? track.aoiSamples : rail;
         const pass = passById.get(track.passId);
         const paint = paintFor(track.passId, track.satelliteId);
         const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
-        const middle = pointAlongTrack(rail, 0.5);
+        const middle = pointAlongTrack(span, 0.5);
         addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, '#f8fafc', 'name', rail);
         if (timeHidden?.has(track.satelliteId)) return;
-        const enter = pointAlongTrack(rail, 0.12);
-        const leave = pointAlongTrack(rail, 0.88);
-        const enterSample = rail[0];
-        const leaveSample = rail[rail.length - 1];
+        const enterSample = span[0];
+        const leaveSample = span[span.length - 1];
         addDragLabel(
           `${track.passId}:enter`,
-          enter.lat,
-          enter.lon,
+          enterSample.lat,
+          enterSample.lon,
           clockInZone(enterSample.utcMs, timeZone, false, true),
           paint,
           'time',
@@ -781,8 +780,8 @@ export default function PredictMap({
         );
         addDragLabel(
           `${track.passId}:leave`,
-          leave.lat,
-          leave.lon,
+          leaveSample.lat,
+          leaveSample.lon,
           clockInZone(leaveSample.utcMs, timeZone, false, true),
           paint,
           'time',
