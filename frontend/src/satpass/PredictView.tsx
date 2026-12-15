@@ -2290,8 +2290,11 @@ export default function PredictView({
                                   onChange={(event) => setPassColor(p.passId, event.target.value)}
                                   className="mr-1 inline-block h-3.5 w-4 cursor-pointer bg-transparent align-middle"
                                 />
-                                <span className="font-mono text-gray-300">
-                                  {p.satelliteName} P{p.passNumber}
+                                <span
+                                  className="font-mono"
+                                  style={{ color: passColors[p.passId] ?? passPaintColor(p.passId, p.satelliteId) }}
+                                >
+                                  {p.satelliteName.replace(/ P\d+$/, '')}
                                 </span>
                               </span>
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>

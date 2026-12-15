@@ -247,7 +247,7 @@ function passLabelIcon(
     className: '',
     iconSize: [width, height],
     iconAnchor: [Math.round(width / 2), Math.round(height / 2)],
-    html: `<div data-pass-label title="${title}" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:${kind === 'name' ? 700 : 600} ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="${title}" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint} !important;font:${kind === 'name' ? 700 : 600} ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -660,8 +660,11 @@ export default function PredictMap({
         rail: { lat: number; lon: number }[],
       ) => {
         const saved = draggedLabels.current.get(key);
-        const shown = saved?.text ?? text;
-        const paint = cssColor(saved?.color || color, color);
+        const storedWords = saved?.text?.trim();
+        const carriedPassNumber = storedWords != null && storedWords.replace(/ P\d+$/, '') === text.trim();
+        const shown = !storedWords || carriedPassNumber ? text : storedWords;
+        const storedInk = saved?.color?.toLowerCase();
+        const paint = !storedInk || storedInk === '#f8fafc' ? cssColor(color, color) : cssColor(storedInk, color);
         const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
         const edgeOn = saved?.outline ?? wordOutline;
         const edgeInk = cssColor(saved?.outlineColor || outlineColor, outlineColor);
@@ -721,8 +724,8 @@ export default function PredictMap({
           L.DomEvent.stop(ev);
           const at = marker!.getLatLng();
           const current = draggedLabels.current.get(key);
-          const words = current?.text ?? text;
-          const ink = cssColor(current?.color || color, color);
+          const words = shown;
+          const ink = paint;
           const chosen = clampLabelSize(current?.size, kind === 'name' ? 13 : 12);
           const edgeOn = current?.outline ?? wordOutline;
           const edgeInk = cssColor(current?.outlineColor || outlineColor, outlineColor);
@@ -763,7 +766,7 @@ export default function PredictMap({
         const span = track.aoiSamples && track.aoiSamples.length >= 2 ? track.aoiSamples : rail;
         const pass = passById.get(track.passId);
         const paint = paintFor(track.passId, track.satelliteId);
-        const name = pass?.satelliteName || track.satelliteName;
+        const name = (pass?.satelliteName || track.satelliteName).replace(/ P\d+$/, '');
         const middle = pointAlongTrack(span, 0.5);
         addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, paint, 'name', rail);
         if (timeHidden?.has(track.satelliteId)) return;
