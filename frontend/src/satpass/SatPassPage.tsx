@@ -24,6 +24,7 @@ import { hydrateFixedEventAreas, loadFixedEventAreas, storeFixedEventAreas, type
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
+import { tleDateSummary } from './predict/tleAge';
 
 const PALETTE = [
   '#22d3ee',
@@ -242,9 +243,13 @@ export default function SatPassPage() {
         }
       }
       const missed = list.length - upgraded.length;
+      const tleDate = tleDateSummary(
+        upgraded.map((row) => row.line1),
+        'Asia/Karachi',
+      );
       setTleNote(
         upgraded.length
-          ? `Updated TLEs on ${upgraded.length} satellite${upgraded.length === 1 ? '' : 's'}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          ? `Updated TLEs on ${upgraded.length} satellite${upgraded.length === 1 ? '' : 's'}${tleDate ? `. TLE date ${tleDate}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
           : 'No TLE could be updated. The previous orbits are unchanged.',
       );
       return upgraded;
@@ -358,6 +363,11 @@ export default function SatPassPage() {
     >
       {label}
     </button>
+  );
+
+  const trackedTleDate = tleDateSummary(
+    sats.map((sat) => sat.line1),
+    'Asia/Karachi',
   );
 
   return (
@@ -572,7 +582,7 @@ export default function SatPassPage() {
                 onClick={() => void upgradeTles()}
                 className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
               >
-                {upgrading ? 'Upgrading…' : 'Upgrade TLEs'}
+                {upgrading ? 'Upgrading…' : trackedTleDate ? `Upgrade TLEs · ${trackedTleDate}` : 'Upgrade TLEs'}
               </button>
             </div>
             {tleNote && <p className="mb-1 text-[11px] text-cyan-200">{tleNote}</p>}

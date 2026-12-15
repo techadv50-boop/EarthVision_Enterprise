@@ -22,6 +22,28 @@ export function tleIsFresh(line1: string, now = Date.now()): boolean {
   return Math.abs(now - epoch) < TLE_FRESH_MS;
 }
 
+/** Calendar date of a TLE epoch, such as 15 Dec 2026. */
+export function formatTleDate(ms: number, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(ms));
+}
+
+/** One date when every TLE shares a day, otherwise the earliest and latest. */
+export function tleDateSummary(lines: string[], timeZone: string): string | null {
+  const stamps = lines
+    .map((line) => tleEpochMs(line))
+    .filter((ms): ms is number => ms != null)
+    .sort((a, b) => a - b);
+  if (!stamps.length) return null;
+  const first = formatTleDate(stamps[0], timeZone);
+  const last = formatTleDate(stamps[stamps.length - 1], timeZone);
+  return first === last ? first : `${first} – ${last}`;
+}
+
 type TleLines = { line1: string; line2: string; noradId?: number | null };
 
 /** Replace lines whose epoch is older than 12 hours. Pass force to replace every satellite. A failed lookup keeps the saved lines. */

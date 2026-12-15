@@ -20,7 +20,7 @@ import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
 import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
-import { replaceStaleTles } from './predict/tleAge';
+import { replaceStaleTles, tleDateSummary } from './predict/tleAge';
 import { parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { downloadAoiMapPng } from './predict/mapExport';
@@ -957,9 +957,13 @@ export default function PredictView({
         return next != null && (next.line1 !== sat.line1 || next.line2 !== sat.line2);
       }).length;
       const updated = fromTrack.length + extra;
+      const tleDate = tleDateSummary(
+        [...fromTrack.map((row) => row.line1), ...selected.map((sat) => sat.line1)],
+        timeZone,
+      );
       setTleNote(
         updated
-          ? `Updated TLEs on ${updated} satellite${updated === 1 ? '' : 's'}.`
+          ? `Updated TLEs on ${updated} satellite${updated === 1 ? '' : 's'}${tleDate ? `. TLE date ${tleDate}` : ''}.`
           : 'No TLE could be updated. The previous orbits are unchanged.',
       );
     } catch {
@@ -1146,6 +1150,11 @@ export default function PredictView({
       }
     }, 30);
   };
+
+  const tleDate = tleDateSummary(
+    (trackedSats.length ? trackedSats : sats).map((sat) => sat.line1),
+    timeZone,
+  );
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1550,7 +1559,7 @@ export default function PredictView({
                 onClick={() => void upgradeSelected()}
                 className="shrink-0 rounded bg-cyan-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
               >
-                {busy === 'tle' || upgradingTles ? 'Upgrading…' : 'Upgrade TLEs'}
+                {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
               </button>
             </div>
             {tleNote && <p className="mb-2 text-[11px] text-cyan-200">{tleNote}</p>}
