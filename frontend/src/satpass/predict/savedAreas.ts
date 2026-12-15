@@ -1,3 +1,4 @@
+import api from '../../services/api';
 import { sharedList } from '../sharedDrawings';
 import type { PredictTarget } from './types';
 
@@ -37,14 +38,35 @@ function parseSaved(value: unknown): SavedArea[] {
   return value.map((item) => normalize(item as StoredArea)).filter((item): item is SavedArea => item != null);
 }
 
-const savedLayers = sharedList<SavedArea>('/satpass/shared/saved-layers', KEY, parseSaved, true);
+const savedLayers = sharedList<SavedArea>('/satpass/shared/saved-layers', KEY, parseSaved);
+
+/** Shapes saved before the store was global live in per-account browser keys. */
+function claimAccountCopies() {
+  try {
+    const bags: SavedArea[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const storageKey = localStorage.key(i);
+      if (!storageKey || !storageKey.startsWith(`${KEY}.u`) || storageKey.endsWith('.dirty')) continue;
+      bags.push(...parseSaved(JSON.parse(localStorage.getItem(storageKey) || '[]')));
+    }
+    if (!bags.length) return;
+    const current = parseSaved(JSON.parse(localStorage.getItem(KEY) || '[]'));
+    const byId = new Map(current.map((area) => [area.id, area]));
+    for (const area of bags) byId.set(area.id, area);
+    localStorage.setItem(KEY, JSON.stringify([...byId.values()]));
+    localStorage.setItem(`${KEY}.dirty`, '1');
+  } catch {
+    /* The server copy is loaded on the next visit. */
+  }
+}
 
 export function loadSavedAreas(): SavedArea[] {
   return savedLayers.readLocal();
 }
 
-/** Load this account's permanent layers. The same sign-in sees them on every computer. */
+/** Load the shapes stored for every system. */
 export function hydrateSavedAreas(): Promise<SavedArea[]> {
+  claimAccountCopies();
   return savedLayers.hydrate();
 }
 
@@ -62,6 +84,27 @@ export function areasForRole(session: PredictTarget[], saved: SavedArea[], role:
   return [...kept, ...extra];
 }
 
-export function storeSavedAreas(areas: SavedArea[]) {
-  return savedLayers.persist(areas);
+/**
+ * Write shapes into the shared store.
+ * A shape already stored on another system stays, unless its id is in `removedIds`.
+ */
+export async function storeSavedAreas(areas: SavedArea[], removedIds: string[] = []): Promise<SavedArea[]> {
+  const removed = new Set(removedIds);
+  let remote: SavedArea[] = [];
+  try {
+    const { data } = await api.get('/satpass/shared/saved-layers', { skipAuthRedirect: true });
+    remote = parseSaved(data);
+  } catch {
+    remote = [];
+  }
+  const byId = new Map<string, SavedArea>();
+  for (const area of remote) {
+    if (!removed.has(area.id)) byId.set(area.id, area);
+  }
+  for (const area of areas) {
+    if (!removed.has(area.id)) byId.set(area.id, area);
+  }
+  const merged = [...byId.values()];
+  await savedLayers.persist(merged);
+  return merged;
 }

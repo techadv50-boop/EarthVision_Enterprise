@@ -1,4 +1,4 @@
-"""Event areas are shared. Saved layers stay with the signed-in account."""
+"""Event areas and saved layers are one store for every signed-in system."""
 
 from __future__ import annotations
 
@@ -69,20 +69,27 @@ async def test_event_areas_and_saved_layers_are_shared(client: AsyncClient, auth
     layers = await client.put("/api/v1/satpass/shared/saved-layers", headers=admin_headers, json=[LAYER])
     assert layers.status_code == 200, layers.text
     other = await client.get("/api/v1/satpass/shared/saved-layers", headers=auth_headers)
-    assert other.json() == []
-    own = await client.get("/api/v1/satpass/shared/saved-layers", headers=admin_headers)
-    assert own.json()[0]["name"] == "Karachi"
-    assert own.json()[0]["compute"] is False
+    assert other.json()[0]["name"] == "Karachi"
+    assert other.json()[0]["compute"] is False
 
     wiped = await client.put("/api/v1/satpass/shared/saved-layers", headers=auth_headers, json=[])
     assert wiped.json() == []
     still = await client.get("/api/v1/satpass/shared/saved-layers", headers=admin_headers)
-    assert still.json()[0]["name"] == "Karachi"
+    assert still.json() == []
 
     cleared = await client.put("/api/v1/satpass/shared/event-areas", headers=auth_headers, json=[])
     assert cleared.json() == []
     gone = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
     assert gone.json() == []
+
+
+def test_saved_layers_from_separate_accounts_combine_by_id():
+    from app.routers.shared_drawings import _merge_layers
+
+    second = {**LAYER, "id": "saved-Lahore", "name": "Lahore"}
+    merged = _merge_layers([LAYER], [second, {**LAYER, "compute": True}])
+    assert [item["id"] for item in merged] == ["saved-Karachi", "saved-Lahore"]
+    assert merged[0]["compute"] is True
 
 
 def test_a_long_layer_name_survives_and_a_bad_row_does_not_blank_the_list():

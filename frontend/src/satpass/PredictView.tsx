@@ -469,7 +469,7 @@ export default function PredictView({
         area.id === saved.id ? { ...area, target: { ...area.target, ...patch } } : area,
       );
       void storeSavedAreas(next).catch(() =>
-        setError('The layer change stayed on this browser. Sign in and save again so other systems can see it.'),
+        setError('The layer change stayed on this browser. Sign in and save again so every system can see it.'),
       );
       return next;
     });
@@ -513,7 +513,7 @@ export default function PredictView({
     });
     setError('');
     void storeSavedAreas(next).catch(() =>
-      setError('This browser kept the layer. Sign in and click Save again so this account can open it on another computer.'),
+      setError('This browser kept the layer. Sign in and click Save again so every system can open it.'),
     );
   };
 
@@ -546,7 +546,7 @@ export default function PredictView({
     });
     setError('');
     void storeSavedAreas(next).catch(() =>
-      setError('The new name stayed on this browser. Sign in and click Save again so this account can open it on another computer.'),
+      setError('The new name stayed on this browser. Sign in and click Save again so every system can open it.'),
     );
   };
 
@@ -578,7 +578,9 @@ export default function PredictView({
     const area = savedAreas.find((item) => item.id === id);
     setSavedAreas((prev) => {
       const next = prev.filter((item) => item.id !== id);
-      storeSavedAreas(next);
+      void storeSavedAreas(next, [id]).catch(() =>
+        setError('The delete stayed on this browser. Sign in and delete again so every system drops it.'),
+      );
       return next;
     });
     if (area) setTargets((prev) => prev.filter((item) => item.name !== area.name));
@@ -689,13 +691,51 @@ export default function PredictView({
     }
   };
 
+  const publishShapes = (items: PredictTarget[]) => {
+    const stamped: PredictTarget[] = [];
+    for (const item of items) {
+      const name = item.name.trim();
+      if (!name || !item.geometry) continue;
+      const id = item.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      stamped.push({ ...item, id, name });
+    }
+    if (!stamped.length) return;
+    setSavedAreas((prev) => {
+      let next = prev;
+      for (const named of stamped) {
+        const id = named.id || named.name;
+        const previous = next.find((area) => area.id === id);
+        next = [
+          ...next.filter((area) => area.id !== id),
+          {
+            id,
+            name: named.name,
+            visible: previous?.visible ?? true,
+            compute: previous?.compute ?? true,
+            target: { ...named, id },
+          },
+        ];
+      }
+      void storeSavedAreas(next)
+        .then((merged) => setSavedAreas(merged))
+        .catch(() => setError('This browser kept the shape. It will reach the other systems when the save succeeds.'));
+      return next;
+    });
+  };
+
   const applyDrawnAoi = (t: PredictTarget) => {
-    applyTarget({ ...t, source: 'map' }, 'add');
+    const drawn = {
+      ...t,
+      source: 'map' as const,
+      id: t.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    applyTarget(drawn, 'add');
+    publishShapes([drawn]);
     setPlaceQuery('');
     setFileNote(
       t.kind === 'area' && t.bufferKm == null
-        ? 'Polygon drawn on the map (shape kept, no buffer)'
-        : `Point drawn on the map · ${bufferKm} km AOI`,
+        ? 'Polygon drawn on the map and saved for every system'
+        : `Point drawn on the map · ${bufferKm} km AOI, saved for every system`,
     );
     setAoiDraw('off');
     setResult(null);
@@ -780,16 +820,24 @@ export default function PredictView({
         pieces.push({ name: named || (alone ? fallbackName : `${fallbackName} ${pieces.length + 1}`), geometry: part });
       }
     }
-    let added = 0;
+    const stored: PredictTarget[] = [];
     for (const piece of pieces) {
       const target = targetFromGeometry(piece.geometry, piece.name);
       if (!target) continue;
-      applyTarget(target, 'add');
-      added += 1;
+      const stamped = {
+        ...target,
+        source: 'upload' as const,
+        id: `area-${Date.now().toString(36)}-${stored.length}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      applyTarget(stamped, 'add');
+      stored.push(stamped);
     }
-    if (!added) throw new Error('Could not read coordinates from the file.');
+    if (!stored.length) throw new Error('Could not read coordinates from the file.');
+    publishShapes(stored);
     setPlaceQuery('');
-    setFileNote(`${added} area${added === 1 ? '' : 's'} kept separate for the pass calculation`);
+    setFileNote(
+      `${stored.length} area${stored.length === 1 ? '' : 's'} saved for every system`,
+    );
   };
 
   const resolvePlaces = async (query: string): Promise<PlaceHit[]> => {
@@ -1467,10 +1515,10 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area for this account, on every computer. Edit the name and click Save. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer for everyone.
+                An uploaded KML or a shape drawn on the map is stored for every system. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer everywhere.
               </p>
               {savedAreas.length === 0 ? (
-                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
+                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Upload a KML or draw a shape and it is kept here for every system.</p>
               ) : (
                 <ul className="mt-1 space-y-1">
                   {savedAreas.map((area) => (

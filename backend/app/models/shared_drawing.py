@@ -1,4 +1,4 @@
-"""Shared Predict drawings. Saved layers use one row per account."""
+"""Shared Predict drawings. Saved layers are one row for every system."""
 
 from datetime import datetime, timezone
 

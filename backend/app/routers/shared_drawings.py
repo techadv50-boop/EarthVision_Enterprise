@@ -1,7 +1,7 @@
 """Shared Predict drawings.
 
-Event areas are one list for the whole deployment. Saved layers belong to
-the signed-in account, so the same account sees them on every computer.
+Event areas and saved layers are each one list for the whole deployment.
+An uploaded KML or a drawn shape stored here is available on every system.
 Predict does not read event areas when it computes passes.
 """
 
@@ -13,6 +13,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
@@ -23,6 +24,7 @@ from app.models.user import User
 router = APIRouter(prefix="/satpass/shared", tags=["SatPass shared drawings"])
 
 EVENT_AREAS = "event-areas"
+GLOBAL_LAYERS = "saved-layers"
 MAX_ITEMS = 200
 
 
@@ -117,22 +119,51 @@ async def replace_event_areas(
     return await _write(db, EVENT_AREAS, items)
 
 
-def _account_layers(user: User) -> str:
-    return f"layers-{user.id}"
+def _merge_layers(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per id. A later copy of the same id replaces the earlier one."""
+    order: list[str] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    for group in groups:
+        for item in group:
+            item_id = str(item.get("id") or "")
+            if not item_id:
+                continue
+            if item_id not in by_id:
+                order.append(item_id)
+            by_id[item_id] = item
+    return [by_id[item_id] for item_id in order]
+
+
+async def _load_global_layers(db: AsyncSession) -> list[dict[str, Any]]:
+    """The shared store. The first read also gathers shapes saved under one account."""
+    if await db.get(SharedDrawing, GLOBAL_LAYERS) is not None:
+        return _kept(await _read(db, GLOBAL_LAYERS), SavedLayer)
+    legacy: list[dict[str, Any]] = []
+    rows = (await db.scalars(select(SharedDrawing).where(SharedDrawing.key.like("layers-%")))).all()
+    for row in rows:
+        try:
+            parsed = json.loads(row.payload or "[]")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, list):
+            legacy.extend(_kept(parsed, SavedLayer))
+    merged = _merge_layers(legacy)
+    await _write(db, GLOBAL_LAYERS, [SavedLayer.model_validate(item) for item in merged])
+    return merged
 
 
 @router.get("/saved-layers", response_model=list[SavedLayer])
 async def list_saved_layers(
-    user: Annotated[User, Depends(get_current_user)],
+    _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return _kept(await _read(db, _account_layers(user)), SavedLayer)
+    return await _load_global_layers(db)
 
 
 @router.put("/saved-layers", response_model=list[SavedLayer])
 async def replace_saved_layers(
     items: list[SavedLayer],
-    user: Annotated[User, Depends(get_current_user)],
+    _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _write(db, _account_layers(user), items)
+    return await _write(db, GLOBAL_LAYERS, items)
