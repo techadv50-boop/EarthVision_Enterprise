@@ -763,9 +763,9 @@ export default function PredictMap({
         const span = track.aoiSamples && track.aoiSamples.length >= 2 ? track.aoiSamples : rail;
         const pass = passById.get(track.passId);
         const paint = paintFor(track.passId, track.satelliteId);
-        const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
+        const name = pass?.satelliteName || track.satelliteName;
         const middle = pointAlongTrack(span, 0.5);
-        addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, '#f8fafc', 'name', rail);
+        addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, paint, 'name', rail);
         if (timeHidden?.has(track.satelliteId)) return;
         const enterSample = span[0];
         const leaveSample = span[span.length - 1];
