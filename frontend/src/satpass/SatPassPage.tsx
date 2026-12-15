@@ -152,10 +152,23 @@ export default function SatPassPage() {
   }, [sats]);
 
   useEffect(() => {
+    let cancelled = false;
+    const show = (data: SavedSatellite[]) => {
+      if (!cancelled) setSats(data.map((s, i) => toTracked(s, PALETTE[i % PALETTE.length])));
+    };
     satelliteApi
       .list()
-      .then(({ data }) => setSats(data.map((s, i) => toTracked(s, PALETTE[i % PALETTE.length]))))
+      .then(({ data }) => {
+        show(data);
+        return satelliteApi.refresh();
+      })
+      .then((refreshed) => {
+        if (refreshed) show(refreshed.data);
+      })
       .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const addFromTle = async (name: string, line1: string, line2: string, noradId?: number | null) => {

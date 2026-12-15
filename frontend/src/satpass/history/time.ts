@@ -34,9 +34,7 @@ export function formatSecond(total: number): string {
   const hour24 = Math.floor(clamped / 3600);
   const mins = Math.floor((clamped % 3600) / 60);
   const secs = clamped % 60;
-  const suffix = hour24 >= 12 ? 'PM' : 'AM';
-  const hour = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  return `${hour}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} ${suffix}`;
+  return `${String(hour24).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export function dateAtMinute(day: Date, minute: number): Date {
@@ -56,9 +54,7 @@ export function formatMinute(minute: number): string {
   const clamped = Math.max(0, Math.min(1439, minute));
   const hour24 = Math.floor(clamped / 60);
   const mins = clamped % 60;
-  const suffix = hour24 >= 12 ? 'PM' : 'AM';
-  const hour = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  return `${hour}:${String(mins).padStart(2, '0')} ${suffix}`;
+  return `${String(hour24).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
 export function formatClock(ms: number): string {
@@ -88,8 +84,5 @@ export function formatSpan(startMs: number, endMs: number): string {
 }
 
 export function hourTick(hour: number): string {
-  if (hour === 0) return '12a';
-  if (hour === 12) return '12p';
-  if (hour < 12) return `${hour}a`;
-  return `${hour - 12}p`;
+  return String(Math.max(0, Math.min(23, hour))).padStart(2, '0');
 }

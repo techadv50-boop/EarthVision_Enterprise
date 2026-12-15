@@ -29,32 +29,16 @@ export function formatUtc(isoUtc: string, withSeconds = true): string {
   return `${core} UTC`;
 }
 
-export function hourInZone(ms: number, timeZone: string): number {
-  const value = new Intl.DateTimeFormat('en-US', {
+/** Wall clock in `timeZone`, always 00–23. The third argument is unused and kept so older call sites stay valid. */
+export function clockInZone(ms: number, timeZone: string, _meridiem = false, withSeconds = false): string {
+  const text = new Intl.DateTimeFormat('en-GB', {
     timeZone,
-    hour: 'numeric',
-    hourCycle: 'h23',
-  })
-    .formatToParts(new Date(ms))
-    .find((part) => part.type === 'hour')?.value;
-  const hour = Number(value ?? 0);
-  return hour === 24 ? 0 : hour;
-}
-
-/** True when the clocks include a morning time and an evening time. */
-export function spansAmAndPm(timesMs: number[], timeZone: string): boolean {
-  const hours = timesMs.map((ms) => hourInZone(ms, timeZone));
-  return hours.some((hour) => hour < 12) && hours.some((hour) => hour >= 12);
-}
-
-export function clockInZone(ms: number, timeZone: string, meridiem: boolean, withSeconds = false): string {
-  return new Intl.DateTimeFormat(meridiem ? 'en-US' : 'en-GB', {
-    timeZone,
-    hour: meridiem ? 'numeric' : '2-digit',
+    hour: '2-digit',
     minute: '2-digit',
     second: withSeconds ? '2-digit' : undefined,
-    hour12: meridiem,
+    hourCycle: 'h23',
   }).format(new Date(ms));
+  return text.replace(/(^|\D)24:/g, '$100:');
 }
 
 export function durationLabel(sec: number): string {
@@ -124,14 +108,14 @@ export function dateFromLocalInput(value: string, timeZone = 'UTC'): Date {
   return new Date(utc);
 }
 
-/** Today's calendar day as datetime-local 12:00 AM → 11:59 PM in `timeZone`. */
+/** Today's calendar day as datetime-local 00:00 → 23:59 in `timeZone`. */
 export function calendarDayRange(timeZone: string, at: Date = new Date()): { start: string; end: string } {
   const p = zoneParts(at, timeZone);
   const date = `${p.year}-${pad(p.month)}-${pad(p.day)}`;
   return { start: `${date}T00:00`, end: `${date}T23:59` };
 }
 
-/** Start 12:00 AM today through 11:59 PM of today + `days`. */
+/** Start 00:00 today through 23:59 of today + `days`. */
 export function defaultPredictWindow(timeZone: string, days = 7): { start: string; end: string } {
   const today = calendarDayRange(timeZone);
   const startUtc = dateFromLocalInput(today.start, timeZone);

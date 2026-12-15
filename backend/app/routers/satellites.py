@@ -5,6 +5,8 @@ Celestrak by name or NORAD catalog number, so users never have to hand-type
 a TLE. Orbit propagation itself is done client-side (SGP4 in the browser).
 """
 
+import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Optional
 
 import httpx
@@ -21,6 +23,7 @@ from app.schemas.satellite import SatelliteCreate, SatelliteResponse, TleResult
 router = APIRouter(prefix="/satellites", tags=["SatPass"])
 
 CELESTRAK_GP_URL = "https://celestrak.org/NORAD/elements/gp.php"
+TLE_FRESH = timedelta(hours=12)
 
 _PLACEHOLDER_NAMES = {
     "custom satellite",
@@ -70,6 +73,24 @@ async def _celestrak_name_for_norad(norad: int) -> Optional[str]:
     if _is_placeholder_name(name):
         return None
     return name
+
+
+def _tle_epoch_utc(line1: str) -> Optional[datetime]:
+    """Epoch stored in columns 19-32 of TLE line 1."""
+    try:
+        year = int(line1[18:20])
+        day = float(line1[20:32])
+    except (ValueError, IndexError):
+        return None
+    year += 2000 if year < 57 else 1900
+    return datetime(year, 1, 1, tzinfo=timezone.utc) + timedelta(days=day - 1)
+
+
+def _tle_is_fresh(line1: str, now: datetime) -> bool:
+    epoch = _tle_epoch_utc(line1)
+    if epoch is None:
+        return False
+    return abs(now - epoch) < TLE_FRESH
 
 
 def _parse_tle_text(text: str) -> list[TleResult]:
@@ -125,6 +146,62 @@ async def fetch_tle(
     if not results:
         raise HTTPException(status_code=404, detail=f"No usable TLE found for '{query}'.")
     return results
+
+
+async def _fetch_current_tle(client: httpx.AsyncClient, norad: int) -> Optional[TleResult]:
+    try:
+        resp = await client.get(CELESTRAK_GP_URL, params={"FORMAT": "TLE", "CATNR": str(norad)})
+        resp.raise_for_status()
+    except httpx.HTTPError:
+        return None
+    text = resp.text
+    if (
+        "No GP data found" in text
+        or "has not updated since your last successful" in text
+        or not text.strip()
+    ):
+        return None
+    results = _parse_tle_text(text)
+    for item in results:
+        if item.norad_id == norad:
+            return item
+    return results[0] if results else None
+
+
+@router.post("/refresh", response_model=list[SatelliteResponse])
+async def refresh_satellites(
+    _user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Replace stored TLEs older than 12 hours with the current Celestrak set."""
+    rows = list((await db.execute(select(Satellite).order_by(Satellite.created_at))).scalars().all())
+    now = datetime.now(timezone.utc)
+    groups: dict[int, list[Satellite]] = {}
+    for row in rows:
+        norad = row.norad_id or _norad_from_line1(row.tle_line1)
+        if norad is None or _tle_is_fresh(row.tle_line1, now):
+            continue
+        groups.setdefault(norad, []).append(row)
+    if not groups:
+        return rows
+
+    sem = asyncio.Semaphore(4)
+
+    async def update(norad: int, group: list[Satellite], client: httpx.AsyncClient) -> None:
+        async with sem:
+            fresh = await _fetch_current_tle(client, norad)
+        if fresh is None:
+            return
+        for row in group:
+            row.tle_line1 = fresh.line1
+            row.tle_line2 = fresh.line2
+            if _is_placeholder_name(row.name) and not _is_placeholder_name(fresh.name):
+                row.name = fresh.name
+
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        await asyncio.gather(*(update(norad, group, client) for norad, group in groups.items()))
+    await db.flush()
+    return rows
 
 
 @router.get("", response_model=list[SatelliteResponse])

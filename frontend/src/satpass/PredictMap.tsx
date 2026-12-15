@@ -15,7 +15,7 @@ import MapMeasureTools from './MapMeasureTools';
 import MapNotesLayer, { type MapNote } from './mapNotes';
 import { AOI_COLORS, type PassRow, type PredictResult, type PredictTarget } from './predict/types';
 import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/catalog';
-import { clockInZone, durationLabel, formatInZone, formatUtc, spansAmAndPm } from './predict/time';
+import { clockInZone, durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
 import { planPassLabels, trackHeadingDeg } from './passLabels';
@@ -785,12 +785,6 @@ export default function PredictMap({
         const plan = planPassLabels(track.samples, track.aoiSamples, targets);
         if (!plan) return;
         const paint = paintFor(track.passId, track.satelliteId);
-        const meridiem = spansAmAndPm(
-          (result?.passes || [])
-            .filter((item) => item.satelliteId === track.satelliteId)
-            .map((item) => Date.parse(item.startUtc)),
-          timeZone,
-        );
         const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
         const heading =
           plan.nameAt.utcMs <= plan.nameNear.utcMs
@@ -821,8 +815,8 @@ export default function PredictMap({
             /* The map pane is not ready; keep the times on the track ends. */
           }
         }
-        const enterText = clockInZone(plan.enter.utcMs, timeZone, meridiem, true);
-        const leaveText = clockInZone(plan.leave.utcMs, timeZone, meridiem, true);
+        const enterText = clockInZone(plan.enter.utcMs, timeZone, false, true);
+        const leaveText = clockInZone(plan.leave.utcMs, timeZone, false, true);
         addDragLabel(
           `${track.passId}:enter`,
           above.lat,
