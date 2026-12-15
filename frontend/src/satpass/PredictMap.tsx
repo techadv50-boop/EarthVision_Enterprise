@@ -201,10 +201,10 @@ function writeLabelEdits(spots: Map<string, LabelSpot>) {
   }
 }
 
-function haloShadow(px: number, outline: boolean, outlineColor: string) {
+function haloShadow(px: number, outline: boolean, outlineColor: string, rings = 0) {
   if (!outline) return '0 1px 2px #000,0 0 2px #000';
   const ink = cssColor(outlineColor, '#041018');
-  const radius = Math.max(2, Math.round(px / 5));
+  const radius = rings > 0 ? rings : Math.max(2, Math.round(px / 5));
   const parts: string[] = [];
   for (let ring = 1; ring <= radius; ring += 1) {
     parts.push(
@@ -221,8 +221,12 @@ function haloShadow(px: number, outline: boolean, outlineColor: string) {
   return parts.join(',');
 }
 
-function wordEdge(px: number, outline: boolean, outlineColor: string) {
-  return `text-shadow:${haloShadow(px, outline, outlineColor)}`;
+function wordEdge(px: number, outline: boolean, outlineColor: string, rings = 0) {
+  return `text-shadow:${haloShadow(px, outline, outlineColor, rings)}`;
+}
+
+function withoutPassTag(value: string) {
+  return value.replace(/ P\d+$/, '').trim();
 }
 
 function passLabelIcon(
@@ -234,20 +238,22 @@ function passLabelIcon(
   outlineColor: string,
   kind: 'name' | 'time',
 ) {
-  const safe = escapeHtml(text);
+  const words = kind === 'name' ? withoutPassTag(text) : text;
+  const safe = escapeHtml(words);
   const paint = cssColor(color, kind === 'name' ? '#f8fafc' : '#38bdf8');
   const px = clampLabelSize(size, kind === 'name' ? 13 : 12);
   const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
   const height = px + (kind === 'name' ? 10 : 8) + pad * 2;
-  const width = Math.max(kind === 'name' ? 88 : 108, Math.ceil(text.length * px * (kind === 'name' ? 0.64 : 0.62)) + 16 + pad * 2);
+  const width = Math.max(kind === 'name' ? 88 : 108, Math.ceil(words.length * px * (kind === 'name' ? 0.64 : 0.62)) + 16 + pad * 2);
   const title = kind === 'name'
     ? 'Drag along the pass. Click to edit the name, color, and size.'
     : 'Drag along the pass. Click to edit the time, color, and size.';
+  const edge = wordEdge(px, outline, outlineColor, kind === 'name' ? 1 : 0);
   return L.divIcon({
     className: '',
     iconSize: [width, height],
     iconAnchor: [Math.round(width / 2), Math.round(height / 2)],
-    html: `<div data-pass-label title="${title}" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint} !important;font:${kind === 'name' ? 700 : 600} ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="${title}" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;background:transparent;color:${paint};-webkit-text-fill-color:${paint};font:${kind === 'name' ? 700 : 600} ${px}px Inter,sans-serif;letter-spacing:0.2px;${edge};white-space:nowrap">${safe}</div>`,
   });
 }
 
@@ -660,9 +666,11 @@ export default function PredictMap({
         rail: { lat: number; lon: number }[],
       ) => {
         const saved = draggedLabels.current.get(key);
+        const bare = kind === 'name' ? withoutPassTag(text) : text;
         const storedWords = saved?.text?.trim();
-        const carriedPassNumber = storedWords != null && storedWords.replace(/ P\d+$/, '') === text.trim();
-        const shown = !storedWords || carriedPassNumber ? text : storedWords;
+        const storedBare = storedWords ? withoutPassTag(storedWords) : '';
+        const carriedPassNumber = kind === 'name' && storedBare === bare;
+        const shown = !storedWords || carriedPassNumber ? bare : kind === 'name' ? storedBare : storedWords;
         const storedInk = saved?.color?.toLowerCase();
         const paint = !storedInk || storedInk === '#f8fafc' ? cssColor(color, color) : cssColor(storedInk, color);
         const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
