@@ -1912,14 +1912,6 @@ export default function PredictView({
               {w}
             </p>
           ))}
-          <button
-            type="button"
-            disabled={busy === 'tle' || upgradingTles}
-            onClick={() => void upgradeSelected()}
-            className="flex w-full items-center justify-center rounded bg-amber-500 py-2 text-[12px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
-          >
-            {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
-          </button>
           {tleNote && <p className="text-[11px] text-cyan-200">{tleNote}</p>}
           <button
             onClick={compute}
@@ -1934,12 +1926,14 @@ export default function PredictView({
 
       <div className="relative flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 border-b border-white/10 bg-gray-950 px-3 py-1.5 text-[11px]">
-          <button
-            onClick={() => setView('map')}
-            className={`rounded px-2 py-1 ${view === 'map' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:bg-white/10'}`}
-          >
-            Predict map
-          </button>
+          {view === 'report' ? (
+            <button
+              onClick={() => setView('map')}
+              className="rounded px-2 py-1 text-gray-300 hover:bg-white/10"
+            >
+              Map
+            </button>
+          ) : null}
           <button
             onClick={() => setView('report')}
             className={`rounded px-2 py-1 ${view === 'report' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:bg-white/10'}`}
