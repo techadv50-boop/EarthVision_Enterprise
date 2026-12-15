@@ -129,6 +129,8 @@ export default function SatPassPage() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TleResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [tleNote, setTleNote] = useState('');
   const [error, setError] = useState('');
 
   const [showPaste, setShowPaste] = useState(false);
@@ -194,6 +196,60 @@ export default function SatPassPage() {
     } catch {
       setError('Could not add satellite (check the TLE lines).');
       return false;
+    }
+  };
+
+  /** Fetch a current TLE for every tracked satellite and save it on that satellite. */
+  const upgradeTles = async () => {
+    const list = sats;
+    if (!list.length) {
+      setTleNote('Add a satellite before upgrading TLEs.');
+      return [];
+    }
+    setUpgrading(true);
+    setTleNote('');
+    setError('');
+    const upgraded: { noradId: number; line1: string; line2: string }[] = [];
+    try {
+      for (let i = 0; i < list.length; i += 4) {
+        const hits = await Promise.all(
+          list.slice(i, i + 4).map(async (sat) => {
+            const norad = sat.noradId ?? noradFromLine1(sat.line1);
+            if (norad == null) return null;
+            try {
+              const { data } = await satelliteApi.fetch(String(norad));
+              const hit = data.find((row) => row.norad_id === norad) ?? data[0];
+              if (!hit?.line1 || !hit.line2) return null;
+              return { sat, norad, hit };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        for (const item of hits) {
+          if (!item) continue;
+          const name = preferredSatName(item.norad, item.sat.name);
+          const id = await addFromTle(name, item.hit.line1, item.hit.line2, item.norad);
+          if (!id) continue;
+          setSats((prev) =>
+            prev.map((row) =>
+              row.id === id
+                ? { ...row, color: item.sat.color, visible: item.sat.visible, swathKm: item.sat.swathKm }
+                : row,
+            ),
+          );
+          upgraded.push({ noradId: item.norad, line1: item.hit.line1, line2: item.hit.line2 });
+        }
+      }
+      const missed = list.length - upgraded.length;
+      setTleNote(
+        upgraded.length
+          ? `Updated TLEs on ${upgraded.length} satellite${upgraded.length === 1 ? '' : 's'}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          : 'No TLE could be updated. The previous orbits are unchanged.',
+      );
+      return upgraded;
+    } finally {
+      setUpgrading(false);
     }
   };
 
@@ -363,6 +419,8 @@ export default function SatPassPage() {
           key={user?.id ?? 'predict'}
           active={mode === 'predict'}
           trackedSats={sats}
+          onUpgradeTles={upgradeTles}
+          upgradingTles={upgrading}
           layersEpoch={layersEpoch}
           notes={notes}
           onNotes={setNotes}
@@ -504,10 +562,21 @@ export default function SatPassPage() {
 
           {/* Tracked list */}
           <div>
-            <div className="mb-1 flex items-center justify-between">
+            <div className="mb-1 flex items-center justify-between gap-2">
               <label className="block text-xs font-medium uppercase tracking-wide text-gray-400">
                 Tracked ({sats.length})
               </label>
+              <button
+                type="button"
+                disabled={upgrading || searching}
+                onClick={() => void upgradeTles()}
+                className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+              >
+                {upgrading ? 'Upgrading…' : 'Upgrade TLEs'}
+              </button>
+            </div>
+            {tleNote && <p className="mb-1 text-[11px] text-cyan-200">{tleNote}</p>}
+            <div className="mb-1 flex justify-end">
               <label className="flex items-center gap-1.5 text-[11px] text-gray-400">
                 <input
                   type="checkbox"

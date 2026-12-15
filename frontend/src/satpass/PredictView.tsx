@@ -131,12 +131,17 @@ function writeClosedWindows(value: { sidebar: boolean; layers: boolean; event: b
 
 export default function PredictView({
   trackedSats,
+  onUpgradeTles,
+  upgradingTles = false,
   layersEpoch = 0,
   notes = [],
   onNotes,
   active = true,
 }: {
   trackedSats: TrackedSat[];
+  /** Save a current TLE on every tracked satellite. */
+  onUpgradeTles?: () => Promise<{ noradId: number; line1: string; line2: string }[]>;
+  upgradingTles?: boolean;
   layersEpoch?: number;
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
@@ -200,6 +205,7 @@ export default function PredictView({
   layerDraftsRef.current = layerDrafts;
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
+  const [tleNote, setTleNote] = useState('');
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
   const [mapExporting, setMapExporting] = useState(false);
   const [adminCountry, setAdminCountry] = useState<'pak' | 'ind' | null>(null);
@@ -255,6 +261,21 @@ export default function PredictView({
       /* The browser refused the write. The window still stays while this page is open. */
     }
   }, [startLocal, endLocal, timeZone]);
+
+  useEffect(() => {
+    setSats((prev) => {
+      let changed = false;
+      const next = prev.map((sat) => {
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        if (norad == null) return sat;
+        const match = trackedSats.find((row) => (row.noradId ?? noradFromLine1(row.line1)) === norad);
+        if (!match || (match.line1 === sat.line1 && match.line2 === sat.line2)) return sat;
+        changed = true;
+        return { ...sat, line1: match.line1, line2: match.line2 };
+      });
+      return changed ? next : prev;
+    });
+  }, [trackedSats]);
 
   const startDate = startLocal.slice(0, 10);
   const endDate = endLocal.slice(0, 10);
@@ -903,12 +924,53 @@ export default function PredictView({
     }
   };
 
+  const fetchOrbit = async (norad: number) => {
+    const { data } = await satelliteApi.fetch(String(norad));
+    const hit = data.find((row) => row.norad_id === norad) ?? data[0];
+    return hit?.line1 && hit.line2 ? { line1: hit.line1, line2: hit.line2 } : null;
+  };
+
+  const upgradeSelected = async () => {
+    setBusy('tle');
+    setError('');
+    setTleNote('');
+    try {
+      const fromTrack = (await onUpgradeTles?.()) ?? [];
+      const byNorad = new Map(fromTrack.map((row) => [row.noradId, row]));
+      let selected = sats.map((sat) => {
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        const hit = norad == null ? undefined : byNorad.get(norad);
+        return hit ? { ...sat, line1: hit.line1, line2: hit.line2 } : sat;
+      });
+      const pending = selected.filter((sat) => {
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        return norad != null && !byNorad.has(norad);
+      });
+      if (pending.length) {
+        const fresh = await replaceStaleTles(pending, fetchOrbit, true);
+        const byId = new Map(fresh.map((sat) => [sat.id, sat]));
+        selected = selected.map((sat) => byId.get(sat.id) ?? sat);
+      }
+      setSats(selected);
+      const extra = pending.filter((sat) => {
+        const next = selected.find((row) => row.id === sat.id);
+        return next != null && (next.line1 !== sat.line1 || next.line2 !== sat.line2);
+      }).length;
+      const updated = fromTrack.length + extra;
+      setTleNote(
+        updated
+          ? `Updated TLEs on ${updated} satellite${updated === 1 ? '' : 's'}.`
+          : 'No TLE could be updated. The previous orbits are unchanged.',
+      );
+    } catch {
+      setError('Could not upgrade TLEs.');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const freshLines = <T extends { line1: string; line2: string; noradId?: number | null }>(rows: T[]) =>
-    replaceStaleTles(rows, async (norad) => {
-      const { data } = await satelliteApi.fetch(String(norad));
-      const hit = data.find((row) => row.norad_id === norad) ?? data[0];
-      return hit?.line1 && hit.line2 ? { line1: hit.line1, line2: hit.line2 } : null;
-    });
+    replaceStaleTles(rows, fetchOrbit);
 
   const addAllTracked = async () => {
     setBusy('sat');
@@ -1478,9 +1540,20 @@ export default function PredictView({
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
               B. Satellite selection (TLE)
             </h2>
-            <p className="mb-2 text-[11px] text-gray-500">
-              Prediction starts empty. Saved orbits refresh from Celestrak when you open the site, and again before Compute when a TLE is more than 12 hours old.
-            </p>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-gray-500">
+                Upgrade TLEs saves a current orbit on every satellite.
+              </p>
+              <button
+                type="button"
+                disabled={busy === 'tle' || upgradingTles}
+                onClick={() => void upgradeSelected()}
+                className="shrink-0 rounded bg-cyan-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+              >
+                {busy === 'tle' || upgradingTles ? 'Upgrading…' : 'Upgrade TLEs'}
+              </button>
+            </div>
+            {tleNote && <p className="mb-2 text-[11px] text-cyan-200">{tleNote}</p>}
             {trackedSats.length > 0 ? (
               <div className="mb-2">
                 <div className="mb-1 flex items-center justify-between gap-2">

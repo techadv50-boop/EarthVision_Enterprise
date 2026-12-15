@@ -24,17 +24,18 @@ export function tleIsFresh(line1: string, now = Date.now()): boolean {
 
 type TleLines = { line1: string; line2: string; noradId?: number | null };
 
-/** Replace lines whose epoch is older than 12 hours. A failed lookup keeps the saved lines. */
+/** Replace lines whose epoch is older than 12 hours. Pass force to replace every satellite. A failed lookup keeps the saved lines. */
 export async function replaceStaleTles<T extends TleLines>(
   sats: T[],
   fetchOne: (norad: number) => Promise<{ line1: string; line2: string } | null>,
+  force = false,
 ): Promise<T[]> {
   const out: T[] = [];
   for (let i = 0; i < sats.length; i += 4) {
     const chunk = await Promise.all(
       sats.slice(i, i + 4).map(async (sat) => {
         const norad = sat.noradId ?? noradFromLine1(sat.line1);
-        if (norad == null || tleIsFresh(sat.line1)) return sat;
+        if (norad == null || (!force && tleIsFresh(sat.line1))) return sat;
         try {
           const hit = await fetchOne(norad);
           if (!hit?.line1 || !hit.line2) return sat;
