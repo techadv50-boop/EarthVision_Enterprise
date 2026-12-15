@@ -429,11 +429,25 @@ function spaceLabels(labels: TrackLabel[]): TrackLabel[] {
  *
  * Only imaging-eligible revolutions are published; each is drawn in full.
  */
-export function computePasses(
+function nextSampleMs(t: number, distKm: number): number {
+  const step = distKm < FINE_WHEN_KM ? FINE_MS : SAMPLE_MS;
+  return t + (step > 0 ? step : SAMPLE_MS);
+}
+
+/** Hand the page back so a long calculation does not freeze the tab. */
+async function breathe(since: number): Promise<number> {
+  if (typeof performance === 'undefined' || performance.now() - since < 32) return since;
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  return performance.now();
+}
+
+export async function computePasses(
   satellites: PredictSatellite[],
   target: PredictTarget,
   options: ComputeOptions,
-): PredictResult {
+): Promise<PredictResult> {
   const warnings: string[] = [];
   const startMs = options.startUtc.getTime();
   const endMs = options.endUtc.getTime();
@@ -502,6 +516,7 @@ export function computePasses(
       );
     }
     const flags: Flag[] = [];
+    let paced = typeof performance === 'undefined' ? 0 : performance.now();
     for (let t = startMs; t <= endMs; ) {
       const date = new Date(t);
       const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor, roll);
@@ -515,7 +530,8 @@ export function computePasses(
         sunEl,
         imaging: covered && isImagingSample(kind, imaging, sunEl),
       });
-      t += distKm < FINE_WHEN_KM ? FINE_MS : SAMPLE_MS;
+      t = nextSampleMs(t, distKm);
+      paced = await breathe(paced);
     }
     if (flags.length && flags.every((f) => f.el == null)) {
       warnings.push(
@@ -643,9 +659,10 @@ export function computePasses(
         `${sat.name}: could not propagate this TLE (${err instanceof Error ? err.message : 'orbit error'}).`,
       );
     }
+    await breathe(0);
   }
 
-  if (!passes.length) {
+  if (!passes.length && satellites.length > 1) {
     warnings.push(
       options.agility?.enabled
         ? 'No imaging-eligible passes intersect the target in this window. With agility on, a pass still needs the area inside the left or right roll plus the swath, above the minimum elevation (optical: daylight only).'

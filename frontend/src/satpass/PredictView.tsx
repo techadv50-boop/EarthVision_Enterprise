@@ -182,6 +182,8 @@ export default function PredictView({
   const [agile, setAgile] = useState(false);
 
   const [computing, setComputing] = useState(false);
+  const [computeLabel, setComputeLabel] = useState('');
+  const computeToken = useRef(0);
   const [error, setError] = useState('');
   const [result, setResult] = useState<PredictResult | null>(null);
   const [view, setView] = useState<'map' | 'report'>('map');
@@ -1161,7 +1163,10 @@ export default function PredictView({
       setError('Add an area, or turn on Passes for a permanent layer.');
       return;
     }
+    const token = computeToken.current + 1;
+    computeToken.current = token;
     setComputing(true);
+    setComputeLabel('Preparing orbits');
     let working = sats;
     try {
       working = await freshLines(sats);
@@ -1169,33 +1174,46 @@ export default function PredictView({
     } catch {
       working = sats;
     }
-    window.setTimeout(() => {
-      try {
-        const parts = areas.map((area) => {
-          try {
-            return tagResult(computePasses(working, area, options), area.name);
-          } catch (err) {
-            return {
-              warnings: [`${area.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`],
-              passes: [],
-              tracks: [],
-            };
-          }
-        });
-        setResult({
-          warnings: parts.flatMap((part) => part.warnings),
-          passes: parts.flatMap((part) => part.passes),
-          tracks: parts.flatMap((part) => part.tracks),
-        });
-        setHiddenSats(new Set());
-        setHiddenPasses(new Set());
-        setView('map');
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Compute failed.');
-      } finally {
-        setComputing(false);
+    if (computeToken.current !== token) return;
+    const jobs = areas.flatMap((area) => working.map((sat) => ({ area, sat })));
+    const warnings: string[] = [];
+    const passes: PredictResult['passes'] = [];
+    const tracks: PredictResult['tracks'] = [];
+    try {
+      for (let i = 0; i < jobs.length; i += 1) {
+        if (computeToken.current !== token) return;
+        const job = jobs[i];
+        setComputeLabel(`Computing ${job.sat.name} (${i + 1} of ${jobs.length})`);
+        try {
+          const part = tagResult(await computePasses([job.sat], job.area, options), job.area.name);
+          warnings.push(...part.warnings);
+          passes.push(...part.passes);
+          tracks.push(...part.tracks);
+        } catch (err) {
+          warnings.push(`${job.area.name}: ${job.sat.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`);
+        }
+        setResult({ warnings: [...warnings], passes: [...passes], tracks: [...tracks] });
       }
-    }, 30);
+      if (computeToken.current !== token) return;
+      if (!passes.length) {
+        warnings.push(
+          agile
+            ? 'No imaging-eligible passes intersect the target in this window. With agility on, a pass still needs the area inside the left or right roll plus the swath, above the minimum elevation (optical: daylight only).'
+            : 'No imaging-eligible passes intersect the target AOI in this window. The sensor is assumed fixed at nadir, so only the catalog swath around the ground track counts (optical: daylight only).',
+        );
+        setResult({ warnings: [...warnings], passes, tracks });
+      }
+      setHiddenSats(new Set());
+      setHiddenPasses(new Set());
+      setView('map');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Compute failed.');
+    } finally {
+      if (computeToken.current === token) {
+        setComputing(false);
+        setComputeLabel('');
+      }
+    }
   };
 
   const tleDate =
@@ -1972,7 +1990,7 @@ export default function PredictView({
             className="flex w-full items-center justify-center gap-2 rounded bg-cyan-600 py-2.5 text-sm font-semibold shadow-lg shadow-cyan-900/40 hover:bg-cyan-500 disabled:opacity-50"
           >
             {computing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Calculator className="h-4 w-4" />}
-            Compute
+            {computing ? computeLabel || 'Computing' : 'Compute'}
           </button>
         </div>
       </aside>
