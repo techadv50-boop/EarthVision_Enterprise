@@ -1549,20 +1549,6 @@ export default function PredictView({
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
               B. Satellite selection (TLE)
             </h2>
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-[11px] text-gray-500">
-                Upgrade TLEs saves a current orbit on every satellite.
-              </p>
-              <button
-                type="button"
-                disabled={busy === 'tle' || upgradingTles}
-                onClick={() => void upgradeSelected()}
-                className="shrink-0 rounded bg-cyan-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
-              >
-                {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
-              </button>
-            </div>
-            {tleNote && <p className="mb-2 text-[11px] text-cyan-200">{tleNote}</p>}
             {trackedSats.length > 0 ? (
               <div className="mb-2">
                 <div className="mb-1 flex items-center justify-between gap-2">
@@ -1933,6 +1919,15 @@ export default function PredictView({
               {w}
             </p>
           ))}
+          <button
+            type="button"
+            disabled={busy === 'tle' || upgradingTles}
+            onClick={() => void upgradeSelected()}
+            className="flex w-full items-center justify-center rounded bg-white/10 py-2 text-[12px] font-semibold text-cyan-100 ring-1 ring-cyan-500/40 hover:bg-white/20 disabled:opacity-50"
+          >
+            {busy === 'tle' || upgradingTles ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
+          </button>
+          {tleNote && <p className="text-[11px] text-cyan-200">{tleNote}</p>}
           <button
             onClick={compute}
             disabled={computing}
