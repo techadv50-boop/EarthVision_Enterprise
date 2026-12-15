@@ -19,7 +19,7 @@ import { trackWindow } from './history/tracks';
 import type { AreaSource, Crossing, DrawTool, HistoryArea, HistoryMotion, HistoryPath, HistorySat } from './history/types';
 import { getState, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
-import { parseKmlToGeoJSON } from './predict/kml';
+import { KML_PARSE_ERROR, decodeKmlBytes, parseKmlToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
@@ -500,7 +500,16 @@ export default function HistoryView({
       const json = files.filter((file) => /\.(geojson|json)$/i.test(file.name));
       const rest = files.filter((file) => !kml.includes(file) && !json.includes(file));
       for (const file of kml) {
-        const collection = parseKmlToGeoJSON(await file.text());
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let collection = parseKmlToGeoJSON(decodeKmlBytes(bytes));
+        if (!collection.features.length) {
+          try {
+            collection = await uploadGeometryFiles([file]);
+          } catch {
+            throw new Error(KML_PARSE_ERROR);
+          }
+        }
+        if (!collection.features.length) throw new Error(KML_PARSE_ERROR);
         for (const feature of collection.features) {
           if (!feature.geometry) continue;
           pieces.push({

@@ -37,58 +37,103 @@ def _features_from_geojson(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+KML_PARSE_ERROR = "Could not parse KML. Try a GeoJSON/shapefile, or a simpler KML."
+
+
 def _parse_kml_simple(raw: bytes) -> dict[str, Any]:
     """Minimal KML Point/Polygon/LineString reader used when Fiona has no KML driver."""
+    import re
     import xml.etree.ElementTree as ET
 
     def local(tag: str) -> str:
         return tag.split("}")[-1].lower()
 
     def coords(text: str | None) -> list[list[float]]:
+        blob = text or ""
         out: list[list[float]] = []
-        for token in (text or "").replace("\n", " ").split():
-            parts = token.split(",")
-            if len(parts) >= 2:
-                try:
-                    out.append([float(parts[0]), float(parts[1])])
-                except ValueError:
-                    continue
+        pair = re.compile(
+            r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+        )
+        for lon_s, lat_s in pair.findall(blob):
+            try:
+                out.append([float(lon_s), float(lat_s)])
+            except ValueError:
+                continue
+        if out:
+            return out
+        nums: list[float] = []
+        for token in re.findall(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", blob):
+            try:
+                nums.append(float(token))
+            except ValueError:
+                continue
+        step = 3 if len(nums) >= 3 and len(nums) % 3 == 0 else 2
+        for i in range(0, len(nums) - 1, step):
+            out.append([nums[i], nums[i + 1]])
         return out
 
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    elif raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        raw = raw.decode("utf-16").encode("utf-8")
     root = ET.fromstring(raw)
+    parents = {child: parent for parent in root.iter() for child in list(parent)}
+
+    def inside_other_placemark(node: ET.Element, root_pm: ET.Element) -> bool:
+        current = parents.get(node)
+        while current is not None and current is not root_pm:
+            if local(current.tag) == "placemark":
+                return True
+            current = parents.get(current)
+        return False
+
     features: list[dict[str, Any]] = []
-    for el in root.iter():
-        if local(el.tag) != "placemark":
-            continue
+    placemarks = [el for el in root.iter() if local(el.tag) == "placemark"] or [root]
+    for el in placemarks:
         name = ""
-        geom: dict[str, Any] | None = None
+        for child in list(el):
+            if local(child.tag) == "name" and (child.text or "").strip():
+                name = (child.text or "").strip()
+                break
+        geoms: list[dict[str, Any]] = []
         for child in el.iter():
+            if child is el or inside_other_placemark(child, el):
+                continue
             kind = local(child.tag)
-            if kind == "name" and child.text and not name:
-                name = child.text.strip()
-            elif kind == "point":
-                for c in child.iter():
-                    if local(c.tag) == "coordinates":
-                        pts = coords(c.text)
+            if kind == "point":
+                for node in child.iter():
+                    if local(node.tag) == "coordinates":
+                        pts = coords(node.text)
                         if pts:
-                            geom = {"type": "Point", "coordinates": pts[0]}
-            elif kind == "linestring":
-                for c in child.iter():
-                    if local(c.tag) == "coordinates":
-                        pts = coords(c.text)
-                        if len(pts) >= 2:
-                            geom = {"type": "LineString", "coordinates": pts}
+                            geoms.append({"type": "Point", "coordinates": pts[0]})
+                        break
+            elif kind in {"linestring", "track"}:
+                pts: list[list[float]] = []
+                for node in child.iter():
+                    tag = local(node.tag)
+                    if tag == "coordinates":
+                        pts = coords(node.text)
+                        break
+                    if tag == "coord" and node.text:
+                        parts = node.text.replace(",", " ").split()
+                        if len(parts) >= 2:
+                            try:
+                                pts.append([float(parts[0]), float(parts[1])])
+                            except ValueError:
+                                continue
+                if len(pts) >= 2:
+                    geoms.append({"type": "LineString", "coordinates": pts})
             elif kind == "polygon":
                 ring: list[list[float]] = []
-                for c in child.iter():
-                    if local(c.tag) == "coordinates":
-                        ring = coords(c.text)
+                for node in child.iter():
+                    if local(node.tag) == "coordinates":
+                        ring = coords(node.text)
                         break
                 if len(ring) >= 3:
                     if ring[0] != ring[-1]:
                         ring.append(ring[0])
-                    geom = {"type": "Polygon", "coordinates": [ring]}
-        if geom:
+                    geoms.append({"type": "Polygon", "coordinates": [ring]})
+        for geom in geoms:
             features.append({"type": "Feature", "properties": {"name": name}, "geometry": geom})
     if not features:
         raise ValueError("No placemarks with coordinates found in KML.")
@@ -115,7 +160,7 @@ def _parse_kml_bytes(raw: bytes) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(
             status_code=400,
-            detail="Could not parse KML. Try a GeoJSON/shapefile, or a simpler KML.",
+            detail=KML_PARSE_ERROR,
         ) from exc
 
 

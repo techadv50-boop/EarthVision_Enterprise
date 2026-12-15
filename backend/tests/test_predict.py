@@ -130,6 +130,36 @@ def test_parse_kml_simple_helper():
     assert ring[0] == ring[-1]
 
 
+def test_parse_kml_spaced_coords_and_multigeometry():
+    from app.routers.predict import KML_PARSE_ERROR, _parse_kml_simple
+
+    raw = b"""<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+      <name>Lahore box</name>
+      <MultiGeometry>
+        <Polygon>
+          <outerBoundaryIs><LinearRing><coordinates>
+            74.2, 31.4, 0
+            74.5, 31.4, 0
+            74.5, 31.7, 0
+            74.2, 31.7, 0
+            74.2, 31.4, 0
+          </coordinates></LinearRing></outerBoundaryIs>
+        </Polygon>
+      </MultiGeometry>
+    </Placemark>
+  </Document>
+</kml>
+"""
+    fc = _parse_kml_simple(b"\xef\xbb\xbf" + raw)
+    assert fc["features"][0]["properties"]["name"] == "Lahore box"
+    assert fc["features"][0]["geometry"]["type"] == "Polygon"
+    assert fc["features"][0]["geometry"]["coordinates"][0][0] == [74.2, 31.4]
+    assert KML_PARSE_ERROR == "Could not parse KML. Try a GeoJSON/shapefile, or a simpler KML."
+
+
 @pytest.mark.asyncio
 async def test_parse_shapefile_zip(client, auth_headers, tmp_path):
     gpd = pytest.importorskip("geopandas")
