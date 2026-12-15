@@ -21,7 +21,7 @@ import { getState, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
 import { targetFromGeometry } from './predict/passes';
-import { hydrateSavedAreas, storeSavedAreas } from './predict/savedAreas';
+import { hydrateSavedAreas, layerSaveError, storeSavedAreas } from './predict/savedAreas';
 import { uploadGeometryFiles } from './predict/export';
 import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
@@ -421,8 +421,8 @@ export default function HistoryView({
       ];
     });
     if (stored.length) {
-      void storeSavedAreas(stored).catch(() =>
-        setError('This browser kept the shape. It will reach the other systems when the save succeeds.'),
+      void storeSavedAreas(stored).catch((err) =>
+        setError(layerSaveError('This browser kept the shape.', err)),
       );
     }
   };

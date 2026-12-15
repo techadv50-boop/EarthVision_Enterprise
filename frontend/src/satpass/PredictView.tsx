@@ -18,7 +18,7 @@ import { NOTE_WEIGHTS, type MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
-import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
+import { areasForRole, hydrateSavedAreas, layerSaveError, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
 import { replaceStaleTles, tleDateSummary } from './predict/tleAge';
 import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
@@ -468,8 +468,8 @@ export default function PredictView({
       const next = prev.map((area) =>
         area.id === saved.id ? { ...area, target: { ...area.target, ...patch } } : area,
       );
-      void storeSavedAreas(next).catch(() =>
-        setError('The layer change stayed on this browser. Sign in and save again so every system can see it.'),
+      void storeSavedAreas(next).catch((err) =>
+        setError(layerSaveError('The layer change stayed on this browser.', err)),
       );
       return next;
     });
@@ -512,8 +512,8 @@ export default function PredictView({
       return copy;
     });
     setError('');
-    void storeSavedAreas(next).catch(() =>
-      setError('This browser kept the layer. Sign in and click Save again so every system can open it.'),
+    void storeSavedAreas(next).catch((err) =>
+      setError(layerSaveError('This browser kept the layer.', err)),
     );
   };
 
@@ -545,8 +545,8 @@ export default function PredictView({
       return copy;
     });
     setError('');
-    void storeSavedAreas(next).catch(() =>
-      setError('The new name stayed on this browser. Sign in and click Save again so every system can open it.'),
+    void storeSavedAreas(next).catch((err) =>
+      setError(layerSaveError('The new name stayed on this browser.', err)),
     );
   };
 
@@ -578,8 +578,8 @@ export default function PredictView({
     const area = savedAreas.find((item) => item.id === id);
     setSavedAreas((prev) => {
       const next = prev.filter((item) => item.id !== id);
-      void storeSavedAreas(next, [id]).catch(() =>
-        setError('The delete stayed on this browser. Sign in and delete again so every system drops it.'),
+      void storeSavedAreas(next, [id]).catch((err) =>
+        setError(layerSaveError('The delete stayed on this browser.', err)),
       );
       return next;
     });
@@ -718,7 +718,7 @@ export default function PredictView({
       }
       void storeSavedAreas(next)
         .then((merged) => setSavedAreas(merged))
-        .catch(() => setError('This browser kept the shape. It will reach the other systems when the save succeeds.'));
+        .catch((err) => setError(layerSaveError('This browser kept the shape.', err)));
       return next;
     });
   };

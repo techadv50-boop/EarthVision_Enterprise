@@ -60,6 +60,21 @@ function claimAccountCopies() {
   }
 }
 
+export function layerSaveError(kept: string, err: unknown): string {
+  const response = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
+  const status = response?.status;
+  const detail = response?.data?.detail;
+  const text = typeof detail === 'string' ? detail : '';
+  if (status === 404 || text === 'Not Found') {
+    return `${kept} The server does not have the layer store yet.`;
+  }
+  if (status === 401) {
+    return `${kept} This save was not accepted. Sign in again, then click Save.`;
+  }
+  if (text) return `${kept} ${text}`;
+  return `${kept} The server did not store it.`;
+}
+
 export function loadSavedAreas(): SavedArea[] {
   return savedLayers.readLocal();
 }
