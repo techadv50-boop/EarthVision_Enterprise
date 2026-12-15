@@ -90,3 +90,9 @@
   filter: invert(1);
   opacity: 1;
 }
+
+/* City names and pass times must not take the pinch or scroll that zooms the map. */
+.leaflet-marker-icon:not(.leaflet-interactive),
+.leaflet-tooltip {
+  pointer-events: none;
+}

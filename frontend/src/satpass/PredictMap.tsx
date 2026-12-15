@@ -192,7 +192,7 @@ export default function PredictMap({
   const adminFitRef = useRef<GeoJSON.FeatureCollection | null>(null);
   const onAdminAoiRef = useRef(onAdminAoi);
   onAdminAoiRef.current = onAdminAoi;
-  const lastFitRef = useRef<{ bounds: L.LatLngBounds; maxZoom: number } | null>(null);
+  const pendingFitRef = useRef<(() => void) | null>(null);
   const finishPolyRef = useRef<() => void>(() => undefined);
   const onAoiDrawnRef = useRef(onAoiDrawn);
   const onAoiCancelRef = useRef(onAoiCancel);
@@ -213,7 +213,6 @@ export default function PredictMap({
     map.setMaxZoom(12);
     mapRef.current = map;
     fittedKeyRef.current = '';
-    lastFitRef.current = null;
     setLeafletMap(map);
     addBaseMap(map);
     overlayRef.current = L.layerGroup().addTo(map);
@@ -221,17 +220,20 @@ export default function PredictMap({
       onCursor?.(`${e.latlng.lat.toFixed(4)}°, ${e.latlng.lng.toFixed(4)}°`);
     };
     map.on('mousemove', onMove);
-    const applyStoredFit = () => {
-      map.invalidateSize();
-      const stored = lastFitRef.current;
-      const size = map.getSize();
-      if (!stored || size.x < 80 || size.y < 80) return;
-      const c = stored.bounds.getCenter();
-      map.setView(c, stored.maxZoom, { animate: false });
-      map.fitBounds(stored.bounds, { padding: [40, 40], maxZoom: stored.maxZoom, animate: false });
+    let zooming = false;
+    map.on('zoomstart', () => {
+      zooming = true;
+    });
+    map.on('zoomend', () => {
+      zooming = false;
+    });
+    const onResize = () => {
+      if (zooming || !map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      map.invalidateSize({ animate: false, pan: false });
+      pendingFitRef.current?.();
     };
-    const raf = window.setTimeout(applyStoredFit, 50);
-    const ro = new ResizeObserver(applyStoredFit);
+    const raf = window.setTimeout(onResize, 50);
+    const ro = new ResizeObserver(onResize);
     ro.observe(containerRef.current);
     return () => {
       map.off('mousemove', onMove);
@@ -240,7 +242,7 @@ export default function PredictMap({
       map.remove();
       mapRef.current = null;
       overlayRef.current = null;
-      lastFitRef.current = null;
+      pendingFitRef.current = null;
       setLeafletMap(null);
     };
   }, [onCursor]);
@@ -414,8 +416,8 @@ export default function PredictMap({
     });
 
     const anchor = targets[0];
-    const fitKey = `${aoiPassesOnly ? 'aoi' : 'full'}:${targets.map((area) => `${area.name}:${area.lat}:${area.lon}:${area.bufferKm ?? ''}`).join('|')}:${result?.passes.map((p) => p.passId).join(',') || 'none'}`;
-    if (anchor && fitKey !== fittedKeyRef.current) {
+    const passKey = (result?.passes || []).map((pass) => pass.passId).join(',');
+    if (anchor && passKey && passKey !== fittedKeyRef.current) {
       const pts: L.LatLng[] = [];
       for (const area of targets) {
         const gb = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
@@ -450,21 +452,21 @@ export default function PredictMap({
             : L.latLngBounds(pts);
         const maxZoom = hasTrack && !aoiPassesOnly ? 3 : 8;
         const padded = bounds.pad(hasTrack && !aoiPassesOnly ? 0.02 : hasTrack ? 0.25 : 0.35);
-        lastFitRef.current = { bounds: padded, maxZoom };
         const apply = () => {
           const container = map.getContainer();
           if (!container?.isConnected || !map.getPane('mapPane')) return;
-          map.invalidateSize({ animate: false, pan: false });
           const size = map.getSize();
           if (size.x < 80 || size.y < 80) return;
           map.fitBounds(padded, { padding: [28, 28], maxZoom, animate: false });
+          fittedKeyRef.current = passKey;
+          pendingFitRef.current = null;
         };
+        pendingFitRef.current = apply;
         fitFrame = window.requestAnimationFrame(apply);
       }
-      fittedKeyRef.current = fitKey;
     }
 
-    if (adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
+    if (!passKey && adminGeojson?.features?.length && adminGeojson !== adminFitRef.current) {
       adminFitRef.current = adminGeojson;
       const bounds = L.geoJSON(adminGeojson as GeoJSON.GeoJsonObject).getBounds();
       if (bounds.isValid() && map.getPane('mapPane')) {
