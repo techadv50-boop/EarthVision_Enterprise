@@ -276,6 +276,23 @@ function drawnGeoJSON(data: GeoJSON.GeoJsonObject, options: L.GeoJSONOptions & {
   return L.geoJSON(data, options as L.GeoJSONOptions);
 }
 
+function geometrySig(geometry: GeoJSON.Geometry): string {
+  const coords = 'coordinates' in geometry ? geometry.coordinates : [];
+  let count = 0;
+  let first = '';
+  const walk = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    if (typeof value[0] === 'number') {
+      count += 1;
+      if (!first) first = `${value[0]},${value[1]}`;
+      return;
+    }
+    for (const item of value) walk(item);
+  };
+  walk(coords);
+  return `${geometry.type}:${count}:${first}`;
+}
+
 function thinList<T>(items: T[], max: number): T[] {
   if (items.length <= max) return items;
   const last = items.length - 1;
@@ -296,6 +313,9 @@ function thinDrawnGeometry(geometry: GeoJSON.Geometry): GeoJSON.Geometry {
       ...geometry,
       coordinates: geometry.coordinates.map((poly) => poly.map((ring) => thinList(ring, 720))),
     };
+  }
+  if (geometry.type === 'GeometryCollection') {
+    return { ...geometry, geometries: geometry.geometries.map((item) => thinDrawnGeometry(item)) };
   }
   return geometry;
 }
@@ -492,7 +512,7 @@ export default function PredictMap({
       targets
         .map(
           (area) =>
-            `${area.id ?? ''}|${area.name}|${area.lat}|${area.lon}|${area.color ?? ''}|${area.weight ?? ''}|${area.bufferKm ?? ''}|${area.hollow ?? ''}|${area.label ?? ''}|${area.kind}|${JSON.stringify(area.geometry)}`,
+            `${area.id ?? ''}|${area.name}|${area.lat}|${area.lon}|${area.color ?? ''}|${area.weight ?? ''}|${area.bufferKm ?? ''}|${area.hollow ?? ''}|${area.label ?? ''}|${area.kind}|${geometrySig(area.geometry)}`,
         )
         .join(';'),
       (result?.passes || []).map((pass) => `${pass.passId}:${pass.startUtc}:${pass.endUtc}:${pass.satelliteName}`).join(';'),
@@ -594,7 +614,7 @@ export default function PredictMap({
       targets.forEach((area, index) => {
         const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
         const weight = area.weight ?? 3;
-        const layer = drawnGeoJSON(area.geometry as GeoJSON.GeoJsonObject, {
+        const layer = drawnGeoJSON(thinDrawnGeometry(area.geometry) as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           renderer: vectors,
           pointToLayer: (_f, latlng) =>

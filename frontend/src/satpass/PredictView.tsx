@@ -24,7 +24,8 @@ import { replaceStaleTles, tleDateSummary } from './predict/tleAge';
 import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { downloadAoiMapPng } from './predict/mapExport';
-import { computePasses, targetFromGeometry, trackAsDisplayed, validateTle } from './predict/passes';
+import { targetFromGeometry, trackAsDisplayed, validateTle } from './predict/passes';
+import { createComputeRunner } from './predict/runCompute';
 import {
   DEFAULT_TARGET_BUFFER_KM,
   lookupGazetteer,
@@ -184,6 +185,7 @@ export default function PredictView({
   const [computing, setComputing] = useState(false);
   const [computeLabel, setComputeLabel] = useState('');
   const computeToken = useRef(0);
+  const computeRunner = useRef<ReturnType<typeof createComputeRunner> | null>(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState<PredictResult | null>(null);
   const [view, setView] = useState<'map' | 'report'>('map');
@@ -1165,8 +1167,13 @@ export default function PredictView({
     }
     const token = computeToken.current + 1;
     computeToken.current = token;
+    computeRunner.current?.stop();
+    const runner = createComputeRunner();
+    computeRunner.current = runner;
     setComputing(true);
     setComputeLabel('Preparing orbits');
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    if (computeToken.current !== token) return;
     let working = sats;
     try {
       working = await freshLines(sats);
@@ -1185,11 +1192,15 @@ export default function PredictView({
         const job = jobs[i];
         setComputeLabel(`Computing ${job.sat.name} (${i + 1} of ${jobs.length})`);
         try {
-          const part = tagResult(await computePasses([job.sat], job.area, options), job.area.name);
+          const part = tagResult(
+            await runner.run({ satellites: [job.sat], target: job.area, options }),
+            job.area.name,
+          );
           warnings.push(...part.warnings);
           passes.push(...part.passes);
           tracks.push(...part.tracks);
         } catch (err) {
+          if (computeToken.current !== token || (err instanceof Error && err.message === 'cancelled')) return;
           warnings.push(`${job.area.name}: ${job.sat.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`);
         }
         setResult({ warnings: [...warnings], passes: [...passes], tracks: [...tracks] });
@@ -1209,7 +1220,9 @@ export default function PredictView({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Compute failed.');
     } finally {
-      if (computeToken.current === token) {
+      if (computeRunner.current === runner) {
+        runner.stop();
+        computeRunner.current = null;
         setComputing(false);
         setComputeLabel('');
       }

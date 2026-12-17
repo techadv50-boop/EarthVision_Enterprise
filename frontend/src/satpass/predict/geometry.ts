@@ -45,23 +45,108 @@ export function pointInPolygon(lat: number, lon: number, geom: GeoJSON.Geometry)
   return false;
 }
 
-function distPointToSegmentKm(
-  lat: number,
-  lon: number,
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number,
-): number {
-  const n = 8;
-  let best = Infinity;
-  for (let i = 0; i <= n; i += 1) {
-    const t = i / n;
-    const la = lat1 + (lat2 - lat1) * t;
-    const lo = lon1 + (lon2 - lon1) * t;
-    best = Math.min(best, haversineKm(lat, lon, la, lo));
+/** Local flat distance from a point to a segment. Accurate to well under a kilometre at swath scale. */
+function segmentKm(lat: number, lon: number, lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const kx = 111.32 * Math.cos((((lat1 + lat2) / 2) * Math.PI) / 180);
+  const ky = 111.32;
+  const x = lon * kx;
+  const y = lat * ky;
+  const x1 = lon1 * kx;
+  const y1 = lat1 * ky;
+  const x2 = lon2 * kx;
+  const y2 = lat2 * ky;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len2)) : 0;
+  return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+}
+
+function thinRing(ring: number[][], max: number): number[][] {
+  if (ring.length <= max) return ring;
+  const last = ring.length - 1;
+  const step = Math.ceil(last / (max - 1));
+  const out: number[][] = [];
+  for (let i = 0; i < last; i += step) out.push(ring[i]);
+  out.push(ring[last]);
+  return out;
+}
+
+interface AreaBox {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+  /** A ring that crosses the date line cannot be rejected by a simple box. */
+  wide: boolean;
+}
+
+interface PreparedArea {
+  polys: number[][][][];
+  box: AreaBox;
+}
+
+const AREA_RING_MAX = 2000;
+const FAR_KM = 2500;
+const preparedAreas = new WeakMap<GeoJSON.Geometry, PreparedArea | null>();
+
+function prepareArea(geom: GeoJSON.Geometry): PreparedArea | null {
+  if (preparedAreas.has(geom)) return preparedAreas.get(geom) ?? null;
+  const source = polygonsFromGeometry(geom);
+  if (!source.length) {
+    preparedAreas.set(geom, null);
+    return null;
   }
-  return best;
+  let minLat = 90;
+  let maxLat = -90;
+  let minLon = 180;
+  let maxLon = -180;
+  const polys = source.map((poly) =>
+    poly.map((ring) => {
+      for (const pair of ring) {
+        const lon = pair[0];
+        const lat = pair[1];
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+      }
+      return thinRing(ring, AREA_RING_MAX);
+    }),
+  );
+  const prepared: PreparedArea = {
+    polys,
+    box: {
+      minLat,
+      maxLat,
+      minLon,
+      maxLon,
+      wide: maxLon - minLon > 180,
+    },
+  };
+  preparedAreas.set(geom, prepared);
+  return prepared;
+}
+
+function boxDistanceKm(lat: number, lon: number, box: AreaBox): number {
+  if (box.wide) return 0;
+  const clat = Math.max(box.minLat, Math.min(box.maxLat, lat));
+  const clon = Math.max(box.minLon, Math.min(box.maxLon, lon));
+  if (clat === lat && clon === lon) return 0;
+  return haversineKm(lat, lon, clat, clon);
+}
+
+function pointInPrepared(lat: number, lon: number, area: PreparedArea): boolean {
+  for (const poly of area.polys) {
+    if (!poly.length || !pointInRing(lat, lon, poly[0])) continue;
+    let inHole = false;
+    for (let h = 1; h < poly.length; h += 1) {
+      if (pointInRing(lat, lon, poly[h])) inHole = true;
+    }
+    if (!inHole) return true;
+  }
+  return false;
 }
 
 /** Minimum distance from a lat/lon to a polygon (0 if inside). */
@@ -71,17 +156,21 @@ export function minDistanceToGeometryKm(lat: number, lon: number, geom: GeoJSON.
     return haversineKm(lat, lon, pla, plo);
   }
   if (geom.type === 'MultiPoint') {
-    return Math.min(...geom.coordinates.map(([plo, pla]) => haversineKm(lat, lon, pla, plo)));
+    let best = Infinity;
+    for (const [plo, pla] of geom.coordinates) best = Math.min(best, haversineKm(lat, lon, pla, plo));
+    return best;
   }
-  if (pointInPolygon(lat, lon, geom)) return 0;
+  const area = prepareArea(geom);
+  if (!area) return Infinity;
+  const rough = boxDistanceKm(lat, lon, area.box);
+  if (rough > FAR_KM) return rough;
+  if (pointInPrepared(lat, lon, area)) return 0;
   let best = Infinity;
-  for (const poly of polygonsFromGeometry(geom)) {
+  for (const poly of area.polys) {
     const ring = poly[0] || [];
     for (let i = 0; i < ring.length - 1; i += 1) {
-      best = Math.min(
-        best,
-        distPointToSegmentKm(lat, lon, ring[i][1], ring[i][0], ring[i + 1][1], ring[i + 1][0]),
-      );
+      const dist = segmentKm(lat, lon, ring[i][1], ring[i][0], ring[i + 1][1], ring[i + 1][0]);
+      if (dist < best) best = dist;
     }
   }
   return best;

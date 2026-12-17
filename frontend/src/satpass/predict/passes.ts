@@ -108,20 +108,6 @@ function eciPosition(satrec: SatRec, date: Date): { x: number; y: number; z: num
   }
 }
 
-function lookElevationDeg(satrec: SatRec, date: Date, lat: number, lon: number): number | null {
-  const position = eciPosition(satrec, date);
-  if (!position) return null;
-  const gmst = gstime(date);
-  const ecf = eciToEcf(position, gmst);
-  const observer = {
-    longitude: degreesToRadians(lon),
-    latitude: degreesToRadians(lat),
-    height: 0,
-  };
-  const look = ecfToLookAngles(observer, ecf);
-  return (look.elevation * 180) / Math.PI;
-}
-
 function subpoint(satrec: SatRec, date: Date): { lat: number; lon: number; altKm: number } | null {
   const position = eciPosition(satrec, date);
   if (!position) return null;
@@ -237,6 +223,30 @@ function imagingReachKm(
   return offNadirGroundKm(altKm, deg) + nadir;
 }
 
+function sampleAt(
+  satrec: SatRec,
+  date: Date,
+  lat: number,
+  lon: number,
+): { lat: number; lon: number; altKm: number; elevationDeg: number } | null {
+  const position = eciPosition(satrec, date);
+  if (!position) return null;
+  const gmst = gstime(date);
+  const geo = eciToGeodetic(position, gmst);
+  if (!Number.isFinite(geo.latitude) || !Number.isFinite(geo.longitude)) return null;
+  const ecf = eciToEcf(position, gmst);
+  const look = ecfToLookAngles(
+    { longitude: degreesToRadians(lon), latitude: degreesToRadians(lat), height: 0 },
+    ecf,
+  );
+  return {
+    lat: degreesLat(geo.latitude),
+    lon: degreesLong(geo.longitude),
+    altKm: geo.height,
+    elevationDeg: (look.elevation * 180) / Math.PI,
+  };
+}
+
 function covers(
   satrec: SatRec,
   date: Date,
@@ -244,18 +254,17 @@ function covers(
   sensor: SensorParams,
   agility?: { enabled: boolean; leftDeg: number; rightDeg: number },
 ): { covered: boolean; elevationDeg: number | null; distKm: number } {
-  const ssp = subpoint(satrec, date);
-  const elevationDeg = lookElevationDeg(satrec, date, target.lat, target.lon);
-  if (!ssp) return { covered: false, elevationDeg, distKm: Infinity };
-  const distKm = minDistanceToGeometryKm(ssp.lat, ssp.lon, target.geometry);
+  const here = sampleAt(satrec, date, target.lat, target.lon);
+  if (!here) return { covered: false, elevationDeg: null, distKm: Infinity };
+  const distKm = minDistanceToGeometryKm(here.lat, here.lon, target.geometry);
   let side: 'left' | 'right' = 'right';
   if (agility?.enabled) {
     const ahead = subpoint(satrec, new Date(date.getTime() + 15_000));
-    if (ahead) side = lookSide(ssp.lat, ssp.lon, ahead.lat, ahead.lon, target.lat, target.lon);
+    if (ahead) side = lookSide(here.lat, here.lon, ahead.lat, ahead.lon, target.lat, target.lon);
   }
-  const inReach = distKm <= imagingReachKm(target, sensor, agility, ssp.altKm, side);
-  const highEnough = (elevationDeg ?? -90) >= sensor.minElevationDeg;
-  return { covered: inReach && highEnough, elevationDeg, distKm };
+  const inReach = distKm <= imagingReachKm(target, sensor, agility, here.altKm, side);
+  const highEnough = here.elevationDeg >= sensor.minElevationDeg;
+  return { covered: inReach && highEnough, elevationDeg: here.elevationDeg, distKm };
 }
 
 function iso(ms: number): string {
@@ -434,9 +443,12 @@ function nextSampleMs(t: number, distKm: number): number {
   return t + (step > 0 ? step : SAMPLE_MS);
 }
 
+/** True in the page. A worker has no window, so it can run straight through. */
+const ON_PAGE = typeof window !== 'undefined';
+
 /** Hand the page back so a long calculation does not freeze the tab. */
 async function breathe(since: number): Promise<number> {
-  if (typeof performance === 'undefined' || performance.now() - since < 32) return since;
+  if (!ON_PAGE || typeof performance === 'undefined' || performance.now() - since < 32) return since;
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -516,7 +528,7 @@ export async function computePasses(
       );
     }
     const flags: Flag[] = [];
-    let paced = typeof performance === 'undefined' ? 0 : performance.now();
+    let paced = ON_PAGE && typeof performance !== 'undefined' ? await breathe(0) : 0;
     for (let t = startMs; t <= endMs; ) {
       const date = new Date(t);
       const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor, roll);
@@ -531,7 +543,7 @@ export async function computePasses(
         imaging: covered && isImagingSample(kind, imaging, sunEl),
       });
       t = nextSampleMs(t, distKm);
-      paced = await breathe(paced);
+      if (ON_PAGE) paced = await breathe(paced);
     }
     if (flags.length && flags.every((f) => f.el == null)) {
       warnings.push(
