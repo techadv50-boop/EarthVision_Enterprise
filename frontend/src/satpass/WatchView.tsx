@@ -5,7 +5,8 @@ import type { MapNote } from './mapNotes';
 import { getState, groundTrack, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
 import { bearingDeg, corridorPolygon } from './predict/footprint';
-import { catalogSourceNote, constellationOf, loadActiveCatalog, satelliteType, subscribeCatalog, type ActiveSat } from './watch/catalog';
+import { catalogSourceNote, constellationOf, loadActiveCatalog, satelliteType, subscribeCatalog, upgradeActiveCatalog, type ActiveSat } from './watch/catalog';
+import { tleDateSummary } from './predict/tleAge';
 import { COUNTRY_MARKER, countryMarkerColor, formatPeriod, isNationalImaging, markerGroup, orbitFacts, originOf, yearsInOrbit, type MarkerGroup } from './watch/details';
 import { exportOverheadCsv } from './watch/export';
 import { compareHits, scanActive, type WatchHit, type WatchRelation } from './watch/scan';
@@ -101,9 +102,12 @@ const RELATION_LABEL: Record<WatchRelation, string> = {
 export default function WatchView({
   notes = [],
   onNotes,
+  onCatalogUpgraded,
 }: {
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
+  /** Copy the new catalog orbits onto tracked satellites that share a NORAD id. */
+  onCatalogUpgraded?: (catalog: ActiveSat[]) => Promise<void> | void;
 }) {
   const [level, setLevel] = useState<BoundaryLevel>(1);
   const [countries, setCountries] = useState<GeoJSON.FeatureCollection | null>(null);
@@ -117,6 +121,9 @@ export default function WatchView({
   const [catalogNote, setCatalogNote] = useState('');
   const [catalogError, setCatalogError] = useState('');
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [upgrading, setUpgrading] = useState(false);
+  const [upgradeNote, setUpgradeNote] = useState('');
+  const [upgradeDate, setUpgradeDate] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [hits, setHits] = useState<WatchHit[]>([]);
@@ -521,6 +528,43 @@ export default function WatchView({
     other: matched.filter((hit) => markerGroup(hit.name) === 'other').length,
   };
   const chooseHighlight = (group: MarkerGroup) => setHighlight((current) => (current === group ? null : group));
+  const catalogDate = useMemo(
+    () =>
+      catalog?.length
+        ? tleDateSummary(
+            catalog.map((sat) => sat.line1),
+            'Asia/Karachi',
+          )
+        : null,
+    [catalog],
+  );
+
+  const upgradeCatalog = async () => {
+    setUpgrading(true);
+    setUpgradeNote('Downloading the active catalog…');
+    setCatalogError('');
+    try {
+      const sats = await upgradeActiveCatalog();
+      const date = tleDateSummary(
+        sats.map((sat) => sat.line1),
+        'Asia/Karachi',
+      );
+      setUpgradeDate(date);
+      setUpgradeNote(
+        `Updated TLEs on ${sats.length.toLocaleString()} satellites in the catalog${date ? `. TLE date ${date}` : ''}.`,
+      );
+      await onCatalogUpgraded?.(sats);
+    } catch (err) {
+      if (catalogDate) setUpgradeDate(catalogDate);
+      const count = catalog?.length ?? 0;
+      const reason = err instanceof Error ? err.message : 'Could not download the catalog';
+      setUpgradeNote(
+        `${reason}. The previous catalog${count ? ` of ${count.toLocaleString()} satellites` : ''} is unchanged${catalogDate ? `. TLE date ${catalogDate}` : ''}.`,
+      );
+    } finally {
+      setUpgrading(false);
+    }
+  };
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -541,6 +585,16 @@ export default function WatchView({
             </p>
             {catalogNote && <p className="mt-1 text-[11px] text-gray-500">{catalogNote}</p>}
             {catalogError && <p className="mt-1 text-[11px] text-red-400">{catalogError}</p>}
+            <button
+              type="button"
+              disabled={upgrading || catalogLoading}
+              onClick={() => void upgradeCatalog()}
+              title="Download current orbits for every satellite in the active catalog"
+              className="mt-2 flex w-full items-center justify-center rounded bg-amber-500 py-2 text-[12px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              {upgrading ? 'Upgrading…' : (upgradeDate || catalogDate) ? `Upgrade TLEs · ${upgradeDate || catalogDate}` : 'Upgrade TLEs'}
+            </button>
+            {upgradeNote && <p className="mt-1 text-[11px] text-cyan-200">{upgradeNote}</p>}
           </div>
 
           <div>

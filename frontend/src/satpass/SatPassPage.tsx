@@ -24,6 +24,8 @@ import { hydrateFixedEventAreas, loadFixedEventAreas, storeFixedEventAreas, type
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
 import { PERMANENT_SATS, preferredSatName } from './predict/permanentSats';
+import { tleDateSummary } from './predict/tleAge';
+import type { ActiveSat } from './watch/catalog';
 
 const PALETTE = [
   '#22d3ee',
@@ -129,6 +131,8 @@ export default function SatPassPage() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TleResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [tleNote, setTleNote] = useState('');
   const [error, setError] = useState('');
 
   const [showPaste, setShowPaste] = useState(false);
@@ -195,6 +199,81 @@ export default function SatPassPage() {
       setError('Could not add satellite (check the TLE lines).');
       return false;
     }
+  };
+
+  /** Write new orbit lines onto tracked satellites that share a NORAD id. */
+  const saveLinesOnTracked = async (rows: { noradId: number; line1: string; line2: string }[]) => {
+    const list = sats;
+    for (const row of rows) {
+      const sat = list.find((item) => (item.noradId ?? noradFromLine1(item.line1)) === row.noradId);
+      if (!sat) continue;
+      const id = await addFromTle(preferredSatName(row.noradId, sat.name), row.line1, row.line2, row.noradId);
+      if (!id) continue;
+      setSats((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, color: sat.color, visible: sat.visible, swathKm: sat.swathKm } : item,
+        ),
+      );
+    }
+  };
+
+  /** Fetch a current TLE for each satellite saved on Track. */
+  const upgradeTracked = async () => {
+    const list = sats;
+    if (!list.length) {
+      setTleNote('Add a satellite before upgrading TLEs.');
+      return;
+    }
+    setUpgrading(true);
+    setTleNote('');
+    setError('');
+    const fresh: { noradId: number; line1: string; line2: string }[] = [];
+    try {
+      for (let i = 0; i < list.length; i += 4) {
+        const hits = await Promise.all(
+          list.slice(i, i + 4).map(async (sat) => {
+            const norad = sat.noradId ?? noradFromLine1(sat.line1);
+            if (norad == null) return null;
+            try {
+              const { data } = await satelliteApi.fetch(String(norad));
+              const hit = data.find((row) => row.norad_id === norad) ?? data[0];
+              if (!hit?.line1 || !hit.line2) return null;
+              return { noradId: norad, line1: hit.line1, line2: hit.line2 };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        for (const hit of hits) if (hit) fresh.push(hit);
+      }
+      await saveLinesOnTracked(fresh);
+      const tleDate = tleDateSummary(
+        fresh.map((row) => row.line1),
+        'Asia/Karachi',
+      );
+      const missed = list.length - fresh.length;
+      setTleNote(
+        fresh.length
+          ? `Updated TLEs on ${fresh.length} tracked satellite${fresh.length === 1 ? '' : 's'}${tleDate ? `. TLE date ${tleDate}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          : 'No TLE could be updated. The previous orbits are unchanged.',
+      );
+    } finally {
+      setUpgrading(false);
+    }
+  };
+
+  /** Copy catalog orbits onto tracked satellites that share a NORAD id. */
+  const syncTrackedFromCatalog = async (catalog: ActiveSat[]) => {
+    const byNorad = new Map(
+      catalog.flatMap((sat) => (sat.noradId == null ? [] : [[sat.noradId, sat] as const])),
+    );
+    const rows = sats.flatMap((sat) => {
+      const norad = sat.noradId ?? noradFromLine1(sat.line1);
+      const hit = norad == null ? undefined : byNorad.get(norad);
+      if (norad == null || !hit?.line1 || !hit.line2) return [];
+      return [{ noradId: norad, line1: hit.line1, line2: hit.line2 }];
+    });
+    await saveLinesOnTracked(rows);
   };
 
   /** Fetch the current Celestrak TLE, then add or replace that NORAD id. */
@@ -304,6 +383,11 @@ export default function SatPassPage() {
     </button>
   );
 
+  const trackedTleDate = tleDateSummary(
+    sats.map((sat) => sat.line1),
+    'Asia/Karachi',
+  );
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-black text-gray-100">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-white/10 bg-gray-950 px-4">
@@ -363,13 +447,14 @@ export default function SatPassPage() {
           key={user?.id ?? 'predict'}
           active={mode === 'predict'}
           trackedSats={sats}
+          onSaveTles={saveLinesOnTracked}
           layersEpoch={layersEpoch}
           notes={notes}
           onNotes={setNotes}
         />
       </div>
       {mode === 'predict' ? null : mode === 'watch' ? (
-        <WatchView notes={notes} onNotes={setNotes} />
+        <WatchView notes={notes} onNotes={setNotes} onCatalogUpgraded={syncTrackedFromCatalog} />
       ) : mode === 'history' ? (
         <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
       ) : (
@@ -504,10 +589,21 @@ export default function SatPassPage() {
 
           {/* Tracked list */}
           <div>
-            <div className="mb-1 flex items-center justify-between">
+            <div className="mb-1 flex items-center justify-between gap-2">
               <label className="block text-xs font-medium uppercase tracking-wide text-gray-400">
                 Tracked ({sats.length})
               </label>
+              <button
+                type="button"
+                disabled={upgrading || searching}
+                onClick={() => void upgradeTracked()}
+                className="rounded bg-cyan-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-cyan-500 disabled:opacity-50"
+              >
+                {upgrading ? 'Upgrading…' : trackedTleDate ? `Upgrade TLEs · ${trackedTleDate}` : 'Upgrade TLEs'}
+              </button>
+            </div>
+            {tleNote && <p className="mb-1 text-[11px] text-cyan-200">{tleNote}</p>}
+            <div className="mb-1 flex justify-end">
               <label className="flex items-center gap-1.5 text-[11px] text-gray-400">
                 <input
                   type="checkbox"

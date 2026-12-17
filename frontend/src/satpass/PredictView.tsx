@@ -18,13 +18,14 @@ import { NOTE_WEIGHTS, type MapNote } from './mapNotes';
 import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
-import { areasForRole, hydrateSavedAreas, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
+import { areasForRole, hydrateSavedAreas, layerSaveError, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
 import { preferredSatName } from './predict/permanentSats';
-import { replaceStaleTles } from './predict/tleAge';
-import { parseKmlToGeoJSON } from './predict/kml';
+import { replaceStaleTles, tleDateSummary } from './predict/tleAge';
+import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
 import { uploadGeometryFiles } from './predict/export';
 import { downloadAoiMapPng } from './predict/mapExport';
-import { computePasses, targetFromGeometry, trackAsDisplayed, validateTle } from './predict/passes';
+import { targetFromGeometry, trackAsDisplayed, validateTle } from './predict/passes';
+import { createComputeRunner } from './predict/runCompute';
 import {
   DEFAULT_TARGET_BUFFER_KM,
   lookupGazetteer,
@@ -131,12 +132,15 @@ function writeClosedWindows(value: { sidebar: boolean; layers: boolean; event: b
 
 export default function PredictView({
   trackedSats,
+  onSaveTles,
   layersEpoch = 0,
   notes = [],
   onNotes,
   active = true,
 }: {
   trackedSats: TrackedSat[];
+  /** Save upgraded lines onto a tracked satellite that uses the same NORAD id. */
+  onSaveTles?: (rows: { noradId: number; line1: string; line2: string }[]) => Promise<void>;
   layersEpoch?: number;
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
@@ -179,6 +183,9 @@ export default function PredictView({
   const [agile, setAgile] = useState(false);
 
   const [computing, setComputing] = useState(false);
+  const [computeLabel, setComputeLabel] = useState('');
+  const computeToken = useRef(0);
+  const computeRunner = useRef<ReturnType<typeof createComputeRunner> | null>(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState<PredictResult | null>(null);
   const [view, setView] = useState<'map' | 'report'>('map');
@@ -200,6 +207,8 @@ export default function PredictView({
   layerDraftsRef.current = layerDrafts;
   const [cursor, setCursor] = useState('');
   const [busy, setBusy] = useState('');
+  const [tleNote, setTleNote] = useState('');
+  const [catalogDate, setCatalogDate] = useState<string | null>(null);
   const [aoiDraw, setAoiDraw] = useState<AoiDrawMode>('off');
   const [mapExporting, setMapExporting] = useState(false);
   const [adminCountry, setAdminCountry] = useState<'pak' | 'ind' | null>(null);
@@ -255,6 +264,21 @@ export default function PredictView({
       /* The browser refused the write. The window still stays while this page is open. */
     }
   }, [startLocal, endLocal, timeZone]);
+
+  useEffect(() => {
+    setSats((prev) => {
+      let changed = false;
+      const next = prev.map((sat) => {
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        if (norad == null) return sat;
+        const match = trackedSats.find((row) => (row.noradId ?? noradFromLine1(row.line1)) === norad);
+        if (!match || (match.line1 === sat.line1 && match.line2 === sat.line2)) return sat;
+        changed = true;
+        return { ...sat, line1: match.line1, line2: match.line2 };
+      });
+      return changed ? next : prev;
+    });
+  }, [trackedSats]);
 
   const startDate = startLocal.slice(0, 10);
   const endDate = endLocal.slice(0, 10);
@@ -448,8 +472,8 @@ export default function PredictView({
       const next = prev.map((area) =>
         area.id === saved.id ? { ...area, target: { ...area.target, ...patch } } : area,
       );
-      void storeSavedAreas(next).catch(() =>
-        setError('The layer change stayed on this browser. Sign in and save again so other systems can see it.'),
+      void storeSavedAreas(next).catch((err) =>
+        setError(layerSaveError('The layer change stayed on this browser.', err)),
       );
       return next;
     });
@@ -492,8 +516,8 @@ export default function PredictView({
       return copy;
     });
     setError('');
-    void storeSavedAreas(next).catch(() =>
-      setError('This browser kept the layer. Sign in and click Save again so this account can open it on another computer.'),
+    void storeSavedAreas(next).catch((err) =>
+      setError(layerSaveError('This browser kept the layer.', err)),
     );
   };
 
@@ -525,8 +549,8 @@ export default function PredictView({
       return copy;
     });
     setError('');
-    void storeSavedAreas(next).catch(() =>
-      setError('The new name stayed on this browser. Sign in and click Save again so this account can open it on another computer.'),
+    void storeSavedAreas(next).catch((err) =>
+      setError(layerSaveError('The new name stayed on this browser.', err)),
     );
   };
 
@@ -558,7 +582,9 @@ export default function PredictView({
     const area = savedAreas.find((item) => item.id === id);
     setSavedAreas((prev) => {
       const next = prev.filter((item) => item.id !== id);
-      storeSavedAreas(next);
+      void storeSavedAreas(next, [id]).catch((err) =>
+        setError(layerSaveError('The delete stayed on this browser.', err)),
+      );
       return next;
     });
     if (area) setTargets((prev) => prev.filter((item) => item.name !== area.name));
@@ -669,13 +695,51 @@ export default function PredictView({
     }
   };
 
+  const publishShapes = (items: PredictTarget[]) => {
+    const stamped: PredictTarget[] = [];
+    for (const item of items) {
+      const name = item.name.trim();
+      if (!name || !item.geometry) continue;
+      const id = item.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      stamped.push({ ...item, id, name });
+    }
+    if (!stamped.length) return;
+    setSavedAreas((prev) => {
+      let next = prev;
+      for (const named of stamped) {
+        const id = named.id || named.name;
+        const previous = next.find((area) => area.id === id);
+        next = [
+          ...next.filter((area) => area.id !== id),
+          {
+            id,
+            name: named.name,
+            visible: previous?.visible ?? true,
+            compute: previous?.compute ?? true,
+            target: { ...named, id },
+          },
+        ];
+      }
+      void storeSavedAreas(next)
+        .then((merged) => setSavedAreas(merged))
+        .catch((err) => setError(layerSaveError('This browser kept the shape.', err)));
+      return next;
+    });
+  };
+
   const applyDrawnAoi = (t: PredictTarget) => {
-    applyTarget({ ...t, source: 'map' }, 'add');
+    const drawn = {
+      ...t,
+      source: 'map' as const,
+      id: t.id || `area-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    };
+    applyTarget(drawn, 'add');
+    publishShapes([drawn]);
     setPlaceQuery('');
     setFileNote(
       t.kind === 'area' && t.bufferKm == null
-        ? 'Polygon drawn on the map (shape kept, no buffer)'
-        : `Point drawn on the map · ${bufferKm} km AOI`,
+        ? 'Polygon drawn on the map and saved for every system'
+        : `Point drawn on the map · ${bufferKm} km AOI, saved for every system`,
     );
     setAoiDraw('off');
     setResult(null);
@@ -760,16 +824,24 @@ export default function PredictView({
         pieces.push({ name: named || (alone ? fallbackName : `${fallbackName} ${pieces.length + 1}`), geometry: part });
       }
     }
-    let added = 0;
+    const stored: PredictTarget[] = [];
     for (const piece of pieces) {
       const target = targetFromGeometry(piece.geometry, piece.name);
       if (!target) continue;
-      applyTarget(target, 'add');
-      added += 1;
+      const stamped = {
+        ...target,
+        source: 'upload' as const,
+        id: `area-${Date.now().toString(36)}-${stored.length}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      applyTarget(stamped, 'add');
+      stored.push(stamped);
     }
-    if (!added) throw new Error('Could not read coordinates from the file.');
+    if (!stored.length) throw new Error('Could not read coordinates from the file.');
+    publishShapes(stored);
     setPlaceQuery('');
-    setFileNote(`${added} area${added === 1 ? '' : 's'} kept separate for the pass calculation`);
+    setFileNote(
+      `${stored.length} area${stored.length === 1 ? '' : 's'} saved for every system`,
+    );
   };
 
   const resolvePlaces = async (query: string): Promise<PlaceHit[]> => {
@@ -816,17 +888,16 @@ export default function PredictView({
     setError('');
     setBusy('kml');
     try {
-      const lower = file.name.toLowerCase();
-      if (lower.endsWith('.kmz')) {
-        applyGeoJSON(await uploadGeometryFiles([file]), file.name);
-        return;
-      }
-      const text = await file.text();
-      const fc = parseKmlToGeoJSON(text);
-      if (fc.features.length) applyGeoJSON(fc, file.name);
-      else applyGeoJSON(await uploadGeometryFiles([file]), file.name);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const fc = await kmlBytesToGeoJSON(bytes);
+      if (!fc.features.length) throw new Error(KML_PARSE_ERROR);
+      applyGeoJSON(fc, file.name);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'KML parse failed.');
+      const message = err instanceof Error ? err.message : '';
+      const failed =
+        !message ||
+        /could not parse kml|no geometry in the file|could not read coordinates/i.test(message);
+      setError(failed ? KML_PARSE_ERROR : message);
     } finally {
       setBusy('');
     }
@@ -903,12 +974,58 @@ export default function PredictView({
     }
   };
 
+  const fetchOrbit = async (norad: number) => {
+    const { data } = await satelliteApi.fetch(String(norad));
+    const hit = data.find((row) => row.norad_id === norad) ?? data[0];
+    return hit?.line1 && hit.line2 ? { line1: hit.line1, line2: hit.line2 } : null;
+  };
+
+  const upgradeSelected = async () => {
+    const usingPage = sats.length > 0;
+    const onPage = usingPage ? sats : trackedSats;
+    if (!onPage.length) {
+      setTleNote('Add a satellite on this page before upgrading TLEs.');
+      return;
+    }
+    setBusy('tle');
+    setError('');
+    setTleNote('');
+    const fresh: { noradId: number; line1: string; line2: string }[] = [];
+    try {
+      const selected = usingPage
+        ? await replaceStaleTles(sats, fetchOrbit, true)
+        : await replaceStaleTles(trackedSats, fetchOrbit, true);
+      if (usingPage) {
+        setSats(sats.map((sat, i) => ({ ...sat, line1: selected[i].line1, line2: selected[i].line2 })));
+      }
+      for (let i = 0; i < selected.length; i += 1) {
+        const sat = selected[i];
+        const norad = sat.noradId ?? noradFromLine1(sat.line1);
+        if (norad == null) continue;
+        if (sat.line1 === onPage[i].line1 && sat.line2 === onPage[i].line2) continue;
+        fresh.push({ noradId: norad, line1: sat.line1, line2: sat.line2 });
+      }
+      if (fresh.length) await onSaveTles?.(fresh);
+      const date = tleDateSummary(
+        selected.map((sat) => sat.line1),
+        timeZone,
+      );
+      if (date) setCatalogDate(date);
+      const missed = onPage.length - fresh.length;
+      setTleNote(
+        fresh.length
+          ? `Updated TLEs on ${fresh.length} satellite${fresh.length === 1 ? '' : 's'} on the Predict page${date ? `. TLE date ${date}` : ''}${missed ? `. ${missed} kept the previous orbit.` : '.'}`
+          : `TLEs on this page are already current${date ? `. TLE date ${date}` : ''}.`,
+      );
+    } catch {
+      setError('Could not upgrade TLEs.');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const freshLines = <T extends { line1: string; line2: string; noradId?: number | null }>(rows: T[]) =>
-    replaceStaleTles(rows, async (norad) => {
-      const { data } = await satelliteApi.fetch(String(norad));
-      const hit = data.find((row) => row.norad_id === norad) ?? data[0];
-      return hit?.line1 && hit.line2 ? { line1: hit.line1, line2: hit.line2 } : null;
-    });
+    replaceStaleTles(rows, fetchOrbit);
 
   const addAllTracked = async () => {
     setBusy('sat');
@@ -1048,7 +1165,15 @@ export default function PredictView({
       setError('Add an area, or turn on Passes for a permanent layer.');
       return;
     }
+    const token = computeToken.current + 1;
+    computeToken.current = token;
+    computeRunner.current?.stop();
+    const runner = createComputeRunner();
+    computeRunner.current = runner;
     setComputing(true);
+    setComputeLabel('Preparing orbits');
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    if (computeToken.current !== token) return;
     let working = sats;
     try {
       working = await freshLines(sats);
@@ -1056,34 +1181,57 @@ export default function PredictView({
     } catch {
       working = sats;
     }
-    window.setTimeout(() => {
-      try {
-        const parts = areas.map((area) => {
-          try {
-            return tagResult(computePasses(working, area, options), area.name);
-          } catch (err) {
-            return {
-              warnings: [`${area.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`],
-              passes: [],
-              tracks: [],
-            };
-          }
-        });
-        setResult({
-          warnings: parts.flatMap((part) => part.warnings),
-          passes: parts.flatMap((part) => part.passes),
-          tracks: parts.flatMap((part) => part.tracks),
-        });
-        setHiddenSats(new Set());
-        setHiddenPasses(new Set());
-        setView('map');
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Compute failed.');
-      } finally {
-        setComputing(false);
+    if (computeToken.current !== token) return;
+    const jobs = areas.flatMap((area) => working.map((sat) => ({ area, sat })));
+    const warnings: string[] = [];
+    const passes: PredictResult['passes'] = [];
+    const tracks: PredictResult['tracks'] = [];
+    try {
+      for (let i = 0; i < jobs.length; i += 1) {
+        if (computeToken.current !== token) return;
+        const job = jobs[i];
+        setComputeLabel(`Computing ${job.sat.name} (${i + 1} of ${jobs.length})`);
+        try {
+          const part = tagResult(
+            await runner.run({ satellites: [job.sat], target: job.area, options }),
+            job.area.name,
+          );
+          warnings.push(...part.warnings);
+          passes.push(...part.passes);
+          tracks.push(...part.tracks);
+        } catch (err) {
+          if (computeToken.current !== token || (err instanceof Error && err.message === 'cancelled')) return;
+          warnings.push(`${job.area.name}: ${job.sat.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`);
+        }
+        setResult({ warnings: [...warnings], passes: [...passes], tracks: [...tracks] });
       }
-    }, 30);
+      if (computeToken.current !== token) return;
+      if (!passes.length) {
+        warnings.push(
+          agile
+            ? 'No imaging-eligible passes intersect the target in this window. With agility on, a pass still needs the area inside the left or right roll plus the swath, above the minimum elevation (optical: daylight only).'
+            : 'No imaging-eligible passes intersect the target AOI in this window. The sensor is assumed fixed at nadir, so only the catalog swath around the ground track counts (optical: daylight only).',
+        );
+        setResult({ warnings: [...warnings], passes, tracks });
+      }
+      setHiddenSats(new Set());
+      setHiddenPasses(new Set());
+      setView('map');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Compute failed.');
+    } finally {
+      if (computeRunner.current === runner) {
+        runner.stop();
+        computeRunner.current = null;
+        setComputing(false);
+        setComputeLabel('');
+      }
+    }
   };
+
+  const tleDate =
+    catalogDate ||
+    tleDateSummary((sats.length ? sats : trackedSats).map((sat) => sat.line1), timeZone);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1398,10 +1546,10 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                Save layer keeps an area for this account, on every computer. Edit the name and click Save. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer for everyone.
+                An uploaded KML or a shape drawn on the map is stored for every system. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer everywhere.
               </p>
               {savedAreas.length === 0 ? (
-                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Draw or choose an area, then click Save layer.</p>
+                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Upload a KML or draw a shape and it is kept here for every system.</p>
               ) : (
                 <ul className="mt-1 space-y-1">
                   {savedAreas.map((area) => (
@@ -1478,9 +1626,6 @@ export default function PredictView({
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">
               B. Satellite selection (TLE)
             </h2>
-            <p className="mb-2 text-[11px] text-gray-500">
-              Prediction starts empty. Saved orbits refresh from Celestrak when you open the site, and again before Compute when a TLE is more than 12 hours old.
-            </p>
             {trackedSats.length > 0 ? (
               <div className="mb-2">
                 <div className="mb-1 flex items-center justify-between gap-2">
@@ -1851,25 +1996,28 @@ export default function PredictView({
               {w}
             </p>
           ))}
+          {tleNote && <p className="text-[11px] text-cyan-200">{tleNote}</p>}
           <button
             onClick={compute}
             disabled={computing}
             className="flex w-full items-center justify-center gap-2 rounded bg-cyan-600 py-2.5 text-sm font-semibold shadow-lg shadow-cyan-900/40 hover:bg-cyan-500 disabled:opacity-50"
           >
             {computing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Calculator className="h-4 w-4" />}
-            Compute
+            {computing ? computeLabel || 'Computing' : 'Compute'}
           </button>
         </div>
       </aside>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 border-b border-white/10 bg-gray-950 px-3 py-1.5 text-[11px]">
-          <button
-            onClick={() => setView('map')}
-            className={`rounded px-2 py-1 ${view === 'map' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:bg-white/10'}`}
-          >
-            Predict map
-          </button>
+          {view === 'report' ? (
+            <button
+              onClick={() => setView('map')}
+              className="rounded px-2 py-1 text-gray-300 hover:bg-white/10"
+            >
+              Map
+            </button>
+          ) : null}
           <button
             onClick={() => setView('report')}
             className={`rounded px-2 py-1 ${view === 'report' ? 'bg-cyan-600 text-white' : 'text-gray-400 hover:bg-white/10'}`}
@@ -1883,6 +2031,15 @@ export default function PredictView({
           >
             <ImageDown className="h-3.5 w-3.5" />
             {mapExporting ? 'Exporting…' : 'Export map'}
+          </button>
+          <button
+            type="button"
+            disabled={busy === 'tle'}
+            onClick={() => void upgradeSelected()}
+            title="Download the current orbit for every satellite on this Predict page"
+            className="rounded bg-amber-500 px-2 py-1 font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            {busy === 'tle' ? 'Upgrading…' : tleDate ? `Upgrade TLEs · ${tleDate}` : 'Upgrade TLEs'}
           </button>
           <button
             type="button"
@@ -1911,13 +2068,15 @@ export default function PredictView({
         </div>
         <div className="relative z-0 min-h-0 flex-1">
           {view === 'report' ? (
-            <PredictReport
-              passes={result?.passes || []}
-              timeZone={timeZone}
-              areas={areasForRole(targets, savedAreas, 'compute').map((item) => item.name)}
-            />
-          ) : (
-            <>
+            <div className="absolute inset-0 z-10">
+              <PredictReport
+                passes={result?.passes || []}
+                timeZone={timeZone}
+                areas={areasForRole(targets, savedAreas, 'compute').map((item) => item.name)}
+              />
+            </div>
+          ) : null}
+          <div className={view === 'report' ? 'hidden' : 'h-full'}>
               <PredictMap
                 targets={mapTargets}
                 notes={notes}
@@ -1940,6 +2099,7 @@ export default function PredictView({
                 timeHidden={timeHidden}
                 timeZone={timeZone}
                 active={active}
+                shown={view !== 'report'}
                 chromeHidden={closed.event}
                 sidebarHidden={closed.sidebar}
                 onHideEvent={() => setWindow('event', true)}
@@ -2164,8 +2324,11 @@ export default function PredictView({
                                   onChange={(event) => setPassColor(p.passId, event.target.value)}
                                   className="mr-1 inline-block h-3.5 w-4 cursor-pointer bg-transparent align-middle"
                                 />
-                                <span className="font-mono text-gray-300">
-                                  {p.satelliteName} P{p.passNumber}
+                                <span
+                                  className="font-mono"
+                                  style={{ color: passColors[p.passId] ?? passPaintColor(p.passId, p.satelliteId) }}
+                                >
+                                  {p.satelliteName.replace(/ P\d+$/, '')}
                                 </span>
                               </span>
                               <span className="shrink-0 font-medium text-cyan-200">{durationLabel(p.durationSec)}</span>
@@ -2182,8 +2345,7 @@ export default function PredictView({
                 {sats.length === 0 && <p className="text-gray-500">Add satellites to see tracks.</p>}
               </div>
               )}
-            </>
-          )}
+          </div>
         </div>
       </div>
     </div>

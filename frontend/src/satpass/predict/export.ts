@@ -336,7 +336,14 @@ export async function uploadGeometryFiles(files: File[]): Promise<GeoJSON.Featur
   });
   if (!resp.ok) {
     const detail = await resp.text();
-    throw new Error(detail || 'Could not parse the uploaded file.');
+    let message = detail.trim();
+    try {
+      const body = JSON.parse(detail) as { detail?: unknown };
+      if (typeof body.detail === 'string' && body.detail.trim()) message = body.detail.trim();
+    } catch {
+      /* The server sent plain text. */
+    }
+    throw new Error(message || 'Could not parse the uploaded file.');
   }
   const data = (await resp.json()) as { geojson: GeoJSON.FeatureCollection };
   return data.geojson;

@@ -18,7 +18,7 @@ import { formatPassPopup, leafletDashArray, passPaintColor } from './predict/cat
 import { clockInZone, durationLabel, formatInZone, formatUtc } from './predict/time';
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
-import { planPassLabels, trackHeadingDeg } from './passLabels';
+import { headingAlongTrack, pointAlongTrack, projectOntoTrack } from './passLabels';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
 
@@ -97,6 +97,8 @@ interface Props {
   aoiPassesOnly?: boolean;
   /** False while another SatPass tab is open, so this map can stay in memory. */
   active?: boolean;
+  /** False while the pass report covers the map. The zoom stays put. */
+  shown?: boolean;
   /** Chosen swath and track colors, keyed by pass id. */
   passColors?: Record<string, string>;
   onPassColor?: (passId: string, color: string) => void;
@@ -151,6 +153,19 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
+function sampleAtTime<T extends { utcMs: number }>(samples: T[], ms: number): T {
+  let best = samples[0];
+  let bestGap = Infinity;
+  for (const sample of samples) {
+    const gap = Math.abs(sample.utcMs - ms);
+    if (gap < bestGap) {
+      best = sample;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
 function cssColor(value: string, fallback: string) {
   return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : fallback;
 }
@@ -201,10 +216,10 @@ function writeLabelEdits(spots: Map<string, LabelSpot>) {
   }
 }
 
-function haloShadow(px: number, outline: boolean, outlineColor: string) {
+function haloShadow(px: number, outline: boolean, outlineColor: string, rings = 0) {
   if (!outline) return '0 1px 2px #000,0 0 2px #000';
   const ink = cssColor(outlineColor, '#041018');
-  const radius = Math.max(2, Math.round(px / 5));
+  const radius = rings > 0 ? rings : Math.max(2, Math.round(px / 5));
   const parts: string[] = [];
   for (let ring = 1; ring <= radius; ring += 1) {
     parts.push(
@@ -221,74 +236,61 @@ function haloShadow(px: number, outline: boolean, outlineColor: string) {
   return parts.join(',');
 }
 
-function wordEdge(px: number, outline: boolean, outlineColor: string) {
-  return `text-shadow:${haloShadow(px, outline, outlineColor)}`;
+function wordEdge(px: number, outline: boolean, outlineColor: string, rings = 0) {
+  return `text-shadow:${haloShadow(px, outline, outlineColor, rings)}`;
 }
 
-function timeIcon(
-  text: string,
-  color: string,
-  side: 'above' | 'below',
-  size = 12,
-  outline = true,
-  outlineColor = '#041018',
-) {
-  const safe = escapeHtml(text);
-  const paint = cssColor(color, '#38bdf8');
-  const px = clampLabelSize(size, 12);
-  const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
-  const height = px + 8 + pad * 2;
-  const width = Math.max(108, Math.ceil(text.length * px * 0.62) + 16 + pad * 2);
-  const anchor: [number, number] = side === 'above' ? [Math.round(width / 2), height] : [Math.round(width / 2), 0];
-  return L.divIcon({
-    className: '',
-    iconSize: [width, height],
-    iconAnchor: anchor,
-    html: `<div data-pass-label title="Drag to move. Click to edit the time, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;cursor:grab;color:${paint};font:600 ${px}px Inter,sans-serif;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
-  });
+function withoutPassTag(value: string) {
+  return value.replace(/ P\d+$/, '').trim();
 }
 
-function areaFrame(areas: PredictTarget[]): L.LatLngBounds | null {
-  let bounds: L.LatLngBounds | null = null;
-  for (const area of areas) {
-    let next: L.LatLngBounds;
-    if (area.kind === 'point' || area.geometry.type === 'Point') {
-      const dLat = (area.bufferKm ?? 20) / 110.574;
-      const dLon = dLat / Math.max(0.2, Math.cos((area.lat * Math.PI) / 180));
-      next = L.latLngBounds([area.lat - dLat, area.lon - dLon], [area.lat + dLat, area.lon + dLon]);
-    } else {
-      next = L.geoJSON(area.geometry as GeoJSON.GeoJsonObject).getBounds();
-    }
-    if (!next.isValid()) continue;
-    bounds = bounds ? bounds.extend(next) : next;
-  }
-  return bounds;
-}
-
-function trackNameIcon(
+function passLabelIcon(
   text: string,
   angle: number,
   color: string,
-  size = 13,
-  outline = true,
-  outlineColor = '#041018',
+  size: number,
+  outline: boolean,
+  outlineColor: string,
+  kind: 'name' | 'time',
 ) {
-  const safe = escapeHtml(text);
-  const paint = cssColor(color, '#f8fafc');
-  const px = clampLabelSize(size, 13);
+  const words = kind === 'name' ? withoutPassTag(text) : text;
+  const safe = escapeHtml(words);
+  const paint = cssColor(color, kind === 'name' ? '#f8fafc' : '#38bdf8');
+  const px = clampLabelSize(size, kind === 'name' ? 13 : 12);
   const pad = outline ? Math.max(4, Math.round(px / 4)) : 0;
-  const height = px + 10 + pad * 2;
-  const width = Math.max(88, Math.ceil(text.length * px * 0.64) + 16 + pad * 2);
+  const height = px + (kind === 'name' ? 10 : 8) + pad * 2;
+  const width = Math.max(kind === 'name' ? 88 : 108, Math.ceil(words.length * px * (kind === 'name' ? 0.64 : 0.62)) + 16 + pad * 2);
+  const title = kind === 'name'
+    ? 'Drag along the pass. Click to edit the name, color, and size.'
+    : 'Drag along the pass. Click to edit the time, color, and size.';
+  const edge = wordEdge(px, outline, outlineColor, kind === 'name' ? 1 : 0);
   return L.divIcon({
     className: '',
     iconSize: [width, height],
     iconAnchor: [Math.round(width / 2), Math.round(height / 2)],
-    html: `<div data-pass-label title="Drag to move. Click to edit the name, color, and size." style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;color:${paint};font:700 ${px}px Inter,sans-serif;letter-spacing:0.2px;${wordEdge(px, outline, outlineColor)};white-space:nowrap">${safe}</div>`,
+    html: `<div data-pass-label title="${title}" style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;transform:rotate(${angle.toFixed(1)}deg);transform-origin:center;cursor:grab;background:transparent;color:${paint};-webkit-text-fill-color:${paint};font:${kind === 'name' ? 700 : 600} ${px}px Inter,sans-serif;letter-spacing:0.2px;${edge};white-space:nowrap">${safe}</div>`,
   });
 }
 
 function drawnGeoJSON(data: GeoJSON.GeoJsonObject, options: L.GeoJSONOptions & { renderer: L.Renderer }) {
   return L.geoJSON(data, options as L.GeoJSONOptions);
+}
+
+function geometrySig(geometry: GeoJSON.Geometry): string {
+  const coords = 'coordinates' in geometry ? geometry.coordinates : [];
+  let count = 0;
+  let first = '';
+  const walk = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    if (typeof value[0] === 'number') {
+      count += 1;
+      if (!first) first = `${value[0]},${value[1]}`;
+      return;
+    }
+    for (const item of value) walk(item);
+  };
+  walk(coords);
+  return `${geometry.type}:${count}:${first}`;
 }
 
 function thinList<T>(items: T[], max: number): T[] {
@@ -311,6 +313,9 @@ function thinDrawnGeometry(geometry: GeoJSON.Geometry): GeoJSON.Geometry {
       ...geometry,
       coordinates: geometry.coordinates.map((poly) => poly.map((ring) => thinList(ring, 720))),
     };
+  }
+  if (geometry.type === 'GeometryCollection') {
+    return { ...geometry, geometries: geometry.geometries.map((item) => thinDrawnGeometry(item)) };
   }
   return geometry;
 }
@@ -368,6 +373,7 @@ export default function PredictMap({
   notes = [],
   onNotes,
   active = true,
+  shown = true,
   passColors,
   onPassColor,
   chromeHidden = false,
@@ -391,6 +397,7 @@ export default function PredictMap({
   onAoiDrawnRef.current = onAoiDrawn;
   onAoiCancelRef.current = onAoiCancel;
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
+  const heldViewRef = useRef<{ center: L.LatLng; zoom: number } | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
   const draggedLabels = useRef(readLabelEdits());
   const overlaySigRef = useRef<{ key: string; library: GeoJSON.FeatureCollection | null | undefined; admin: GeoJSON.FeatureCollection | null | undefined }>({
@@ -444,6 +451,8 @@ export default function PredictMap({
     map.on('zoomend', () => { zooming = false; });
     const onResize = () => {
       if (zooming || !map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      const rect = map.getContainer().getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) return;
       map.invalidateSize({ animate: false, pan: false });
       if (!homeSet && !fittedKeyRef.current) homeSet = frameIndiaPakistan(map);
       pendingFitRef.current?.();
@@ -465,18 +474,27 @@ export default function PredictMap({
   }, [onCursor]);
 
   useEffect(() => {
-    if (!active) return;
     const map = mapRef.current;
     if (!map) return;
+    if (!shown) {
+      try {
+        heldViewRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+      } catch {
+        /* The map pane is already gone. */
+      }
+      return;
+    }
     const restore = () => {
-      const center = map.getCenter();
-      const zoom = map.getZoom();
-      map.invalidateSize();
+      if (!map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      const held = heldViewRef.current;
+      const center = held?.center ?? map.getCenter();
+      const zoom = held?.zoom ?? map.getZoom();
+      map.invalidateSize({ animate: false, pan: false });
       map.setView(center, zoom, { animate: false });
     };
     const id = window.setTimeout(restore, 30);
     return () => window.clearTimeout(id);
-  }, [active, leafletMap, chromeHidden, sidebarHidden]);
+  }, [shown, active, leafletMap, chromeHidden, sidebarHidden]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -494,7 +512,7 @@ export default function PredictMap({
       targets
         .map(
           (area) =>
-            `${area.id ?? ''}|${area.name}|${area.lat}|${area.lon}|${area.color ?? ''}|${area.weight ?? ''}|${area.bufferKm ?? ''}|${area.hollow ?? ''}|${area.label ?? ''}|${area.kind}|${JSON.stringify(area.geometry)}`,
+            `${area.id ?? ''}|${area.name}|${area.lat}|${area.lon}|${area.color ?? ''}|${area.weight ?? ''}|${area.bufferKm ?? ''}|${area.hollow ?? ''}|${area.label ?? ''}|${area.kind}|${geometrySig(area.geometry)}`,
         )
         .join(';'),
       (result?.passes || []).map((pass) => `${pass.passId}:${pass.startUtc}:${pass.endUtc}:${pass.satelliteName}`).join(';'),
@@ -596,7 +614,7 @@ export default function PredictMap({
       targets.forEach((area, index) => {
         const color = area.color || AOI_COLORS[index % AOI_COLORS.length];
         const weight = area.weight ?? 3;
-        const layer = drawnGeoJSON(area.geometry as GeoJSON.GeoJsonObject, {
+        const layer = drawnGeoJSON(thinDrawnGeometry(area.geometry) as GeoJSON.GeoJsonObject, {
           pane: 'overlayPane',
           renderer: vectors,
           pointToLayer: (_f, latlng) =>
@@ -693,29 +711,48 @@ export default function PredictMap({
         text: string,
         color: string,
         kind: 'name' | 'time',
-        iconFor: (value: string, paint: string, size: number, edge: boolean, edgeColor: string) => L.DivIcon,
+        rail: { lat: number; lon: number }[],
+        home: { lat: number; lon: number }[],
       ) => {
         const saved = draggedLabels.current.get(key);
-        const shown = saved?.text ?? text;
-        const paint = cssColor(saved?.color || color, color);
+        const bare = kind === 'name' ? withoutPassTag(text) : text;
+        const storedWords = saved?.text?.trim();
+        const storedBare = storedWords ? withoutPassTag(storedWords) : '';
+        const carriedPassNumber = kind === 'name' && storedBare === bare;
+        const shown = kind === 'time' || !storedWords || carriedPassNumber ? bare : storedBare;
+        const storedInk = saved?.color?.toLowerCase();
+        const paint = !storedInk || storedInk === '#f8fafc' ? cssColor(color, color) : cssColor(storedInk, color);
         const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
         const edgeOn = saved?.outline ?? wordOutline;
         const edgeInk = cssColor(saved?.outlineColor || outlineColor, outlineColor);
-        const marker = L.marker([saved?.lat ?? lat, saved?.lon ?? lon], {
+        const parked = projectOntoTrack(saved?.lat ?? lat, saved?.lon ?? lon, saved ? rail : home);
+        let marker: L.Marker | null = null;
+        const iconFor = (value: string, ink: string, size: number, edge: boolean, edgeColor: string) => {
+          const at = marker?.getLatLng() ?? L.latLng(parked.lat, parked.lon);
+          const onLine = projectOntoTrack(at.lat, at.lng, rail);
+          return passLabelIcon(value, headingAlongTrack(rail, onLine.along), ink, size, edge, edgeColor, kind);
+        };
+        const turn = (at: L.LatLng) => {
+          const onLine = projectOntoTrack(at.lat, at.lng, rail);
+          const root = marker?.getElement()?.querySelector('[data-pass-label]') as HTMLElement | null;
+          if (root) root.style.transform = `rotate(${headingAlongTrack(rail, onLine.along).toFixed(1)}deg)`;
+          return onLine;
+        };
+        marker = L.marker([parked.lat, parked.lon], {
           pane: 'markerPane',
           draggable: true,
-          autoPan: true,
+          autoPan: false,
           bubblingMouseEvents: false,
           icon: iconFor(shown, paint, px, edgeOn, edgeInk),
           zIndexOffset: 900,
         });
         const arm = () => {
-          const root = marker.getElement();
+          const root = marker?.getElement();
           if (!root || root.dataset.passArmed) return;
           root.dataset.passArmed = '1';
           root.style.touchAction = 'none';
           root.style.overflow = 'visible';
-          // A single finger still drags the name. A pinch or a scroll reaches the map.
+          // A single finger still drags the label. A pinch or a scroll reaches the map.
           L.DomEvent.on(root, 'mousedown dblclick', L.DomEvent.stopPropagation);
           L.DomEvent.on(root, 'touchstart', (ev: Event) => {
             const touches = (ev as TouchEvent).touches;
@@ -725,11 +762,12 @@ export default function PredictMap({
         };
         marker.on('add', arm);
         const remember = (persist: boolean) => {
-          const at = marker.getLatLng();
+          const onLine = turn(marker!.getLatLng());
+          marker!.setLatLng([onLine.lat, onLine.lon]);
           const prev = draggedLabels.current.get(key);
           draggedLabels.current.set(key, {
-            lat: at.lat,
-            lon: at.lng,
+            lat: onLine.lat,
+            lon: onLine.lon,
             text: prev?.text,
             color: prev?.color,
             size: prev?.size,
@@ -737,14 +775,14 @@ export default function PredictMap({
             outlineColor: prev?.outlineColor,
           });
           if (persist) writeLabelEdits(draggedLabels.current);
-          return at;
+          return onLine;
         };
         marker.on('click', (ev) => {
           L.DomEvent.stop(ev);
-          const at = marker.getLatLng();
+          const at = marker!.getLatLng();
           const current = draggedLabels.current.get(key);
-          const words = current?.text ?? text;
-          const ink = cssColor(current?.color || color, color);
+          const words = shown;
+          const ink = paint;
           const chosen = clampLabelSize(current?.size, kind === 'name' ? 13 : 12);
           const edgeOn = current?.outline ?? wordOutline;
           const edgeInk = cssColor(current?.outlineColor || outlineColor, outlineColor);
@@ -773,67 +811,45 @@ export default function PredictMap({
         marker.on('dragend', () => {
           map.dragging.enable();
           const at = remember(true);
-          const pt = map.latLngToContainerPoint(at);
+          const pt = map.latLngToContainerPoint([at.lat, at.lon]);
           setLabelEditor((current) => (current && current.key === key ? { ...current, x: pt.x, y: pt.y } : current));
         });
         labelMarkers.current.set(key, { marker, iconFor, arm });
         overlay.addLayer(marker);
       };
       sourceTracks.forEach((track) => {
-        if (timeHidden?.has(track.satelliteId)) return;
+        const rail = track.samples;
+        if (rail.length < 2) return;
+        const span = track.aoiSamples && track.aoiSamples.length >= 2 ? track.aoiSamples : rail;
         const pass = passById.get(track.passId);
-        const plan = planPassLabels(track.samples, track.aoiSamples, targets);
-        if (!plan) return;
         const paint = paintFor(track.passId, track.satelliteId);
-        const name = `${pass?.satelliteName || track.satelliteName}${pass ? ` P${pass.passNumber}` : ''}`;
-        const heading =
-          plan.nameAt.utcMs <= plan.nameNear.utcMs
-            ? trackHeadingDeg(plan.nameAt, plan.nameNear)
-            : trackHeadingDeg(plan.nameNear, plan.nameAt);
-        addDragLabel(
-          `${track.passId}:name`,
-          plan.nameAt.lat,
-          plan.nameAt.lon,
-          name,
-          '#f8fafc',
-          'name',
-          (value, ink, size, edge, edgeColor) => trackNameIcon(value, heading, ink, size, edge, edgeColor),
-        );
-        const named = targets.filter((area) => area.name === pass?.targetName);
-        const frame = areaFrame(named.length ? named : targets);
-        const stagger = (sourceTracks.indexOf(track) % 5) * 26;
-        let above = L.latLng(plan.enter.lat, plan.enter.lon);
-        let below = L.latLng(plan.leave.lat, plan.leave.lon);
-        if (frame) {
-          try {
-            const midLon = (frame.getWest() + frame.getEast()) / 2;
-            const top = map.latLngToContainerPoint([frame.getNorth(), midLon]);
-            const bottom = map.latLngToContainerPoint([frame.getSouth(), midLon]);
-            above = map.containerPointToLatLng(L.point(top.x + stagger, top.y - 4));
-            below = map.containerPointToLatLng(L.point(bottom.x + stagger, bottom.y + 4));
-          } catch {
-            /* The map pane is not ready; keep the times on the track ends. */
-          }
-        }
-        const enterText = clockInZone(plan.enter.utcMs, timeZone, false, true);
-        const leaveText = clockInZone(plan.leave.utcMs, timeZone, false, true);
+        const name = (pass?.satelliteName || track.satelliteName).replace(/ P\d+$/, '');
+        const middle = pointAlongTrack(span, 0.5);
+        addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, paint, 'name', rail, span);
+        if (timeHidden?.has(track.satelliteId)) return;
+        const enterMs = pass ? Date.parse(pass.startUtc) : span[0].utcMs;
+        const leaveMs = pass ? Date.parse(pass.endUtc) : span[span.length - 1].utcMs;
+        const enterSample = sampleAtTime(span, enterMs);
+        const leaveSample = sampleAtTime(span, leaveMs);
         addDragLabel(
           `${track.passId}:enter`,
-          above.lat,
-          above.lng,
-          enterText,
+          enterSample.lat,
+          enterSample.lon,
+          clockInZone(enterMs, timeZone, false, true),
           paint,
           'time',
-          (value, ink, size, edge, edgeColor) => timeIcon(value, ink, 'above', size, edge, edgeColor),
+          rail,
+          span,
         );
         addDragLabel(
           `${track.passId}:leave`,
-          below.lat,
-          below.lng,
-          leaveText,
+          leaveSample.lat,
+          leaveSample.lon,
+          clockInZone(leaveMs, timeZone, false, true),
           paint,
           'time',
-          (value, ink, size, edge, edgeColor) => timeIcon(value, ink, 'below', size, edge, edgeColor),
+          rail,
+          span,
         );
       });
     }

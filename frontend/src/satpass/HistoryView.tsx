@@ -19,7 +19,9 @@ import { trackWindow } from './history/tracks';
 import type { AreaSource, Crossing, DrawTool, HistoryArea, HistoryMotion, HistoryPath, HistorySat } from './history/types';
 import { getState, parseTle } from './orbit';
 import { knownSensor } from './predict/catalog';
-import { parseKmlToGeoJSON } from './predict/kml';
+import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
+import { targetFromGeometry } from './predict/passes';
+import { hydrateSavedAreas, layerSaveError, storeSavedAreas } from './predict/savedAreas';
 import { uploadGeometryFiles } from './predict/export';
 import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
@@ -112,6 +114,37 @@ export default function HistoryView({
 
   useEffect(() => {
     return () => window.cancelAnimationFrame(scrubRef.current);
+  }, []);
+
+  useEffect(() => {
+    let cancel = false;
+    const pull = () => {
+      void hydrateSavedAreas().then((saved) => {
+        if (cancel) return;
+        setAreas((prev) => {
+          const known = new Set(prev.map((area) => area.id));
+          const extra = saved
+            .filter((area) => area.visible && area.target.geometry && !known.has(area.id))
+            .map((area) => ({
+              id: area.id,
+              name: area.name,
+              geometry: area.target.geometry,
+              fixed: false,
+              source: 'upload' as const,
+            }));
+          if (!extra.length) return prev;
+          const next = [...prev, ...extra];
+          areasRef.current = next;
+          return next;
+        });
+      });
+    };
+    pull();
+    window.addEventListener('focus', pull);
+    return () => {
+      cancel = true;
+      window.removeEventListener('focus', pull);
+    };
   }, []);
 
   const scrubTo = (value: number) => {
@@ -368,6 +401,30 @@ export default function HistoryView({
     const last = added[added.length - 1];
     if (last.source !== 'draw') setFocusId(last.id);
     setError('');
+    const share = added.filter((area) => area.source === 'upload' || area.source === 'draw');
+    const stored = share.flatMap((area) => {
+      const target = targetFromGeometry(area.geometry, area.name);
+      if (!target) return [];
+      return [
+        {
+          id: area.id,
+          name: area.name,
+          visible: true,
+          compute: true,
+          target: {
+            ...target,
+            id: area.id,
+            name: area.name,
+            source: area.source === 'draw' ? ('map' as const) : ('upload' as const),
+          },
+        },
+      ];
+    });
+    if (stored.length) {
+      void storeSavedAreas(stored).catch((err) =>
+        setError(layerSaveError('This browser kept the shape.', err)),
+      );
+    }
   };
 
   const addFromTle = () => {
@@ -496,15 +553,16 @@ export default function HistoryView({
     setError('');
     try {
       const pieces: { name: string; geometry: GeoJSON.Geometry; source: AreaSource }[] = [];
-      const kml = files.filter((file) => /\.kml$/i.test(file.name));
+      const kml = files.filter((file) => /\.(kml|kmz)$/i.test(file.name));
       const json = files.filter((file) => /\.(geojson|json)$/i.test(file.name));
       const rest = files.filter((file) => !kml.includes(file) && !json.includes(file));
       for (const file of kml) {
-        const collection = parseKmlToGeoJSON(await file.text());
+        const collection = await kmlBytesToGeoJSON(new Uint8Array(await file.arrayBuffer()));
+        if (!collection.features.length) throw new Error(KML_PARSE_ERROR);
         for (const feature of collection.features) {
           if (!feature.geometry) continue;
           pieces.push({
-            name: featureName(feature, file.name.replace(/\.kml$/i, '')),
+            name: featureName(feature, file.name.replace(/\.(kml|kmz)$/i, '')),
             geometry: feature.geometry,
             source: 'upload',
           });
