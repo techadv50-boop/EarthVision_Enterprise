@@ -2055,13 +2055,15 @@ export default function PredictView({
         </div>
         <div className="relative z-0 min-h-0 flex-1">
           {view === 'report' ? (
-            <PredictReport
-              passes={result?.passes || []}
-              timeZone={timeZone}
-              areas={areasForRole(targets, savedAreas, 'compute').map((item) => item.name)}
-            />
-          ) : (
-            <>
+            <div className="absolute inset-0 z-10">
+              <PredictReport
+                passes={result?.passes || []}
+                timeZone={timeZone}
+                areas={areasForRole(targets, savedAreas, 'compute').map((item) => item.name)}
+              />
+            </div>
+          ) : null}
+          <div className={view === 'report' ? 'hidden' : 'h-full'}>
               <PredictMap
                 targets={mapTargets}
                 notes={notes}
@@ -2084,6 +2086,7 @@ export default function PredictView({
                 timeHidden={timeHidden}
                 timeZone={timeZone}
                 active={active}
+                shown={view !== 'report'}
                 chromeHidden={closed.event}
                 sidebarHidden={closed.sidebar}
                 onHideEvent={() => setWindow('event', true)}
@@ -2329,8 +2332,7 @@ export default function PredictView({
                 {sats.length === 0 && <p className="text-gray-500">Add satellites to see tracks.</p>}
               </div>
               )}
-            </>
-          )}
+          </div>
         </div>
       </div>
     </div>

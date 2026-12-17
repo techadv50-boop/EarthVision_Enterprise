@@ -29,16 +29,11 @@ export function formatUtc(isoUtc: string, withSeconds = true): string {
   return `${core} UTC`;
 }
 
-/** Wall clock in `timeZone`, always 00–23. The third argument is unused and kept so older call sites stay valid. */
+/** Wall clock in `timeZone`, always 00–23. The same instant prints the same digits on every computer. */
 export function clockInZone(ms: number, timeZone: string, _meridiem = false, withSeconds = false): string {
-  const text = new Intl.DateTimeFormat('en-GB', {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: withSeconds ? '2-digit' : undefined,
-    hourCycle: 'h23',
-  }).format(new Date(ms));
-  return text.replace(/(^|\D)24:/g, '$100:');
+  const p = zoneParts(new Date(ms), timeZone);
+  const clock = `${pad(p.hour)}:${pad(p.minute)}`;
+  return withSeconds ? `${clock}:${pad(p.second)}` : clock;
 }
 
 export function durationLabel(sec: number): string {

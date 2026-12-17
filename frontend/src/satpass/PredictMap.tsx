@@ -97,6 +97,8 @@ interface Props {
   aoiPassesOnly?: boolean;
   /** False while another SatPass tab is open, so this map can stay in memory. */
   active?: boolean;
+  /** False while the pass report covers the map. The zoom stays put. */
+  shown?: boolean;
   /** Chosen swath and track colors, keyed by pass id. */
   passColors?: Record<string, string>;
   onPassColor?: (passId: string, color: string) => void;
@@ -149,6 +151,19 @@ function ringFromLatLngs(pts: L.LatLng[]): GeoJSON.Polygon {
   const last = ring[ring.length - 1];
   if (first && last && (first[0] !== last[0] || first[1] !== last[1])) ring.push([first[0], first[1]]);
   return { type: 'Polygon', coordinates: [ring] };
+}
+
+function sampleAtTime<T extends { utcMs: number }>(samples: T[], ms: number): T {
+  let best = samples[0];
+  let bestGap = Infinity;
+  for (const sample of samples) {
+    const gap = Math.abs(sample.utcMs - ms);
+    if (gap < bestGap) {
+      best = sample;
+      bestGap = gap;
+    }
+  }
+  return best;
 }
 
 function cssColor(value: string, fallback: string) {
@@ -338,6 +353,7 @@ export default function PredictMap({
   notes = [],
   onNotes,
   active = true,
+  shown = true,
   passColors,
   onPassColor,
   chromeHidden = false,
@@ -361,6 +377,7 @@ export default function PredictMap({
   onAoiDrawnRef.current = onAoiDrawn;
   onAoiCancelRef.current = onAoiCancel;
   const [leafletMap, setLeafletMap] = useState<L.Map | null>(null);
+  const heldViewRef = useRef<{ center: L.LatLng; zoom: number } | null>(null);
   const [pinnedPassId, setPinnedPassId] = useState<string | null>(null);
   const draggedLabels = useRef(readLabelEdits());
   const overlaySigRef = useRef<{ key: string; library: GeoJSON.FeatureCollection | null | undefined; admin: GeoJSON.FeatureCollection | null | undefined }>({
@@ -414,6 +431,8 @@ export default function PredictMap({
     map.on('zoomend', () => { zooming = false; });
     const onResize = () => {
       if (zooming || !map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      const rect = map.getContainer().getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) return;
       map.invalidateSize({ animate: false, pan: false });
       if (!homeSet && !fittedKeyRef.current) homeSet = frameIndiaPakistan(map);
       pendingFitRef.current?.();
@@ -435,18 +454,27 @@ export default function PredictMap({
   }, [onCursor]);
 
   useEffect(() => {
-    if (!active) return;
     const map = mapRef.current;
     if (!map) return;
+    if (!shown) {
+      try {
+        heldViewRef.current = { center: map.getCenter(), zoom: map.getZoom() };
+      } catch {
+        /* The map pane is already gone. */
+      }
+      return;
+    }
     const restore = () => {
-      const center = map.getCenter();
-      const zoom = map.getZoom();
-      map.invalidateSize();
+      if (!map.getContainer()?.isConnected || !map.getPane('mapPane')) return;
+      const held = heldViewRef.current;
+      const center = held?.center ?? map.getCenter();
+      const zoom = held?.zoom ?? map.getZoom();
+      map.invalidateSize({ animate: false, pan: false });
       map.setView(center, zoom, { animate: false });
     };
     const id = window.setTimeout(restore, 30);
     return () => window.clearTimeout(id);
-  }, [active, leafletMap, chromeHidden, sidebarHidden]);
+  }, [shown, active, leafletMap, chromeHidden, sidebarHidden]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -664,19 +692,20 @@ export default function PredictMap({
         color: string,
         kind: 'name' | 'time',
         rail: { lat: number; lon: number }[],
+        home: { lat: number; lon: number }[],
       ) => {
         const saved = draggedLabels.current.get(key);
         const bare = kind === 'name' ? withoutPassTag(text) : text;
         const storedWords = saved?.text?.trim();
         const storedBare = storedWords ? withoutPassTag(storedWords) : '';
         const carriedPassNumber = kind === 'name' && storedBare === bare;
-        const shown = !storedWords || carriedPassNumber ? bare : kind === 'name' ? storedBare : storedWords;
+        const shown = kind === 'time' || !storedWords || carriedPassNumber ? bare : storedBare;
         const storedInk = saved?.color?.toLowerCase();
         const paint = !storedInk || storedInk === '#f8fafc' ? cssColor(color, color) : cssColor(storedInk, color);
         const px = clampLabelSize(saved?.size, kind === 'name' ? 13 : 12);
         const edgeOn = saved?.outline ?? wordOutline;
         const edgeInk = cssColor(saved?.outlineColor || outlineColor, outlineColor);
-        const parked = projectOntoTrack(saved?.lat ?? lat, saved?.lon ?? lon, rail);
+        const parked = projectOntoTrack(saved?.lat ?? lat, saved?.lon ?? lon, saved ? rail : home);
         let marker: L.Marker | null = null;
         const iconFor = (value: string, ink: string, size: number, edge: boolean, edgeColor: string) => {
           const at = marker?.getLatLng() ?? L.latLng(parked.lat, parked.lon);
@@ -776,27 +805,31 @@ export default function PredictMap({
         const paint = paintFor(track.passId, track.satelliteId);
         const name = (pass?.satelliteName || track.satelliteName).replace(/ P\d+$/, '');
         const middle = pointAlongTrack(span, 0.5);
-        addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, paint, 'name', rail);
+        addDragLabel(`${track.passId}:name`, middle.lat, middle.lon, name, paint, 'name', rail, span);
         if (timeHidden?.has(track.satelliteId)) return;
-        const enterSample = span[0];
-        const leaveSample = span[span.length - 1];
+        const enterMs = pass ? Date.parse(pass.startUtc) : span[0].utcMs;
+        const leaveMs = pass ? Date.parse(pass.endUtc) : span[span.length - 1].utcMs;
+        const enterSample = sampleAtTime(span, enterMs);
+        const leaveSample = sampleAtTime(span, leaveMs);
         addDragLabel(
           `${track.passId}:enter`,
           enterSample.lat,
           enterSample.lon,
-          clockInZone(enterSample.utcMs, timeZone, false, true),
+          clockInZone(enterMs, timeZone, false, true),
           paint,
           'time',
           rail,
+          span,
         );
         addDragLabel(
           `${track.passId}:leave`,
           leaveSample.lat,
           leaveSample.lon,
-          clockInZone(leaveSample.utcMs, timeZone, false, true),
+          clockInZone(leaveMs, timeZone, false, true),
           paint,
           'time',
           rail,
+          span,
         );
       });
     }
