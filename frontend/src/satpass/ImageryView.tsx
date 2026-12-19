@@ -201,8 +201,8 @@ export default function ImageryView() {
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
               Landsat 8 and Landsat 9 follow the fixed WRS-2 path and row grid. Sentinel-2A, Sentinel-2B and Sentinel-2C
-              follow the fixed Sentinel-2 tile grid. White boxes are the imaging area, including the coastal water each
-              satellite still images. Black boxes are open ocean, where the camera stays off.
+              follow the fixed Sentinel-2 tile grid. Red boxes are where the sensor stays on, including the sea it still
+              images. Black boxes are where it cannot take imagery.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
@@ -240,7 +240,7 @@ export default function ImageryView() {
             </label>
           </div>
           <p className="text-[11px] text-gray-500">
-            White boxes are imaged, including near-shore water. Black boxes are outside that imaging area. Yellow marks the
+            Red boxes are where the sensor stays on. Black boxes are where it cannot take imagery. A yellow outline marks the
             path, row, or tile imaged in this date range. Click a box to see when it is imaged next. Times are Pakistan time.
           </p>
           {tleDate && <p className="text-[11px] text-cyan-200">TLE date {tleDate}</p>}

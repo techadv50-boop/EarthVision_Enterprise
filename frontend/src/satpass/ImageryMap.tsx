@@ -63,7 +63,7 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
     mapRef.current = map;
     addBaseMap(map);
 
-    const canvas = L.DomUtil.create('canvas', 'leaflet-zoom-animated') as HTMLCanvasElement;
+    const canvas = L.DomUtil.create('canvas') as HTMLCanvasElement;
     canvas.style.pointerEvents = 'none';
     map.getPanes().overlayPane.appendChild(canvas);
     canvasRef.current = canvas;
@@ -131,6 +131,7 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
     canvas.style.width = `${size.x}px`;
     canvas.style.height = `${size.y}px`;
     const origin = map.containerPointToLayerPoint([0, 0]);
+    canvas.style.transform = 'none';
     L.DomUtil.setPosition(canvas, origin);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -156,27 +157,27 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
         ctx.closePath();
       }
       if (chosen) {
-        ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.4)';
         ctx.strokeStyle = '#22d3ee';
         ctx.lineWidth = 2.4;
       } else if (on) {
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.34)';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.55)';
         ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 1.8;
       } else if (item.imaged) {
-        ctx.fillStyle = 'rgba(248, 250, 252, 0.16)';
-        ctx.strokeStyle = '#f8fafc';
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.42)';
+        ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1;
       } else {
-        ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
-        ctx.strokeStyle = '#020617';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.strokeStyle = '#000000';
         ctx.lineWidth = 0.8;
       }
       ctx.fill();
       ctx.stroke();
       if (item.imaged && (chosen || showLabel)) {
         const point = map.latLngToContainerPoint([item.lat, item.lon]);
-        ctx.fillStyle = on || chosen ? '#fde68a' : '#f8fafc';
+        ctx.fillStyle = chosen ? '#ecfeff' : on ? '#fde68a' : '#fee2e2';
         ctx.font = '600 10px Inter, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(item.label, point.x, point.y);
