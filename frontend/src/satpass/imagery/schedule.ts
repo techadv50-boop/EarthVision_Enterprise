@@ -89,7 +89,7 @@ function nearby(index: Map<string, Footprint[]>, lon: number, lat: number, reach
 
 /**
  * Footprints whose centre the satellite covers on a descending pass in the window.
- * Ocean tiles stay unmarked: the camera is off there.
+ * Tiles where the sensor stays off are left unmarked.
  */
 export async function footprintsImagedBetween(
   line1: string,

@@ -11,7 +11,7 @@ export interface Footprint {
   east: number;
   south: number;
   north: number;
-  /** True when the camera is on: land, or coastal water inside the mission limit. */
+  /** True when the sensor stays on for this box, including ocean tiles it images. */
   imaged: boolean;
   /** Landsat WRS-2 path. */
   path?: number;
@@ -121,7 +121,7 @@ let sentinelCache: Promise<Footprint[]> | null = null;
 
 export function loadLandsatFootprints(): Promise<Footprint[]> {
   if (!landsatCache) {
-    landsatCache = fetch('/imagery/landsat-wrs2.json', { cache: 'force-cache' })
+    landsatCache = fetch('/imagery/landsat-wrs2.json?v=ocean-20261219', { cache: 'no-cache' })
       .then((resp) => {
         if (!resp.ok) throw new Error('Could not load the Landsat footprint grid.');
         return resp.json() as Promise<{ scenes: [number, number, number, number, number, number, number[]][] }>;
@@ -133,7 +133,7 @@ export function loadLandsatFootprints(): Promise<Footprint[]> {
 
 export function loadSentinelFootprints(): Promise<Footprint[]> {
   if (!sentinelCache) {
-    sentinelCache = fetch('/imagery/sentinel2-tiles.json', { cache: 'force-cache' })
+    sentinelCache = fetch('/imagery/sentinel2-tiles.json?v=ocean-20261219', { cache: 'no-cache' })
       .then((resp) => {
         if (!resp.ok) throw new Error('Could not load the Sentinel-2 tile grid.');
         return resp.json() as Promise<{ tiles: [string, number, number, number, number[]][] }>;

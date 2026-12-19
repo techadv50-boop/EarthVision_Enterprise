@@ -201,7 +201,7 @@ export default function ImageryView() {
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
               Landsat 8 and Landsat 9 follow the fixed WRS-2 path and row grid. Sentinel-2A, Sentinel-2B and Sentinel-2C
-              follow the fixed Sentinel-2 tile grid. Red boxes are where the sensor stays on, including the sea it still
+              follow the fixed Sentinel-2 tile grid. Red boxes are where the sensor stays on, including ocean tiles it
               images. Black boxes are where it cannot take imagery.
             </p>
           </section>
