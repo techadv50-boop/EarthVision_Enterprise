@@ -20,6 +20,7 @@ import SatPassLayersModal from './SatPassLayersModal';
 import PredictView from './PredictView';
 import WatchView from './WatchView';
 import HistoryView from './HistoryView';
+import ImageryView from './ImageryView';
 import { hydrateFixedEventAreas, loadFixedEventAreas, storeFixedEventAreas, type MapNote } from './mapNotes';
 import { compassPoint, type SatState } from './orbit';
 import { catalogSensor } from './predict/catalog';
@@ -93,7 +94,7 @@ function parseTleBlock(text: string): { name: string | null; line1: string; line
 }
 
 export default function SatPassPage() {
-  const [mode, setMode] = useState<'track' | 'predict' | 'watch' | 'history'>('predict');
+  const [mode, setMode] = useState<'track' | 'predict' | 'watch' | 'history' | 'imagery'>('predict');
   const [notes, setNotes] = useState<MapNote[]>(() => loadFixedEventAreas());
   const notesRef = useRef(notes);
   const notesReady = useRef(false);
@@ -372,7 +373,7 @@ export default function SatPassPage() {
     }
   };
 
-  const tabBtn = (id: 'track' | 'predict' | 'watch' | 'history', label: string) => (
+  const tabBtn = (id: 'track' | 'predict' | 'watch' | 'history' | 'imagery', label: string) => (
     <button
       onClick={() => setMode(id)}
       className={`whitespace-nowrap rounded px-2.5 py-1.5 text-[13px] font-medium ${
@@ -400,6 +401,7 @@ export default function SatPassPage() {
           {tabBtn('predict', 'Predict')}
           {tabBtn('watch', 'Who is overhead')}
           {tabBtn('history', 'History')}
+          {tabBtn('imagery', 'Imagery orbits')}
         </nav>
         <p className="hidden truncate text-[11px] text-gray-500 lg:block">
           {mode === 'predict'
@@ -408,7 +410,9 @@ export default function SatPassPage() {
               ? 'Which active satellites are overhead a selected country right now?'
               : mode === 'history'
                 ? 'When do Pakistani and Indian satellites cross an area through the day?'
-                : 'satpass.xdgen.com · live satellite tracker'}
+                : mode === 'imagery'
+                  ? 'Which Landsat and Sentinel-2 footprints are imaged, and when is a box imaged next?'
+                  : 'satpass.xdgen.com · live satellite tracker'}
         </p>
         <div className="ml-auto flex items-center gap-1">
           {admin && (
@@ -457,6 +461,8 @@ export default function SatPassPage() {
         <WatchView notes={notes} onNotes={setNotes} onCatalogUpgraded={syncTrackedFromCatalog} />
       ) : mode === 'history' ? (
         <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
+      ) : mode === 'imagery' ? (
+        <ImageryView />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Control panel (sidebar) */}
