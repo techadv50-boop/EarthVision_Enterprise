@@ -48,6 +48,7 @@ export default function ImageryView() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tle, setTle] = useState<{ line1: string; line2: string } | null>(null);
   const [status, setStatus] = useState('Loading footprints');
+  const [orbitNote, setOrbitNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [nextText, setNextText] = useState('');
 
@@ -80,15 +81,16 @@ export default function ImageryView() {
   useEffect(() => {
     let cancelled = false;
     setTle(null);
+    setOrbitNote('');
     satelliteApi
       .fetch(String(sat.norad))
       .then(({ data }) => {
         const hit = data.find((row) => row.line1 && row.line2) ?? data[0];
         if (!cancelled && hit?.line1 && hit?.line2) setTle({ line1: hit.line1, line2: hit.line2 });
-        else if (!cancelled) setStatus('No current orbit for this satellite.');
+        else if (!cancelled) setOrbitNote('No current orbit for this satellite.');
       })
       .catch(() => {
-        if (!cancelled) setStatus('Could not load the orbit for this satellite.');
+        if (!cancelled) setOrbitNote('Could not load the orbit for this satellite.');
       });
     return () => {
       cancelled = true;
@@ -113,7 +115,7 @@ export default function ImageryView() {
         }
         if (!cancelled) {
           setHighlighted(hot);
-          setStatus(`${hot.size} land and coastal scenes are imaged in this date range.`);
+          setStatus(`${hot.size} scenes in the imaging area are covered in this date range.`);
           setBusy(false);
         }
         return;
@@ -137,7 +139,7 @@ export default function ImageryView() {
         );
         if (!cancelled) {
           setHighlighted(hot);
-          setStatus(`${hot.size} land and coastal tiles are imaged in this date range.`);
+          setStatus(`${hot.size} tiles in the imaging area are covered in this date range.`);
         }
       } catch (err) {
         if (!cancelled) setStatus(err instanceof Error ? err.message : 'Could not read this orbit.');
@@ -199,8 +201,8 @@ export default function ImageryView() {
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
               Landsat 8 and Landsat 9 follow the fixed WRS-2 path and row grid. Sentinel-2A, Sentinel-2B and Sentinel-2C
-              follow the fixed Sentinel-2 tile grid. The camera stays on over land and coastal water, and turns off over
-              open ocean.
+              follow the fixed Sentinel-2 tile grid. White boxes are the imaging area, including the coastal water each
+              satellite still images. Black boxes are open ocean, where the camera stays off.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
@@ -238,10 +240,11 @@ export default function ImageryView() {
             </label>
           </div>
           <p className="text-[11px] text-gray-500">
-            Boxes in yellow are the path, row, or tile imaged in this date range. Click a box to see when it is imaged next.
-            Times are Pakistan time.
+            White boxes are imaged, including near-shore water. Black boxes are outside that imaging area. Yellow marks the
+            path, row, or tile imaged in this date range. Click a box to see when it is imaged next. Times are Pakistan time.
           </p>
           {tleDate && <p className="text-[11px] text-cyan-200">TLE date {tleDate}</p>}
+          {orbitNote && <p className="text-[11px] text-amber-200">{orbitNote}</p>}
           {(busy || status) && (
             <p className="flex items-start gap-2 text-[11px] text-amber-200">
               {busy && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}

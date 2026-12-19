@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { addBaseMap, createSatPassMap, paneCanvas } from './baseMap';
+import { addBaseMap, createSatPassMap } from './baseMap';
 import type { Footprint } from './imagery/footprints';
 
 interface Props {
@@ -11,27 +11,46 @@ interface Props {
   onSelect: (id: string) => void;
 }
 
-function pieces(ring: number[]): L.LatLngExpression[][] {
-  const out: L.LatLngExpression[][] = [[]];
+function pieces(ring: number[]): [number, number][][] {
+  const out: [number, number][][] = [[]];
   let prev: number | null = null;
   for (let i = 0; i + 1 < ring.length; i += 2) {
     const lon = ring[i];
     const lat = ring[i + 1];
     if (prev != null && Math.abs(lon - prev) > 180) out.push([]);
-    out[out.length - 1].push([lat, lon]);
+    out[out.length - 1].push([lon, lat]);
     prev = lon;
   }
   return out.filter((part) => part.length >= 3);
 }
 
-function inView(item: Footprint, bounds: L.LatLngBounds): boolean {
-  return bounds.contains([item.lat, item.lon]) || bounds.pad(0.4).contains([item.lat, item.lon]);
+function ringContains(ring: [number, number][], lon: number, lat: number): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const crosses = yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+function footprintAt(items: Footprint[], lon: number, lat: number): Footprint | null {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (lat < item.south || lat > item.north) continue;
+    const crossesDate = item.east - item.west > 180;
+    if (!crossesDate && (lon < item.west || lon > item.east)) continue;
+    if (pieces(item.ring).some((part) => ringContains(part, lon, lat))) return item;
+  }
+  return null;
 }
 
 export default function ImageryMap({ footprints, highlighted, selectedId, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const layerRef = useRef<L.LayerGroup | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hoverRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
   const dataRef = useRef({ footprints, highlighted, selectedId });
@@ -43,10 +62,40 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
     map.setMaxZoom(10);
     mapRef.current = map;
     addBaseMap(map);
-    layerRef.current = L.layerGroup().addTo(map);
+
+    const canvas = L.DomUtil.create('canvas', 'leaflet-zoom-animated') as HTMLCanvasElement;
+    canvas.style.pointerEvents = 'none';
+    map.getPanes().overlayPane.appendChild(canvas);
+    canvasRef.current = canvas;
+
+    const hover = L.DomUtil.create('div') as HTMLDivElement;
+    hover.style.cssText =
+      'position:absolute;z-index:700;display:none;pointer-events:none;padding:1px 6px;border-radius:4px;background:rgba(3,7,18,0.94);color:#fff;font:600 12px Inter,sans-serif';
+    containerRef.current.appendChild(hover);
+    hoverRef.current = hover;
+
     const redraw = () => draw(map);
+    const onClick = (ev: L.LeafletMouseEvent) => {
+      const hit = footprintAt(dataRef.current.footprints, ev.latlng.lng, ev.latlng.lat);
+      if (hit) selectRef.current(hit.id);
+    };
+    const onMove = (ev: L.LeafletMouseEvent) => {
+      const hit = footprintAt(dataRef.current.footprints, ev.latlng.lng, ev.latlng.lat);
+      if (!hit) {
+        hover.style.display = 'none';
+        return;
+      }
+      hover.textContent = hit.imaged ? hit.label : `${hit.label} · camera off over ocean`;
+      hover.style.display = 'block';
+      const point = map.latLngToContainerPoint(ev.latlng);
+      hover.style.left = `${point.x + 12}px`;
+      hover.style.top = `${point.y + 12}px`;
+    };
     map.on('moveend', redraw);
     map.on('zoomend', redraw);
+    map.on('resize', redraw);
+    map.on('click', onClick);
+    map.on('mousemove', onMove);
     const timer = window.setTimeout(() => {
       map.invalidateSize();
       draw(map);
@@ -55,9 +104,15 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
       window.clearTimeout(timer);
       map.off('moveend', redraw);
       map.off('zoomend', redraw);
+      map.off('resize', redraw);
+      map.off('click', onClick);
+      map.off('mousemove', onMove);
+      canvas.remove();
+      hover.remove();
       map.remove();
       mapRef.current = null;
-      layerRef.current = null;
+      canvasRef.current = null;
+      hoverRef.current = null;
     };
   }, []);
 
@@ -67,51 +122,64 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
   }, [footprints, highlighted, selectedId]);
 
   function draw(map: L.Map) {
-    const layer = layerRef.current;
-    if (!layer) return;
-    layer.clearLayers();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const size = map.getSize();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(1, Math.round(size.x * dpr));
+    canvas.height = Math.max(1, Math.round(size.y * dpr));
+    canvas.style.width = `${size.x}px`;
+    canvas.style.height = `${size.y}px`;
+    const origin = map.containerPointToLayerPoint([0, 0]);
+    L.DomUtil.setPosition(canvas, origin);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size.x, size.y);
+
     const { footprints: items, highlighted: hot, selectedId: selected } = dataRef.current;
-    const bounds = map.getBounds();
+    const bounds = map.getBounds().pad(0.25);
     const zoom = map.getZoom();
-    const renderer = paneCanvas(map, 'overlayPane');
     const showLabel = zoom >= 7;
     for (const item of items) {
-      if (!inView(item, bounds)) continue;
+      if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
+      if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
       const on = hot.has(item.id);
       const chosen = item.id === selected;
-      const color = chosen ? '#22d3ee' : on ? '#fbbf24' : item.imaged ? '#94a3b8' : '#475569';
+      ctx.beginPath();
       for (const part of pieces(item.ring)) {
-        const poly = L.polygon(part, {
-          renderer,
-          color,
-          weight: chosen ? 2.5 : on ? 1.8 : item.imaged ? 0.9 : 0.5,
-          fillColor: color,
-          fillOpacity: on ? 0.32 : item.imaged ? 0.08 : 0.03,
-          opacity: item.imaged || on ? 0.95 : 0.4,
+        part.forEach(([lon, lat], index) => {
+          const point = map.latLngToContainerPoint([lat, lon]);
+          if (index === 0) ctx.moveTo(point.x, point.y);
+          else ctx.lineTo(point.x, point.y);
         });
-        poly.on('click', (ev) => {
-          L.DomEvent.stopPropagation(ev);
-          selectRef.current(item.id);
-        });
-        poly.bindTooltip(
-          item.imaged ? item.label : `${item.label} · camera off over ocean`,
-          { sticky: true },
-        );
-        layer.addLayer(poly);
+        ctx.closePath();
       }
+      if (chosen) {
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.35)';
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 2.4;
+      } else if (on) {
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.34)';
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.8;
+      } else if (item.imaged) {
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.16)';
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 1;
+      } else {
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+        ctx.strokeStyle = '#020617';
+        ctx.lineWidth = 0.8;
+      }
+      ctx.fill();
+      ctx.stroke();
       if (item.imaged && (chosen || showLabel)) {
-        layer.addLayer(
-          L.marker([item.lat, item.lon], {
-            interactive: false,
-            keyboard: false,
-            icon: L.divIcon({
-              className: '',
-              html: `<div style="color:${on ? '#fde68a' : '#e2e8f0'};font:600 10px Inter,sans-serif;text-shadow:0 1px 2px #000;white-space:nowrap">${item.label}</div>`,
-              iconSize: [48, 14],
-              iconAnchor: [24, 7],
-            }),
-          }),
-        );
+        const point = map.latLngToContainerPoint([item.lat, item.lon]);
+        ctx.fillStyle = on || chosen ? '#fde68a' : '#f8fafc';
+        ctx.font = '600 10px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(item.label, point.x, point.y);
       }
     }
   }

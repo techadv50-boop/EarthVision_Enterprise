@@ -7,6 +7,10 @@ export interface Footprint {
   lat: number;
   /** Flat lon, lat pairs. */
   ring: number[];
+  west: number;
+  east: number;
+  south: number;
+  north: number;
   /** True when the camera is on: land, or coastal water inside the mission limit. */
   imaged: boolean;
   /** Landsat WRS-2 path. */
@@ -70,6 +74,25 @@ export function eachUtcDay(start: string, end: string): string[] {
   return out;
 }
 
+function boundsOf(ring: number[]): Pick<Footprint, 'west' | 'east' | 'south' | 'north'> {
+  let west = 180;
+  let east = -180;
+  let south = 90;
+  let north = -90;
+  let crosses = false;
+  for (let i = 0; i + 1 < ring.length; i += 2) {
+    const lon = ring[i];
+    const lat = ring[i + 1];
+    if (i >= 2 && Math.abs(lon - ring[i - 2]) > 180) crosses = true;
+    if (lon < west) west = lon;
+    if (lon > east) east = lon;
+    if (lat < south) south = lat;
+    if (lat > north) north = lat;
+  }
+  if (crosses) return { west: -180, east: 180, south, north };
+  return { west, east, south, north };
+}
+
 function landsatFromRow(row: [number, number, number, number, number, number, number[]]): Footprint {
   const [path, wrsRow, day8, land, lon, lat, ring] = row;
   const pp = String(path).padStart(3, '0');
@@ -84,12 +107,13 @@ function landsatFromRow(row: [number, number, number, number, number, number, nu
     lon,
     lat,
     ring,
+    ...boundsOf(ring),
   };
 }
 
 function sentinelFromRow(row: [string, number, number, number, number[]]): Footprint {
   const [tile, cover, lon, lat, ring] = row;
-  return { id: `S-${tile}`, label: tile, imaged: cover === 1, lon, lat, ring };
+  return { id: `S-${tile}`, label: tile, imaged: cover === 1, lon, lat, ring, ...boundsOf(ring) };
 }
 
 let landsatCache: Promise<Footprint[]> | null = null;
@@ -97,7 +121,7 @@ let sentinelCache: Promise<Footprint[]> | null = null;
 
 export function loadLandsatFootprints(): Promise<Footprint[]> {
   if (!landsatCache) {
-    landsatCache = fetch('/imagery/landsat-wrs2.json')
+    landsatCache = fetch('/imagery/landsat-wrs2.json', { cache: 'force-cache' })
       .then((resp) => {
         if (!resp.ok) throw new Error('Could not load the Landsat footprint grid.');
         return resp.json() as Promise<{ scenes: [number, number, number, number, number, number, number[]][] }>;
@@ -109,7 +133,7 @@ export function loadLandsatFootprints(): Promise<Footprint[]> {
 
 export function loadSentinelFootprints(): Promise<Footprint[]> {
   if (!sentinelCache) {
-    sentinelCache = fetch('/imagery/sentinel2-tiles.json')
+    sentinelCache = fetch('/imagery/sentinel2-tiles.json', { cache: 'force-cache' })
       .then((resp) => {
         if (!resp.ok) throw new Error('Could not load the Sentinel-2 tile grid.');
         return resp.json() as Promise<{ tiles: [string, number, number, number, number[]][] }>;
