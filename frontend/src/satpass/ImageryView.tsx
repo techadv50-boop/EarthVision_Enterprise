@@ -278,8 +278,8 @@ export default function ImageryView() {
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
               Landsat 8 and Landsat 9 share the USGS WRS-2 scene grid. Sentinel-2A, Sentinel-2B and Sentinel-2C share the
-              Sentinel-2 tile grid. Red outlines are boxes the camera images. White outlines are boxes where it stays off.
-              Boxes have no fill.
+              Sentinel-2 tile grid. Red outlines mark the boxes the camera images. Areas that are not imaged have no boxes,
+              so the basemap stays visible. Boxes have no fill.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
@@ -331,8 +331,8 @@ export default function ImageryView() {
           )}
           <p className="text-[11px] text-gray-500">
             The date range stays inactive until both dates are selected. A yellow outline then marks the boxes imaged on
-            those dates. Click a box to open its imaging times from 10 days before today through 20 days ahead. Past times
-            are white. Upcoming times are yellow. Times are Pakistan time.
+            those dates. Click a red box to open its imaging times from 10 days before today through 20 days ahead. Past
+            times are white. Upcoming times are yellow. Times are Pakistan time.
           </p>
           {orbitNote && <p className="text-[11px] text-amber-200">{orbitNote}</p>}
           {(busy || (rangeActive && status)) && (

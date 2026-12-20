@@ -39,23 +39,13 @@ function ringContains(ring: [number, number][], lon: number, lat: number): boole
 function footprintAt(items: Footprint[], lon: number, lat: number): Footprint | null {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
+    if (!item.imaged) continue;
     if (lat < item.south || lat > item.north) continue;
     const crossesDate = item.east - item.west > 180;
     if (!crossesDate && (lon < item.west || lon > item.east)) continue;
     if (item.rings.some((ring) => pieces(ring).some((part) => ringContains(part, lon, lat)))) return item;
   }
   return null;
-}
-
-function coverageContains(coverage: CoveragePoly[], lon: number, lat: number): boolean {
-  for (const poly of coverage) {
-    if (lat < poly.south || lat > poly.north || lon < poly.west || lon > poly.east) continue;
-    const outer = pieces(poly.ring).some((part) => ringContains(part, lon, lat));
-    if (!outer) continue;
-    const hole = poly.holes.some((ring) => pieces(ring).some((part) => ringContains(part, lon, lat)));
-    if (!hole) return true;
-  }
-  return false;
 }
 
 function traceRing(ctx: CanvasRenderingContext2D, map: L.Map, ring: number[]) {
@@ -108,9 +98,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
         hover.style.display = 'none';
         return;
       }
-      const swath = dataRef.current.coverage;
-      const cameraOn = swath.length ? coverageContains(swath, ev.latlng.lng, ev.latlng.lat) : hit.imaged;
-      hover.textContent = cameraOn ? hit.label : `${hit.label} · camera off`;
+      hover.textContent = hit.label;
       hover.style.display = 'block';
       const point = map.latLngToContainerPoint(ev.latlng);
       hover.style.left = `${point.x + 12}px`;
@@ -168,6 +156,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     const zoom = map.getZoom();
     const showLabel = zoom >= 7;
     for (const item of items) {
+      if (!item.imaged) continue;
       if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
       if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
       const on = hot.has(item.id);
@@ -180,12 +169,9 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
       } else if (on) {
         ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 1.8;
-      } else if (item.imaged) {
+      } else {
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1;
-      } else {
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 0.8;
       }
       ctx.stroke();
     }
