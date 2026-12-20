@@ -10,7 +10,16 @@ interface Props {
   highlighted: Set<string>;
   selectedId: string | null;
   gridOn: boolean;
+  datePaint: Record<string, { color: string; label: string }> | null;
   onSelect: (id: string) => void;
+}
+
+function withAlpha(hex: string, alpha: number): string {
+  const value = Number.parseInt(hex.slice(1), 16);
+  const red = (value >> 16) & 255;
+  const green = (value >> 8) & 255;
+  const blue = value & 255;
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
 }
 
 function pieces(ring: number[]): [number, number][][] {
@@ -126,7 +135,15 @@ function traceRing(ctx: CanvasRenderingContext2D, map: L.Map, ring: number[]) {
   }
 }
 
-export default function ImageryMap({ footprints, coverage, highlighted, selectedId, gridOn, onSelect }: Props) {
+export default function ImageryMap({
+  footprints,
+  coverage,
+  highlighted,
+  selectedId,
+  gridOn,
+  datePaint,
+  onSelect,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -134,8 +151,8 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
   const coordRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
-  const dataRef = useRef({ footprints, coverage, highlighted, selectedId, gridOn });
-  dataRef.current = { footprints, coverage, highlighted, selectedId, gridOn };
+  const dataRef = useRef({ footprints, coverage, highlighted, selectedId, gridOn, datePaint });
+  dataRef.current = { footprints, coverage, highlighted, selectedId, gridOn, datePaint };
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -181,7 +198,8 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
         hover.style.display = 'none';
         return;
       }
-      hover.textContent = hit.label;
+      const painted = dataRef.current.datePaint?.[hit.id];
+      hover.textContent = painted ? `${hit.label} · ${painted.label}` : hit.label;
       hover.style.display = 'block';
       hover.style.left = `${point.x + 12}px`;
       hover.style.top = `${point.y - 22}px`;
@@ -222,7 +240,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
   useEffect(() => {
     const map = mapRef.current;
     if (map) draw(map);
-  }, [footprints, coverage, highlighted, selectedId, gridOn]);
+  }, [footprints, coverage, highlighted, selectedId, gridOn, datePaint]);
 
   useEffect(() => {
     if (!gridOn && coordRef.current) coordRef.current.style.display = 'none';
@@ -244,7 +262,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.x, size.y);
-    const { footprints: items, highlighted: hot, selectedId: selected, gridOn: showGrid } = dataRef.current;
+    const { footprints: items, highlighted: hot, selectedId: selected, gridOn: showGrid, datePaint: paint } = dataRef.current;
     if (showGrid) drawGrid(ctx, map, size.x, size.y);
     const bounds = map.getBounds().pad(0.25);
     const zoom = map.getZoom();
@@ -270,15 +288,22 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     }
     for (const item of items) {
       if (!visible(item) || !hot.has(item.id) || item.id === selected) continue;
+      const color = paint?.[item.id]?.color ?? '#fde047';
+      const many = (paint?.[item.id]?.label ?? '').includes(',');
       trace(item);
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
+      ctx.fillStyle = withAlpha(color, 0.2);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.42)';
+      ctx.strokeStyle = withAlpha(color, 0.45);
       ctx.lineWidth = 8;
       ctx.stroke();
-      ctx.strokeStyle = '#fde047';
+      ctx.strokeStyle = color;
       ctx.lineWidth = 3.2;
       ctx.stroke();
+      if (many) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
     }
     for (const item of items) {
       if (!visible(item) || item.id !== selected) continue;
@@ -296,7 +321,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
       const chosen = item.id === selected;
       if (!(chosen || showLabel)) continue;
       const point = map.latLngToContainerPoint([item.lat, item.lon]);
-      ctx.fillStyle = chosen ? '#ecfeff' : on ? '#fef08a' : '#e0f2fe';
+      ctx.fillStyle = chosen ? '#ecfeff' : on ? paint?.[item.id]?.color ?? '#fef08a' : '#e0f2fe';
       ctx.font = on || chosen ? '700 11px Inter, sans-serif' : '600 10px Inter, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(item.label, point.x, point.y);

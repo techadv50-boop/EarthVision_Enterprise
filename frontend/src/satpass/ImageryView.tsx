@@ -20,6 +20,38 @@ import { clockInZone } from './predict/time';
 
 const ZONE = 'Asia/Karachi';
 
+const DATE_SCHEME_COLORS = [
+  '#fb923c',
+  '#a3e635',
+  '#e879f9',
+  '#facc15',
+  '#fb7185',
+  '#34d399',
+  '#c084fc',
+  '#2dd4bf',
+  '#f472b6',
+  '#fde047',
+  '#4ade80',
+  '#f43f5e',
+  '#818cf8',
+  '#fdba74',
+];
+
+function dayLabel(day: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(utcDayMs(day)));
+}
+
+function addDate(map: Map<string, string[]>, id: string, day: string) {
+  const list = map.get(id);
+  if (!list) map.set(id, [day]);
+  else if (!list.includes(day)) list.push(day);
+}
+
 interface TlePair {
   line1: string;
   line2: string;
@@ -57,6 +89,8 @@ export default function ImageryView() {
   const [footprints, setFootprints] = useState<Footprint[]>([]);
   const [coverage, setCoverage] = useState<CoveragePoly[]>([]);
   const [highlighted, setHighlighted] = useState<Set<string>>(new Set());
+  const [imagedDates, setImagedDates] = useState<Map<string, string[]>>(new Map());
+  const [dateScheme, setDateScheme] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tles, setTles] = useState<Record<string, TlePair>>({});
   const [status, setStatus] = useState('Loading footprints');
@@ -76,6 +110,7 @@ export default function ImageryView() {
     let cancelled = false;
     setSelectedId(null);
     setHighlighted(new Set());
+    setImagedDates(new Map());
     setCoverage([]);
     setStatus('Loading footprints');
     const load =
@@ -130,12 +165,14 @@ export default function ImageryView() {
   useEffect(() => {
     if (!rangeActive) {
       setHighlighted(new Set());
+      setImagedDates(new Map());
       setBusy(false);
       return;
     }
     if (!footprints.length) return;
     if (utcDayMs(end) < utcDayMs(start)) {
       setHighlighted(new Set());
+      setImagedDates(new Map());
       setStatus('The end date must be on or after the start date.');
       return;
     }
@@ -143,16 +180,19 @@ export default function ImageryView() {
     const run = async () => {
       setBusy(true);
       if (group.family === 'landsat') {
-        const days = new Set(eachUtcDay(start, end).map((day) => landsatCycleDay(utcDayMs(day))));
-        const hot = new Set<string>();
-        for (const item of footprints) {
-          if (!item.imaged || item.day8 == null) continue;
-          const flown = group.sats.some((sat) => days.has(landsatPathDay(item.day8 as number, Boolean(sat.landsat9))));
-          if (flown) hot.add(item.id);
+        const dates = new Map<string, string[]>();
+        for (const day of eachUtcDay(start, end)) {
+          const cycle = landsatCycleDay(utcDayMs(day));
+          for (const item of footprints) {
+            if (!item.imaged || item.day8 == null) continue;
+            const flown = group.sats.some((sat) => cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)));
+            if (flown) addDate(dates, item.id, day);
+          }
         }
         if (!cancelled) {
-          setHighlighted(hot);
-          setStatus(`${hot.size} scenes are imaged in this date range.`);
+          setImagedDates(dates);
+          setHighlighted(new Set(dates.keys()));
+          setStatus(`${dates.size} scenes are imaged in this date range.`);
           setBusy(false);
         }
         return;
@@ -164,30 +204,38 @@ export default function ImageryView() {
       }
       setStatus('Finding the tiles imaged in this date range');
       try {
-        const hot = new Set<string>();
-        for (let i = 0; i < ready.length; i += 1) {
-          const sat = ready[i];
-          const tle = tles[sat.id];
-          const found = await footprintsImagedBetween(
-            tle.line1,
-            tle.line2,
-            footprints,
-            utcDayMs(start),
-            utcDayMs(end) + 86_400_000 - 1000,
-            290,
-            (done) => {
-              if (!cancelled) {
-                const overall = (i + done) / ready.length;
-                setStatus(`Finding the tiles imaged in this date range · ${Math.round(overall * 100)}%`);
-              }
-            },
-          );
-          for (const id of found) hot.add(id);
-          if (cancelled) return;
+        const dates = new Map<string, string[]>();
+        const days = eachUtcDay(start, end);
+        const steps = Math.max(1, days.length * ready.length);
+        for (let d = 0; d < days.length; d += 1) {
+          const day = days[d];
+          const dayStart = utcDayMs(day);
+          const dayEnd = dayStart + 86_400_000 - 1000;
+          for (let i = 0; i < ready.length; i += 1) {
+            const sat = ready[i];
+            const tle = tles[sat.id];
+            const found = await footprintsImagedBetween(
+              tle.line1,
+              tle.line2,
+              footprints,
+              dayStart,
+              dayEnd,
+              290,
+              (done) => {
+                if (!cancelled) {
+                  const overall = (d * ready.length + i + done) / steps;
+                  setStatus(`Finding the tiles imaged in this date range · ${Math.round(overall * 100)}%`);
+                }
+              },
+            );
+            for (const id of found) addDate(dates, id, day);
+            if (cancelled) return;
+          }
         }
         if (!cancelled) {
-          setHighlighted(hot);
-          setStatus(`${hot.size} tiles are imaged in this date range.`);
+          setImagedDates(dates);
+          setHighlighted(new Set(dates.keys()));
+          setStatus(`${dates.size} tiles are imaged in this date range.`);
         }
       } catch (err) {
         if (!cancelled) setStatus(err instanceof Error ? err.message : 'Could not read this orbit.');
@@ -262,6 +310,25 @@ export default function ImageryView() {
     setEventNote(found.length ? '' : 'No imaging pass over this box in this 30-day window.');
   }, [selected, group, tles]);
 
+  const rangeDays = useMemo(() => (rangeActive && utcDayMs(end) >= utcDayMs(start) ? eachUtcDay(start, end) : []), [
+    rangeActive,
+    start,
+    end,
+  ]);
+
+  const datePaint = useMemo(() => {
+    if (!dateScheme || !rangeDays.length) return null;
+    const paint: Record<string, { color: string; label: string }> = {};
+    for (const [id, days] of imagedDates) {
+      const index = Math.max(0, rangeDays.indexOf(days[0]));
+      paint[id] = {
+        color: DATE_SCHEME_COLORS[index % DATE_SCHEME_COLORS.length],
+        label: days.map(dayLabel).join(', '),
+      };
+    }
+    return paint;
+  }, [dateScheme, rangeDays, imagedDates]);
+
   const paths = useMemo(() => {
     if (group.family !== 'landsat' || !rangeActive) return [];
     const set = new Set<number>();
@@ -334,9 +401,29 @@ export default function ImageryView() {
               Clear date range
             </button>
           )}
+          {rangeActive && rangeDays.length > 0 && (
+            <label className="flex items-center gap-2 text-[12px] text-gray-200">
+              <input type="checkbox" checked={dateScheme} onChange={(e) => setDateScheme(e.target.checked)} />
+              View color scheme for each date
+            </label>
+          )}
+          {rangeActive && dateScheme && rangeDays.length > 0 && (
+            <ul className="space-y-1">
+              {rangeDays.map((day, index) => (
+                <li key={day} className="flex items-center gap-2 text-[11px] text-gray-200">
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-sm"
+                    style={{ background: DATE_SCHEME_COLORS[index % DATE_SCHEME_COLORS.length] }}
+                  />
+                  {dayLabel(day)}
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="text-[11px] text-gray-500">
             The date range stays inactive until both dates are selected. A bright gold outline then marks the boxes imaged
-            on those dates. Click a box to open its imaging times from 10 days before today through 20 days ahead. Past
+            on those dates. View color scheme for each date paints each day in the range with its own color. Click a box to
+            open its imaging times from 10 days before today through 20 days ahead. Past
             times are white. Upcoming times are yellow. Times are Pakistan time. Coordinate grid shows latitude and
             longitude lines, with the pointer coordinates under the cursor. Uncheck it to hide the grid.
           </p>
@@ -365,6 +452,7 @@ export default function ImageryView() {
           highlighted={highlighted}
           selectedId={selectedId}
           gridOn={gridOn}
+          datePaint={datePaint}
           onSelect={setSelectedId}
         />
         {selected && (
