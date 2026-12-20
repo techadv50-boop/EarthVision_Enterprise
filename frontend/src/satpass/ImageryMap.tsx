@@ -9,6 +9,7 @@ interface Props {
   coverage: CoveragePoly[];
   highlighted: Set<string>;
   selectedId: string | null;
+  gridOn: boolean;
   onSelect: (id: string) => void;
 }
 
@@ -125,7 +126,7 @@ function traceRing(ctx: CanvasRenderingContext2D, map: L.Map, ring: number[]) {
   }
 }
 
-export default function ImageryMap({ footprints, coverage, highlighted, selectedId, onSelect }: Props) {
+export default function ImageryMap({ footprints, coverage, highlighted, selectedId, gridOn, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -133,8 +134,8 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
   const coordRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
-  const dataRef = useRef({ footprints, coverage, highlighted, selectedId });
-  dataRef.current = { footprints, coverage, highlighted, selectedId };
+  const dataRef = useRef({ footprints, coverage, highlighted, selectedId, gridOn });
+  dataRef.current = { footprints, coverage, highlighted, selectedId, gridOn };
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -156,8 +157,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
 
     const coord = L.DomUtil.create('div') as HTMLDivElement;
     coord.style.cssText =
-      'position:absolute;left:10px;bottom:10px;z-index:700;pointer-events:none;padding:2px 8px;border-radius:4px;background:rgba(3,7,18,0.88);color:#f8fafc;font:600 12px Inter,sans-serif';
-    coord.textContent = 'Move the pointer to read coordinates';
+      'position:absolute;z-index:710;display:none;pointer-events:none;padding:1px 6px;border-radius:4px;background:rgba(3,7,18,0.94);color:#f8fafc;font:600 12px Inter,sans-serif;white-space:nowrap';
     containerRef.current.appendChild(coord);
     coordRef.current = coord;
 
@@ -167,20 +167,28 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
       if (hit) selectRef.current(hit.id);
     };
     const onMove = (ev: L.LeafletMouseEvent) => {
-      coord.textContent = formatCoord(ev.latlng.lat, ev.latlng.lng);
+      const point = map.latLngToContainerPoint(ev.latlng);
       const hit = footprintAt(dataRef.current.footprints, ev.latlng.lng, ev.latlng.lat);
+      if (dataRef.current.gridOn) {
+        coord.textContent = formatCoord(ev.latlng.lat, ev.latlng.lng);
+        coord.style.display = 'block';
+        coord.style.left = `${point.x + 12}px`;
+        coord.style.top = `${point.y + 18}px`;
+      } else {
+        coord.style.display = 'none';
+      }
       if (!hit) {
         hover.style.display = 'none';
         return;
       }
-      hover.textContent = `${hit.label} · ${formatCoord(ev.latlng.lat, ev.latlng.lng)}`;
+      hover.textContent = hit.label;
       hover.style.display = 'block';
-      const point = map.latLngToContainerPoint(ev.latlng);
       hover.style.left = `${point.x + 12}px`;
-      hover.style.top = `${point.y + 12}px`;
+      hover.style.top = `${point.y - 22}px`;
     };
     const onLeave = () => {
       hover.style.display = 'none';
+      coord.style.display = 'none';
     };
     map.on('moveend', redraw);
     map.on('zoomend', redraw);
@@ -214,7 +222,11 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
   useEffect(() => {
     const map = mapRef.current;
     if (map) draw(map);
-  }, [footprints, coverage, highlighted, selectedId]);
+  }, [footprints, coverage, highlighted, selectedId, gridOn]);
+
+  useEffect(() => {
+    if (!gridOn && coordRef.current) coordRef.current.style.display = 'none';
+  }, [gridOn]);
 
   function draw(map: L.Map) {
     const canvas = canvasRef.current;
@@ -232,9 +244,8 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.x, size.y);
-    drawGrid(ctx, map, size.x, size.y);
-
-    const { footprints: items, highlighted: hot, selectedId: selected } = dataRef.current;
+    const { footprints: items, highlighted: hot, selectedId: selected, gridOn: showGrid } = dataRef.current;
+    if (showGrid) drawGrid(ctx, map, size.x, size.y);
     const bounds = map.getBounds().pad(0.25);
     const zoom = map.getZoom();
     const showLabel = zoom >= 7;

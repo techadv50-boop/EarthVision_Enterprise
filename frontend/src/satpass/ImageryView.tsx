@@ -64,6 +64,7 @@ export default function ImageryView() {
   const [busy, setBusy] = useState(false);
   const [events, setEvents] = useState<ImagingEvent[]>([]);
   const [eventNote, setEventNote] = useState('');
+  const [gridOn, setGridOn] = useState(true);
 
   const selected = useMemo(
     () => footprints.find((item) => item.id === selectedId) ?? null,
@@ -296,6 +297,10 @@ export default function ImageryView() {
               ))}
             </select>
           </label>
+          <label className="flex items-center gap-2 text-[12px] text-gray-200">
+            <input type="checkbox" checked={gridOn} onChange={(e) => setGridOn(e.target.checked)} />
+            Coordinate grid
+          </label>
           <div className="grid grid-cols-2 gap-2">
             <label className="text-[11px] text-gray-400">
               Start date (UTC)
@@ -332,8 +337,8 @@ export default function ImageryView() {
           <p className="text-[11px] text-gray-500">
             The date range stays inactive until both dates are selected. A yellow outline then marks the boxes imaged on
             those dates. Click a red box to open its imaging times from 10 days before today through 20 days ahead. Past
-            times are white. Upcoming times are yellow. Times are Pakistan time. The coordinate grid labels latitude and
-            longitude, and the readout at the lower left shows the pointer position.
+            times are white. Upcoming times are yellow. Times are Pakistan time. Coordinate grid shows latitude and
+            longitude lines, with the pointer coordinates under the cursor. Uncheck it to hide the grid.
           </p>
           {orbitNote && <p className="text-[11px] text-amber-200">{orbitNote}</p>}
           {(busy || (rangeActive && status)) && (
@@ -359,6 +364,7 @@ export default function ImageryView() {
           coverage={coverage}
           highlighted={highlighted}
           selectedId={selectedId}
+          gridOn={gridOn}
           onSelect={setSelectedId}
         />
         {selected && (
