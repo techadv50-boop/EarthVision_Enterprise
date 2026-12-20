@@ -7,7 +7,9 @@ import {
   eachUtcDay,
   landsatCycleDay,
   landsatPathDay,
+  footprintContains,
   loadLandsatFootprints,
+  loadSentinel1Footprints,
   loadSentinelCoverage,
   loadSentinelFootprints,
   utcDayMs,
@@ -116,7 +118,9 @@ export default function ImageryView() {
     const load =
       group.family === 'landsat'
         ? loadLandsatFootprints().then((items) => ({ items, swath: [] as CoveragePoly[] }))
-        : Promise.all([loadSentinelFootprints(), loadSentinelCoverage()]).then(([items, swath]) => ({ items, swath }));
+        : group.family === 'sentinel1'
+          ? loadSentinel1Footprints().then((items) => ({ items, swath: [] as CoveragePoly[] }))
+          : Promise.all([loadSentinelFootprints(), loadSentinelCoverage()]).then(([items, swath]) => ({ items, swath }));
     load
       .then(({ items, swath }) => {
         if (!cancelled) {
@@ -137,6 +141,7 @@ export default function ImageryView() {
     let cancelled = false;
     setTles({});
     setOrbitNote('');
+    if (group.family === 'sentinel1') return;
     Promise.all(
       group.sats.map((sat) =>
         satelliteApi.fetch(String(sat.norad)).then(({ data }) => {
@@ -179,6 +184,22 @@ export default function ImageryView() {
     let cancelled = false;
     const run = async () => {
       setBusy(true);
+      if (group.family === 'sentinel1') {
+        const dates = new Map<string, string[]>();
+        const days = new Set(eachUtcDay(start, end));
+        for (const item of footprints) {
+          if (item.startMs == null) continue;
+          const day = utcDayStamp(item.startMs);
+          if (days.has(day)) addDate(dates, item.id, day);
+        }
+        if (!cancelled) {
+          setImagedDates(dates);
+          setHighlighted(new Set(dates.keys()));
+          setStatus(`${dates.size} acquisitions are imaged in this date range.`);
+          setBusy(false);
+        }
+        return;
+      }
       if (group.family === 'landsat') {
         const dates = new Map<string, string[]>();
         for (const day of eachUtcDay(start, end)) {
@@ -266,6 +287,22 @@ export default function ImageryView() {
     const now = Date.now();
     const found: ImagingEvent[] = [];
 
+    if (group.family === 'sentinel1') {
+      for (const item of footprints) {
+        if (item.startMs == null || item.startMs < windowStart || item.startMs > windowEnd) continue;
+        if (item.id !== selected.id && !footprintContains(item, selected.lon, selected.lat)) continue;
+        const sat = group.sats.find((entry) => entry.id === item.sat);
+        found.push({
+          sat: `${sat?.name ?? item.sat ?? 'Sentinel-1'} ${item.mode ?? ''}`.trim(),
+          ms: item.startMs,
+          past: item.startMs < now,
+        });
+      }
+      setEvents(found.sort((a, b) => a.ms - b.ms));
+      setEventNote(found.length ? '' : 'No imaging pass over this area in this 30-day window.');
+      return;
+    }
+
     if (group.family === 'landsat' && selected.day8 != null) {
       for (const day of eachUtcDay(plusDays(today, -10), plusDays(today, 20))) {
         const cycle = landsatCycleDay(utcDayMs(day));
@@ -308,7 +345,7 @@ export default function ImageryView() {
     }
     setEvents(found.sort((a, b) => a.ms - b.ms));
     setEventNote(found.length ? '' : 'No imaging pass over this box in this 30-day window.');
-  }, [selected, group, tles]);
+  }, [selected, group, tles, footprints]);
 
   const rangeDays = useMemo(() => (rangeActive && utcDayMs(end) >= utcDayMs(start) ? eachUtcDay(start, end) : []), [
     rangeActive,
@@ -346,8 +383,9 @@ export default function ImageryView() {
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
               Landsat 8 and Landsat 9 share the USGS WRS-2 scene grid. Sentinel-2A, Sentinel-2B and Sentinel-2C share the
-              Sentinel-2 tile grid. Soft blue outlines mark the boxes the camera images. Areas that are not imaged have no
-              boxes, so the basemap stays visible.
+              Sentinel-2 tile grid. Sentinel-1C and Sentinel-1D use the Copernicus planned acquisition segments. Soft blue
+              outlines mark the areas the sensor images. Areas that are not imaged have no boxes, so the basemap stays
+              visible.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
@@ -461,7 +499,11 @@ export default function ImageryView() {
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-cyan-400">Imaging window</p>
                 <p className="text-sm text-gray-100">
-                  {group.family === 'landsat' ? `Path/row ${selected.label}` : `Tile ${selected.label}`}
+                  {group.family === 'landsat'
+                    ? `Path/row ${selected.label}`
+                    : group.family === 'sentinel1'
+                      ? `Acquisition ${selected.label}`
+                      : `Tile ${selected.label}`}
                 </p>
                 <p className="text-[11px] text-gray-400">
                   {selected.lat.toFixed(3)}°, {selected.lon.toFixed(3)}°

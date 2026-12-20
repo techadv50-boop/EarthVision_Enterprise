@@ -411,7 +411,7 @@ export default function SatPassPage() {
               : mode === 'history'
                 ? 'When do Pakistani and Indian satellites cross an area through the day?'
                 : mode === 'imagery'
-                  ? 'Which Landsat and Sentinel-2 footprints are imaged, and when is a box imaged next?'
+                  ? 'Which Landsat, Sentinel-2 and Sentinel-1 footprints are imaged, and when is a box imaged next?'
                   : 'satpass.xdgen.com · live satellite tracker'}
         </p>
         <div className="ml-auto flex items-center gap-1">

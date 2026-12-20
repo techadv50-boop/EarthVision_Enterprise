@@ -1,4 +1,4 @@
-/** Fixed imaging grids for Landsat WRS-2 and the Sentinel-2 tile system. */
+/** Fixed imaging grids for Landsat WRS-2 and Sentinel-2, plus Sentinel-1 planned acquisitions. */
 
 export interface Footprint {
   id: string;
@@ -19,13 +19,21 @@ export interface Footprint {
   row?: number;
   /** Landsat 8 cycle day, 1–16. Landsat 9 is eight days later. */
   day8?: number;
+  /** Sentinel-1 satellite id, such as S1C. */
+  sat?: string;
+  /** Sentinel-1 acquisition mode: IW, EW, or SM. */
+  mode?: string;
+  /** Sentinel-1 acquisition start, UTC milliseconds. */
+  startMs?: number;
+  /** Sentinel-1 acquisition stop, UTC milliseconds. */
+  stopMs?: number;
 }
 
 export interface ImagerySat {
   id: string;
   name: string;
   norad: number;
-  family: 'landsat' | 'sentinel2';
+  family: 'landsat' | 'sentinel1' | 'sentinel2';
   /** Landsat 9 flies the same path eight days after Landsat 8. */
   landsat9?: boolean;
 }
@@ -36,12 +44,14 @@ export const IMAGERY_SATS: ImagerySat[] = [
   { id: 'S2A', name: 'Sentinel-2A', norad: 40697, family: 'sentinel2' },
   { id: 'S2B', name: 'Sentinel-2B', norad: 42063, family: 'sentinel2' },
   { id: 'S2C', name: 'Sentinel-2C', norad: 60989, family: 'sentinel2' },
+  { id: 'S1C', name: 'Sentinel-1C', norad: 62261, family: 'sentinel1' },
+  { id: 'S1D', name: 'Sentinel-1D', norad: 66315, family: 'sentinel1' },
 ];
 
 export interface ImageryGroup {
   id: string;
   name: string;
-  family: 'landsat' | 'sentinel2';
+  family: 'landsat' | 'sentinel1' | 'sentinel2';
   sats: ImagerySat[];
 }
 
@@ -53,6 +63,12 @@ export const IMAGERY_GROUPS: ImageryGroup[] = [
     name: 'Sentinel-2A, 2B, 2C',
     family: 'sentinel2',
     sats: IMAGERY_SATS.filter((sat) => sat.family === 'sentinel2'),
+  },
+  {
+    id: 'sentinel1',
+    name: 'Sentinel-1C, 1D',
+    family: 'sentinel1',
+    sats: IMAGERY_SATS.filter((sat) => sat.family === 'sentinel1'),
   },
 ];
 
@@ -131,6 +147,48 @@ function landsatFromRow(row: [number, number, number, number, number, number, nu
   };
 }
 
+function sentinel1FromRow(
+  row: [string, string, string, string, number, number, number, number, number, number[]],
+): Footprint {
+  const [sat, datatake, mode, , startMs, stopMs, lon, lat, , ring] = row;
+  const rings = [ring];
+  return {
+    id: `S1-${sat}-${datatake}-${startMs}`,
+    label: `${sat} ${mode} ${datatake}`,
+    imaged: true,
+    lon,
+    lat,
+    rings,
+    sat,
+    mode,
+    startMs,
+    stopMs,
+    ...boundsOf(rings),
+  };
+}
+
+function ringContains(ring: number[], lon: number, lat: number): boolean {
+  let inside = false;
+  const count = Math.floor(ring.length / 2);
+  for (let i = 0, j = count - 1; i < count; j = i, i += 1) {
+    const xi = ring[i * 2];
+    const yi = ring[i * 2 + 1];
+    const xj = ring[j * 2];
+    const yj = ring[j * 2 + 1];
+    const crosses = yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+/** True when the point falls inside one of the footprint rings. */
+export function footprintContains(item: Footprint, lon: number, lat: number): boolean {
+  if (lat < item.south || lat > item.north) return false;
+  const crossesDate = item.east - item.west > 180;
+  if (!crossesDate && (lon < item.west || lon > item.east)) return false;
+  return item.rings.some((ring) => ringContains(ring, lon, lat));
+}
+
 function sentinelFromRow(row: [string, number, number, number, number[]]): Footprint {
   const [tile, cover, lon, lat, ring] = row;
   const rings = [ring];
@@ -149,6 +207,7 @@ export interface CoveragePoly {
 
 let landsatCache: Promise<Footprint[]> | null = null;
 let sentinelCache: Promise<Footprint[]> | null = null;
+let sentinel1Cache: Promise<Footprint[]> | null = null;
 let coverageCache: Promise<CoveragePoly[]> | null = null;
 
 export function loadLandsatFootprints(): Promise<Footprint[]> {
@@ -173,6 +232,20 @@ export function loadSentinelFootprints(): Promise<Footprint[]> {
       .then((data) => data.tiles.map(sentinelFromRow));
   }
   return sentinelCache;
+}
+
+export function loadSentinel1Footprints(): Promise<Footprint[]> {
+  if (!sentinel1Cache) {
+    sentinel1Cache = fetch('/imagery/sentinel1-plans.json?v=s1-20261220', { cache: 'no-cache' })
+      .then((resp) => {
+        if (!resp.ok) throw new Error('Could not load the Sentinel-1 acquisition plan.');
+        return resp.json() as Promise<{
+          segments: [string, string, string, string, number, number, number, number, number, number[]][];
+        }>;
+      })
+      .then((data) => data.segments.map(sentinel1FromRow));
+  }
+  return sentinel1Cache;
 }
 
 export function loadSentinelCoverage(): Promise<CoveragePoly[]> {
