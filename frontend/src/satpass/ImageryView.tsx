@@ -332,7 +332,8 @@ export default function ImageryView() {
           <p className="text-[11px] text-gray-500">
             The date range stays inactive until both dates are selected. A yellow outline then marks the boxes imaged on
             those dates. Click a red box to open its imaging times from 10 days before today through 20 days ahead. Past
-            times are white. Upcoming times are yellow. Times are Pakistan time.
+            times are white. Upcoming times are yellow. Times are Pakistan time. The coordinate grid labels latitude and
+            longitude, and the readout at the lower left shows the pointer position.
           </p>
           {orbitNote && <p className="text-[11px] text-amber-200">{orbitNote}</p>}
           {(busy || (rangeActive && status)) && (

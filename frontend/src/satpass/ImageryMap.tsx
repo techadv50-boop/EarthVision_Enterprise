@@ -36,6 +36,72 @@ function ringContains(ring: [number, number][], lon: number, lat: number): boole
   return inside;
 }
 
+function gridStep(zoom: number): number {
+  if (zoom <= 2) return 30;
+  if (zoom <= 4) return 10;
+  if (zoom <= 6) return 5;
+  if (zoom <= 8) return 2;
+  return 1;
+}
+
+function formatLat(lat: number): string {
+  if (lat === 0) return '0°';
+  return `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`;
+}
+
+function formatLon(lon: number): string {
+  if (lon === 0) return '0°';
+  return `${Math.abs(lon)}°${lon > 0 ? 'E' : 'W'}`;
+}
+
+function formatCoord(lat: number, lon: number): string {
+  const ns = lat >= 0 ? 'N' : 'S';
+  const ew = lon >= 0 ? 'E' : 'W';
+  return `${Math.abs(lat).toFixed(2)}°${ns}, ${Math.abs(lon).toFixed(2)}°${ew}`;
+}
+
+function drawGrid(ctx: CanvasRenderingContext2D, map: L.Map, width: number, height: number) {
+  const bounds = map.getBounds();
+  const step = gridStep(map.getZoom());
+  const south = Math.floor(bounds.getSouth() / step) * step;
+  const north = Math.ceil(bounds.getNorth() / step) * step;
+  const west = Math.floor(bounds.getWest() / step) * step;
+  const east = Math.ceil(bounds.getEast() / step) * step;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+  ctx.fillStyle = '#f8fafc';
+  ctx.lineWidth = 1;
+  ctx.font = '600 11px Inter, sans-serif';
+
+  for (let lon = west; lon <= east; lon += step) {
+    if (lon < -180 || lon > 180) continue;
+    const top = map.latLngToContainerPoint([Math.min(85, bounds.getNorth()), lon]);
+    const bottom = map.latLngToContainerPoint([Math.max(-85, bounds.getSouth()), lon]);
+    ctx.beginPath();
+    ctx.moveTo(top.x, 0);
+    ctx.lineTo(bottom.x, height);
+    ctx.stroke();
+    const label = formatLon(lon);
+    const x = Math.min(width - 28, Math.max(28, top.x));
+    ctx.textAlign = 'center';
+    ctx.fillText(label, x, height - 8);
+  }
+
+  for (let lat = south; lat <= north; lat += step) {
+    if (lat < -85 || lat > 85) continue;
+    const left = map.latLngToContainerPoint([lat, bounds.getWest()]);
+    const right = map.latLngToContainerPoint([lat, bounds.getEast()]);
+    ctx.beginPath();
+    ctx.moveTo(0, left.y);
+    ctx.lineTo(width, right.y);
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillText(formatLat(lat), 8, Math.min(height - 16, Math.max(14, left.y - 4)));
+  }
+  ctx.restore();
+}
+
 function footprintAt(items: Footprint[], lon: number, lat: number): Footprint | null {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
@@ -64,6 +130,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
   const mapRef = useRef<L.Map | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoverRef = useRef<HTMLDivElement | null>(null);
+  const coordRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
   const dataRef = useRef({ footprints, coverage, highlighted, selectedId });
@@ -87,28 +154,40 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     containerRef.current.appendChild(hover);
     hoverRef.current = hover;
 
+    const coord = L.DomUtil.create('div') as HTMLDivElement;
+    coord.style.cssText =
+      'position:absolute;left:10px;bottom:10px;z-index:700;pointer-events:none;padding:2px 8px;border-radius:4px;background:rgba(3,7,18,0.88);color:#f8fafc;font:600 12px Inter,sans-serif';
+    coord.textContent = 'Move the pointer to read coordinates';
+    containerRef.current.appendChild(coord);
+    coordRef.current = coord;
+
     const redraw = () => draw(map);
     const onClick = (ev: L.LeafletMouseEvent) => {
       const hit = footprintAt(dataRef.current.footprints, ev.latlng.lng, ev.latlng.lat);
       if (hit) selectRef.current(hit.id);
     };
     const onMove = (ev: L.LeafletMouseEvent) => {
+      coord.textContent = formatCoord(ev.latlng.lat, ev.latlng.lng);
       const hit = footprintAt(dataRef.current.footprints, ev.latlng.lng, ev.latlng.lat);
       if (!hit) {
         hover.style.display = 'none';
         return;
       }
-      hover.textContent = hit.label;
+      hover.textContent = `${hit.label} · ${formatCoord(ev.latlng.lat, ev.latlng.lng)}`;
       hover.style.display = 'block';
       const point = map.latLngToContainerPoint(ev.latlng);
       hover.style.left = `${point.x + 12}px`;
       hover.style.top = `${point.y + 12}px`;
+    };
+    const onLeave = () => {
+      hover.style.display = 'none';
     };
     map.on('moveend', redraw);
     map.on('zoomend', redraw);
     map.on('resize', redraw);
     map.on('click', onClick);
     map.on('mousemove', onMove);
+    map.on('mouseout', onLeave);
     const timer = window.setTimeout(() => {
       map.invalidateSize();
       draw(map);
@@ -120,12 +199,15 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
       map.off('resize', redraw);
       map.off('click', onClick);
       map.off('mousemove', onMove);
+      map.off('mouseout', onLeave);
       canvas.remove();
       hover.remove();
+      coord.remove();
       map.remove();
       mapRef.current = null;
       canvasRef.current = null;
       hoverRef.current = null;
+      coordRef.current = null;
     };
   }, []);
 
@@ -150,6 +232,7 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.x, size.y);
+    drawGrid(ctx, map, size.x, size.y);
 
     const { footprints: items, highlighted: hot, selectedId: selected } = dataRef.current;
     const bounds = map.getBounds().pad(0.25);
