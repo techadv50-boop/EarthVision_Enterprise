@@ -163,11 +163,10 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.x, size.y);
 
-    const { footprints: items, coverage: swath, highlighted: hot, selectedId: selected } = dataRef.current;
+    const { footprints: items, highlighted: hot, selectedId: selected } = dataRef.current;
     const bounds = map.getBounds().pad(0.25);
     const zoom = map.getZoom();
     const showLabel = zoom >= 7;
-    const swathMode = swath.length > 0;
     for (const item of items) {
       if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
       if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
@@ -175,59 +174,20 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
       const chosen = item.id === selected;
       ctx.beginPath();
       for (const ring of item.rings) traceRing(ctx, map, ring);
-      if (swathMode) {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-        ctx.strokeStyle = item.imaged ? '#ef4444' : '#000000';
-        ctx.lineWidth = 0.8;
-      } else if (chosen) {
-        ctx.fillStyle = 'rgba(34, 211, 238, 0.4)';
+      if (chosen) {
         ctx.strokeStyle = '#22d3ee';
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.2;
       } else if (on) {
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.55)';
         ctx.strokeStyle = '#fbbf24';
         ctx.lineWidth = 1.8;
       } else if (item.imaged) {
-        ctx.fillStyle = 'rgba(220, 38, 38, 0.42)';
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 1;
       } else {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 0.8;
       }
-      ctx.fill();
       ctx.stroke();
-    }
-    if (swathMode) {
-      ctx.fillStyle = 'rgba(220, 38, 38, 0.5)';
-      for (const poly of swath) {
-        if (poly.north < bounds.getSouth() || poly.south > bounds.getNorth()) continue;
-        if (poly.east < bounds.getWest() || poly.west > bounds.getEast()) continue;
-        ctx.beginPath();
-        traceRing(ctx, map, poly.ring);
-        for (const hole of poly.holes) traceRing(ctx, map, hole);
-        ctx.fill('evenodd');
-      }
-      for (const item of items) {
-        if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
-        if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
-        const on = hot.has(item.id);
-        const chosen = item.id === selected;
-        ctx.beginPath();
-        for (const ring of item.rings) traceRing(ctx, map, ring);
-        if (chosen) {
-          ctx.strokeStyle = '#22d3ee';
-          ctx.lineWidth = 2.4;
-        } else if (on) {
-          ctx.strokeStyle = '#fbbf24';
-          ctx.lineWidth = 1.8;
-        } else {
-          ctx.strokeStyle = item.imaged ? 'rgba(254, 202, 202, 0.9)' : 'rgba(0, 0, 0, 0.85)';
-          ctx.lineWidth = 0.8;
-        }
-        ctx.stroke();
-      }
     }
     for (const item of items) {
       if (!item.imaged || item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;

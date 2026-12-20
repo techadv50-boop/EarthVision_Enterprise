@@ -137,3 +137,27 @@ export function nextPassOver(
   const end = fromMs + horizonDays * 86_400_000;
   return closestPassMs(line1, line2, item.lon, item.lat, fromMs, end, swathKm / 2 + 15);
 }
+
+/** Descending imaging times over this footprint, one closest pass per UTC day. */
+export function passesOverDays(
+  line1: string,
+  line2: string,
+  item: Footprint,
+  startMs: number,
+  endMs: number,
+  swathKm: number,
+): number[] {
+  const out: number[] = [];
+  const day = 86_400_000;
+  let cursor = Math.floor(startMs / day) * day;
+  while (cursor <= endMs) {
+    const from = Math.max(cursor, startMs);
+    const to = Math.min(cursor + day - 1000, endMs);
+    if (to >= from) {
+      const ms = closestPassMs(line1, line2, item.lon, item.lat, from, to, swathKm / 2 + 15);
+      if (ms != null) out.push(ms);
+    }
+    cursor += day;
+  }
+  return out;
+}

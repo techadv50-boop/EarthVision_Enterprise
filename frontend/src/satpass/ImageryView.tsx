@@ -1,26 +1,35 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { satelliteApi } from '@/services/api';
 import ImageryMap from './ImageryMap';
 import {
-  IMAGERY_SATS,
+  IMAGERY_GROUPS,
   eachUtcDay,
   landsatCycleDay,
   landsatPathDay,
   loadLandsatFootprints,
   loadSentinelCoverage,
   loadSentinelFootprints,
-  nextLandsatDays,
   utcDayMs,
   utcDayStamp,
   type CoveragePoly,
   type Footprint,
 } from './imagery/footprints';
-import { closestPassMs, footprintsImagedBetween, nextPassOver } from './imagery/schedule';
+import { closestPassMs, footprintsImagedBetween, passesOverDays } from './imagery/schedule';
 import { clockInZone } from './predict/time';
-import { tleEpochMs, formatTleDate } from './predict/tleAge';
 
 const ZONE = 'Asia/Karachi';
+
+interface TlePair {
+  line1: string;
+  line2: string;
+}
+
+interface ImagingEvent {
+  sat: string;
+  ms: number;
+  past: boolean;
+}
 
 function todayUtc(): string {
   return utcDayStamp(Date.now());
@@ -41,24 +50,26 @@ function whenLabel(ms: number): string {
 }
 
 export default function ImageryView() {
-  const [satId, setSatId] = useState(IMAGERY_SATS[0].id);
-  const sat = IMAGERY_SATS.find((item) => item.id === satId) ?? IMAGERY_SATS[0];
-  const [start, setStart] = useState(todayUtc);
-  const [end, setEnd] = useState(() => plusDays(todayUtc(), 0));
+  const [groupId, setGroupId] = useState(IMAGERY_GROUPS[0].id);
+  const group = IMAGERY_GROUPS.find((item) => item.id === groupId) ?? IMAGERY_GROUPS[0];
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
   const [footprints, setFootprints] = useState<Footprint[]>([]);
   const [coverage, setCoverage] = useState<CoveragePoly[]>([]);
   const [highlighted, setHighlighted] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tle, setTle] = useState<{ line1: string; line2: string } | null>(null);
+  const [tles, setTles] = useState<Record<string, TlePair>>({});
   const [status, setStatus] = useState('Loading footprints');
   const [orbitNote, setOrbitNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const [nextText, setNextText] = useState('');
+  const [events, setEvents] = useState<ImagingEvent[]>([]);
+  const [eventNote, setEventNote] = useState('');
 
   const selected = useMemo(
     () => footprints.find((item) => item.id === selectedId) ?? null,
     [footprints, selectedId],
   );
+  const rangeActive = Boolean(start && end);
 
   useEffect(() => {
     let cancelled = false;
@@ -67,7 +78,7 @@ export default function ImageryView() {
     setCoverage([]);
     setStatus('Loading footprints');
     const load =
-      sat.family === 'landsat'
+      group.family === 'landsat'
         ? loadLandsatFootprints().then((items) => ({ items, swath: [] as CoveragePoly[] }))
         : Promise.all([loadSentinelFootprints(), loadSentinelCoverage()]).then(([items, swath]) => ({ items, swath }));
     load
@@ -84,70 +95,98 @@ export default function ImageryView() {
     return () => {
       cancelled = true;
     };
-  }, [sat.family]);
+  }, [group.family]);
 
   useEffect(() => {
     let cancelled = false;
-    setTle(null);
+    setTles({});
     setOrbitNote('');
-    satelliteApi
-      .fetch(String(sat.norad))
-      .then(({ data }) => {
-        const hit = data.find((row) => row.line1 && row.line2) ?? data[0];
-        if (!cancelled && hit?.line1 && hit?.line2) setTle({ line1: hit.line1, line2: hit.line2 });
-        else if (!cancelled) setOrbitNote('No current orbit for this satellite.');
+    Promise.all(
+      group.sats.map((sat) =>
+        satelliteApi.fetch(String(sat.norad)).then(({ data }) => {
+          const hit = data.find((row) => row.line1 && row.line2) ?? data[0];
+          return hit?.line1 && hit?.line2 ? ([sat.id, { line1: hit.line1, line2: hit.line2 }] as const) : null;
+        }),
+      ),
+    )
+      .then((rows) => {
+        if (cancelled) return;
+        const next: Record<string, TlePair> = {};
+        for (const row of rows) {
+          if (row) next[row[0]] = row[1];
+        }
+        setTles(next);
+        if (Object.keys(next).length < group.sats.length) setOrbitNote('No current orbit for one or more satellites in this series.');
       })
       .catch(() => {
-        if (!cancelled) setOrbitNote('Could not load the orbit for this satellite.');
+        if (!cancelled) setOrbitNote('Could not load the orbit for this satellite series.');
       });
     return () => {
       cancelled = true;
     };
-  }, [sat.norad]);
+  }, [group]);
 
   useEffect(() => {
-    if (!footprints.length || !start || !end) return;
+    if (!rangeActive) {
+      setHighlighted(new Set());
+      setBusy(false);
+      return;
+    }
+    if (!footprints.length) return;
     if (utcDayMs(end) < utcDayMs(start)) {
+      setHighlighted(new Set());
       setStatus('The end date must be on or after the start date.');
       return;
     }
     let cancelled = false;
     const run = async () => {
       setBusy(true);
-      if (sat.family === 'landsat') {
+      if (group.family === 'landsat') {
         const days = new Set(eachUtcDay(start, end).map((day) => landsatCycleDay(utcDayMs(day))));
         const hot = new Set<string>();
         for (const item of footprints) {
           if (!item.imaged || item.day8 == null) continue;
-          if (days.has(landsatPathDay(item.day8, Boolean(sat.landsat9)))) hot.add(item.id);
+          const flown = group.sats.some((sat) => days.has(landsatPathDay(item.day8 as number, Boolean(sat.landsat9))));
+          if (flown) hot.add(item.id);
         }
         if (!cancelled) {
           setHighlighted(hot);
-          setStatus(`${hot.size} scenes in the imaging area are covered in this date range.`);
+          setStatus(`${hot.size} scenes are imaged in this date range.`);
           setBusy(false);
         }
         return;
       }
-      if (!tle) {
+      const ready = group.sats.filter((sat) => tles[sat.id]);
+      if (!ready.length) {
         setBusy(false);
         return;
       }
       setStatus('Finding the tiles imaged in this date range');
       try {
-        const hot = await footprintsImagedBetween(
-          tle.line1,
-          tle.line2,
-          footprints,
-          utcDayMs(start),
-          utcDayMs(end) + 86_400_000 - 1000,
-          290,
-          (done) => {
-            if (!cancelled) setStatus(`Finding the tiles imaged in this date range · ${Math.round(done * 100)}%`);
-          },
-        );
+        const hot = new Set<string>();
+        for (let i = 0; i < ready.length; i += 1) {
+          const sat = ready[i];
+          const tle = tles[sat.id];
+          const found = await footprintsImagedBetween(
+            tle.line1,
+            tle.line2,
+            footprints,
+            utcDayMs(start),
+            utcDayMs(end) + 86_400_000 - 1000,
+            290,
+            (done) => {
+              if (!cancelled) {
+                const overall = (i + done) / ready.length;
+                setStatus(`Finding the tiles imaged in this date range · ${Math.round(overall * 100)}%`);
+              }
+            },
+          );
+          for (const id of found) hot.add(id);
+          if (cancelled) return;
+        }
         if (!cancelled) {
           setHighlighted(hot);
-          setStatus(`${hot.size} tiles in the imaging area are covered in this date range.`);
+          setStatus(`${hot.size} tiles are imaged in this date range.`);
         }
       } catch (err) {
         if (!cancelled) setStatus(err instanceof Error ? err.message : 'Could not read this orbit.');
@@ -159,47 +198,77 @@ export default function ImageryView() {
     return () => {
       cancelled = true;
     };
-  }, [footprints, start, end, sat, tle]);
+  }, [footprints, start, end, rangeActive, group, tles]);
 
   useEffect(() => {
     if (!selected) {
-      setNextText('');
+      setEvents([]);
+      setEventNote('');
       return;
     }
     if (!selected.imaged) {
-      setNextText('The camera stays off over open ocean, so this box is not imaged.');
+      setEvents([]);
+      setEventNote('The camera stays off over this box, so it is not imaged.');
       return;
     }
-    if (sat.family === 'landsat' && selected.day8 != null) {
-      const days = nextLandsatDays(selected.day8, Boolean(sat.landsat9), Date.now(), 2);
-      if (!tle) {
-        setNextText(days[0] ? `Next imaged on ${days[0]} UTC. The orbit is still loading.` : 'No upcoming pass found.');
-        return;
-      }
-      const lines = days.map((day) => {
-        const ms = closestPassMs(tle.line1, tle.line2, selected.lon, selected.lat, utcDayMs(day), utcDayMs(day) + 86_400_000 - 1000, 120);
-        return ms ? whenLabel(ms) : `${day} UTC`;
-      });
-      setNextText(lines.length ? `Next imaged ${lines[0]}${lines[1] ? `. Then ${lines[1]}` : ''}.` : 'No upcoming pass found.');
-      return;
-    }
-    if (!tle) {
-      setNextText('The orbit is still loading.');
-      return;
-    }
-    const ms = nextPassOver(tle.line1, tle.line2, selected, Date.now(), 290, 16);
-    setNextText(ms ? `Next imaged ${whenLabel(ms)}.` : 'No pass over this tile in the next 16 days.');
-  }, [selected, sat, tle]);
+    const today = todayUtc();
+    const windowStart = utcDayMs(plusDays(today, -10));
+    const windowEnd = utcDayMs(plusDays(today, 20)) + 86_400_000 - 1000;
+    const now = Date.now();
+    const found: ImagingEvent[] = [];
 
-  const tleDate = tle ? formatTleDate(tleEpochMs(tle.line1) ?? Date.now(), ZONE) : null;
+    if (group.family === 'landsat' && selected.day8 != null) {
+      for (const day of eachUtcDay(plusDays(today, -10), plusDays(today, 20))) {
+        const cycle = landsatCycleDay(utcDayMs(day));
+        for (const sat of group.sats) {
+          if (cycle !== landsatPathDay(selected.day8, Boolean(sat.landsat9))) continue;
+          const tle = tles[sat.id];
+          if (!tle) continue;
+          const ms = closestPassMs(
+            tle.line1,
+            tle.line2,
+            selected.lon,
+            selected.lat,
+            utcDayMs(day),
+            utcDayMs(day) + 86_400_000 - 1000,
+            120,
+          );
+          if (ms == null) continue;
+          found.push({ sat: sat.name, ms, past: ms < now });
+        }
+      }
+      setEvents(found.sort((a, b) => a.ms - b.ms));
+      const orbitsReady = group.sats.every((sat) => tles[sat.id]);
+      setEventNote(
+        found.length ? '' : orbitsReady ? 'No imaging pass over this box in this 30-day window.' : 'The orbit is still loading.',
+      );
+      return;
+    }
+
+    const ready = group.sats.filter((sat) => tles[sat.id]);
+    if (!ready.length) {
+      setEvents([]);
+      setEventNote('The orbit is still loading.');
+      return;
+    }
+    for (const sat of ready) {
+      const tle = tles[sat.id];
+      for (const ms of passesOverDays(tle.line1, tle.line2, selected, windowStart, windowEnd, 290)) {
+        found.push({ sat: sat.name, ms, past: ms < now });
+      }
+    }
+    setEvents(found.sort((a, b) => a.ms - b.ms));
+    setEventNote(found.length ? '' : 'No imaging pass over this box in this 30-day window.');
+  }, [selected, group, tles]);
+
   const paths = useMemo(() => {
-    if (sat.family !== 'landsat') return [];
+    if (group.family !== 'landsat' || !rangeActive) return [];
     const set = new Set<number>();
     for (const item of footprints) {
       if (highlighted.has(item.id) && item.path != null) set.add(item.path);
     }
     return [...set].sort((a, b) => a - b);
-  }, [footprints, highlighted, sat.family]);
+  }, [footprints, highlighted, group.family, rangeActive]);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -208,20 +277,19 @@ export default function ImageryView() {
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
-              Landsat 8 and Landsat 9 use the USGS WRS-2 scene boundaries. A red scene is one the Long Term Acquisition
-              Plan schedules, and the scene edge is where that camera opens and closes. Sentinel-2A, Sentinel-2B and
-              Sentinel-2C use the fixed tile grid. The red area is the Copernicus nominal swath, from the planned
-              camera-on start to the camera-off end. Black is outside that swath.
+              Landsat 8 and Landsat 9 share the USGS WRS-2 scene grid. Sentinel-2A, Sentinel-2B and Sentinel-2C share the
+              Sentinel-2 tile grid. Red outlines are boxes the camera images. White outlines are boxes where it stays off.
+              Boxes have no fill.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
-            Satellite
+            Satellite series
             <select
-              value={satId}
-              onChange={(e) => setSatId(e.target.value)}
+              value={groupId}
+              onChange={(e) => setGroupId(e.target.value)}
               className="mt-0.5 w-full rounded bg-gray-900 px-2 py-1.5 text-sm text-gray-100 outline-none ring-1 ring-white/10"
             >
-              {IMAGERY_SATS.map((item) => (
+              {IMAGERY_GROUPS.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name}
                 </option>
@@ -248,38 +316,40 @@ export default function ImageryView() {
               />
             </label>
           </div>
+          {rangeActive && (
+            <button
+              type="button"
+              onClick={() => {
+                setStart('');
+                setEnd('');
+                setStatus('');
+              }}
+              className="text-[11px] text-cyan-300 underline"
+            >
+              Clear date range
+            </button>
+          )}
           <p className="text-[11px] text-gray-500">
-            Red is where the camera is open. Black is where it stays closed. A yellow outline marks the path, row, or tile
-            imaged in this date range. Click a box to see when it is imaged next. Times are Pakistan time.
+            The date range stays inactive until both dates are selected. A yellow outline then marks the boxes imaged on
+            those dates. Click a box to open its imaging times from 10 days before today through 20 days ahead. Past times
+            are white. Upcoming times are yellow. Times are Pakistan time.
           </p>
-          {tleDate && <p className="text-[11px] text-cyan-200">TLE date {tleDate}</p>}
           {orbitNote && <p className="text-[11px] text-amber-200">{orbitNote}</p>}
-          {(busy || status) && (
+          {(busy || (rangeActive && status)) && (
             <p className="flex items-start gap-2 text-[11px] text-amber-200">
               {busy && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}
               <span>{status}</span>
             </p>
           )}
-          {paths.length > 0 && (
-            <p className="text-[11px] leading-relaxed text-gray-300">
-              Paths in this range: {paths.join(', ')}
-            </p>
+          {!rangeActive && status && status !== 'Loading footprints' && (
+            <p className="text-[11px] text-amber-200">{status}</p>
           )}
-          <section className="rounded bg-gray-900/80 px-3 py-2 ring-1 ring-white/10">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Selected box</h3>
-            {!selected && <p className="mt-1 text-[12px] text-gray-500">Click a footprint on the map.</p>}
-            {selected && (
-              <div className="mt-1 space-y-1 text-[12px] text-gray-200">
-                <p>
-                  {sat.family === 'landsat' ? `Path/row ${selected.label}` : `Tile ${selected.label}`}
-                </p>
-                <p className="text-gray-400">
-                  {selected.lat.toFixed(3)}°, {selected.lon.toFixed(3)}°
-                </p>
-                <p className="text-cyan-100">{nextText}</p>
-              </div>
-            )}
-          </section>
+          {!rangeActive && status === 'Loading footprints' && (
+            <p className="text-[11px] text-amber-200">{status}</p>
+          )}
+          {paths.length > 0 && (
+            <p className="text-[11px] leading-relaxed text-gray-300">Paths in this range: {paths.join(', ')}</p>
+          )}
         </div>
       </aside>
       <div className="relative min-h-0 flex-1">
@@ -290,6 +360,40 @@ export default function ImageryView() {
           selectedId={selectedId}
           onSelect={setSelectedId}
         />
+        {selected && (
+          <div className="absolute right-3 top-3 z-[800] w-[320px] max-w-[calc(100%-1.5rem)] rounded-lg border border-white/15 bg-gray-950/95 p-3 shadow-xl">
+            <div className="mb-2 flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-cyan-400">Imaging window</p>
+                <p className="text-sm text-gray-100">
+                  {group.family === 'landsat' ? `Path/row ${selected.label}` : `Tile ${selected.label}`}
+                </p>
+                <p className="text-[11px] text-gray-400">
+                  {selected.lat.toFixed(3)}°, {selected.lon.toFixed(3)}°
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                className="rounded p-1 text-gray-400 hover:bg-white/10 hover:text-white"
+                aria-label="Close imaging window"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-2 text-[11px] text-gray-500">
+              From 10 days before today through 20 days ahead. White times are past. Yellow times are still ahead.
+            </p>
+            {eventNote && <p className="text-[12px] text-amber-100">{eventNote}</p>}
+            <ul className="max-h-[50vh] space-y-1 overflow-y-auto">
+              {events.map((event) => (
+                <li key={`${event.sat}-${event.ms}`} className={`text-[12px] ${event.past ? 'text-white' : 'text-yellow-300'}`}>
+                  {event.sat} · {whenLabel(event.ms)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     </div>
   );

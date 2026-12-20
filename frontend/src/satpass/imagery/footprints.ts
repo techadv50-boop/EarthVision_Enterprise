@@ -38,6 +38,24 @@ export const IMAGERY_SATS: ImagerySat[] = [
   { id: 'S2C', name: 'Sentinel-2C', norad: 60989, family: 'sentinel2' },
 ];
 
+export interface ImageryGroup {
+  id: string;
+  name: string;
+  family: 'landsat' | 'sentinel2';
+  sats: ImagerySat[];
+}
+
+/** Dropdown choices: each series is shown together. */
+export const IMAGERY_GROUPS: ImageryGroup[] = [
+  { id: 'landsat', name: 'Landsat 8, 9', family: 'landsat', sats: IMAGERY_SATS.filter((sat) => sat.family === 'landsat') },
+  {
+    id: 'sentinel2',
+    name: 'Sentinel-2A, 2B, 2C',
+    family: 'sentinel2',
+    sats: IMAGERY_SATS.filter((sat) => sat.family === 'sentinel2'),
+  },
+];
+
 /** 28 Oct 2026 is cycle day 1 for both Landsat 8 and Landsat 9. */
 const LANDSAT_ANCHOR_MS = Date.UTC(2026, 9, 28);
 
