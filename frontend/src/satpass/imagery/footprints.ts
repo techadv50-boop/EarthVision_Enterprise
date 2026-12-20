@@ -36,9 +36,12 @@ export interface ImagerySat {
   family: 'landsat' | 'sentinel1' | 'sentinel2';
   /** Landsat 9 flies the same path eight days after Landsat 8. */
   landsat9?: boolean;
+  /** False when the satellite no longer acquires images. */
+  imaging?: boolean;
 }
 
 export const IMAGERY_SATS: ImagerySat[] = [
+  { id: 'L7', name: 'Landsat 7', norad: 25682, family: 'landsat', imaging: false },
   { id: 'L8', name: 'Landsat 8', norad: 39084, family: 'landsat' },
   { id: 'L9', name: 'Landsat 9', norad: 49260, family: 'landsat', landsat9: true },
   { id: 'S2A', name: 'Sentinel-2A', norad: 40697, family: 'sentinel2' },
@@ -57,7 +60,7 @@ export interface ImageryGroup {
 
 /** Dropdown choices: each series is shown together. */
 export const IMAGERY_GROUPS: ImageryGroup[] = [
-  { id: 'landsat', name: 'Landsat 8, 9', family: 'landsat', sats: IMAGERY_SATS.filter((sat) => sat.family === 'landsat') },
+  { id: 'landsat', name: 'Landsat 7, 8, 9', family: 'landsat', sats: IMAGERY_SATS.filter((sat) => sat.family === 'landsat') },
   {
     id: 'sentinel2',
     name: 'Sentinel-2A, 2B, 2C',

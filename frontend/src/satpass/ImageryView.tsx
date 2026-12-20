@@ -142,8 +142,9 @@ export default function ImageryView() {
     setTles({});
     setOrbitNote('');
     if (group.family === 'sentinel1') return;
+    const orbitSats = group.sats.filter((sat) => sat.imaging !== false);
     Promise.all(
-      group.sats.map((sat) =>
+      orbitSats.map((sat) =>
         satelliteApi.fetch(String(sat.norad)).then(({ data }) => {
           const hit = data.find((row) => row.line1 && row.line2) ?? data[0];
           return hit?.line1 && hit?.line2 ? ([sat.id, { line1: hit.line1, line2: hit.line2 }] as const) : null;
@@ -157,7 +158,7 @@ export default function ImageryView() {
           if (row) next[row[0]] = row[1];
         }
         setTles(next);
-        if (Object.keys(next).length < group.sats.length) setOrbitNote('No current orbit for one or more satellites in this series.');
+        if (Object.keys(next).length < orbitSats.length) setOrbitNote('No current orbit for one or more satellites in this series.');
       })
       .catch(() => {
         if (!cancelled) setOrbitNote('Could not load the orbit for this satellite series.');
@@ -206,7 +207,9 @@ export default function ImageryView() {
           const cycle = landsatCycleDay(utcDayMs(day));
           for (const item of footprints) {
             if (!item.imaged || item.day8 == null) continue;
-            const flown = group.sats.some((sat) => cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)));
+            const flown = group.sats.some(
+              (sat) => sat.imaging !== false && cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)),
+            );
             if (flown) addDate(dates, item.id, day);
           }
         }
@@ -307,6 +310,7 @@ export default function ImageryView() {
       for (const day of eachUtcDay(plusDays(today, -10), plusDays(today, 20))) {
         const cycle = landsatCycleDay(utcDayMs(day));
         for (const sat of group.sats) {
+          if (sat.imaging === false) continue;
           if (cycle !== landsatPathDay(selected.day8, Boolean(sat.landsat9))) continue;
           const tle = tles[sat.id];
           if (!tle) continue;
@@ -324,7 +328,7 @@ export default function ImageryView() {
         }
       }
       setEvents(found.sort((a, b) => a.ms - b.ms));
-      const orbitsReady = group.sats.every((sat) => tles[sat.id]);
+      const orbitsReady = group.sats.filter((sat) => sat.imaging !== false).every((sat) => tles[sat.id]);
       setEventNote(
         found.length ? '' : orbitsReady ? 'No imaging pass over this box in this 30-day window.' : 'The orbit is still loading.',
       );
@@ -382,10 +386,11 @@ export default function ImageryView() {
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
-              Landsat 8 and Landsat 9 share the USGS WRS-2 scene grid. Sentinel-2A, Sentinel-2B and Sentinel-2C share the
-              Sentinel-2 tile grid. Sentinel-1C and Sentinel-1D use the Copernicus planned acquisition segments. Soft blue
-              outlines mark the areas the sensor images. Areas that are not imaged have no boxes, so the basemap stays
-              visible.
+              Landsat 7, Landsat 8 and Landsat 9 share the USGS WRS-2 scene grid. Landsat 7 stopped imaging on 19 January
+              2024 and was decommissioned on 4 June 2025, so the current imaging times are for Landsat 8 and Landsat 9.
+              Sentinel-2A, Sentinel-2B and Sentinel-2C share the Sentinel-2 tile grid. Sentinel-1C and Sentinel-1D use the
+              Copernicus planned acquisition segments. Soft blue outlines mark the areas the sensor images. Areas that are
+              not imaged have no boxes, so the basemap stays visible.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
@@ -520,6 +525,7 @@ export default function ImageryView() {
             </div>
             <p className="mb-2 text-[11px] text-gray-500">
               From 10 days before today through 20 days ahead. White times are past. Yellow times are still ahead.
+              {group.family === 'landsat' ? ' Landsat 7 no longer acquires images.' : ''}
             </p>
             {eventNote && <p className="text-[12px] text-amber-100">{eventNote}</p>}
             <ul className="max-h-[50vh] space-y-1 overflow-y-auto">
