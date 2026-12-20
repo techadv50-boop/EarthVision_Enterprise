@@ -2,10 +2,11 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { addBaseMap, createSatPassMap } from './baseMap';
-import type { Footprint } from './imagery/footprints';
+import type { CoveragePoly, Footprint } from './imagery/footprints';
 
 interface Props {
   footprints: Footprint[];
+  coverage: CoveragePoly[];
   highlighted: Set<string>;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -41,20 +42,42 @@ function footprintAt(items: Footprint[], lon: number, lat: number): Footprint | 
     if (lat < item.south || lat > item.north) continue;
     const crossesDate = item.east - item.west > 180;
     if (!crossesDate && (lon < item.west || lon > item.east)) continue;
-    if (pieces(item.ring).some((part) => ringContains(part, lon, lat))) return item;
+    if (item.rings.some((ring) => pieces(ring).some((part) => ringContains(part, lon, lat)))) return item;
   }
   return null;
 }
 
-export default function ImageryMap({ footprints, highlighted, selectedId, onSelect }: Props) {
+function coverageContains(coverage: CoveragePoly[], lon: number, lat: number): boolean {
+  for (const poly of coverage) {
+    if (lat < poly.south || lat > poly.north || lon < poly.west || lon > poly.east) continue;
+    const outer = pieces(poly.ring).some((part) => ringContains(part, lon, lat));
+    if (!outer) continue;
+    const hole = poly.holes.some((ring) => pieces(ring).some((part) => ringContains(part, lon, lat)));
+    if (!hole) return true;
+  }
+  return false;
+}
+
+function traceRing(ctx: CanvasRenderingContext2D, map: L.Map, ring: number[]) {
+  for (const part of pieces(ring)) {
+    part.forEach(([lon, lat], index) => {
+      const point = map.latLngToContainerPoint([lat, lon]);
+      if (index === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    });
+    ctx.closePath();
+  }
+}
+
+export default function ImageryMap({ footprints, coverage, highlighted, selectedId, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoverRef = useRef<HTMLDivElement | null>(null);
   const selectRef = useRef(onSelect);
   selectRef.current = onSelect;
-  const dataRef = useRef({ footprints, highlighted, selectedId });
-  dataRef.current = { footprints, highlighted, selectedId };
+  const dataRef = useRef({ footprints, coverage, highlighted, selectedId });
+  dataRef.current = { footprints, coverage, highlighted, selectedId };
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -85,7 +108,9 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
         hover.style.display = 'none';
         return;
       }
-      hover.textContent = hit.imaged ? hit.label : `${hit.label} · camera off over ocean`;
+      const swath = dataRef.current.coverage;
+      const cameraOn = swath.length ? coverageContains(swath, ev.latlng.lng, ev.latlng.lat) : hit.imaged;
+      hover.textContent = cameraOn ? hit.label : `${hit.label} · camera off`;
       hover.style.display = 'block';
       const point = map.latLngToContainerPoint(ev.latlng);
       hover.style.left = `${point.x + 12}px`;
@@ -119,7 +144,7 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
   useEffect(() => {
     const map = mapRef.current;
     if (map) draw(map);
-  }, [footprints, highlighted, selectedId]);
+  }, [footprints, coverage, highlighted, selectedId]);
 
   function draw(map: L.Map) {
     const canvas = canvasRef.current;
@@ -138,25 +163,23 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.x, size.y);
 
-    const { footprints: items, highlighted: hot, selectedId: selected } = dataRef.current;
+    const { footprints: items, coverage: swath, highlighted: hot, selectedId: selected } = dataRef.current;
     const bounds = map.getBounds().pad(0.25);
     const zoom = map.getZoom();
     const showLabel = zoom >= 7;
+    const swathMode = swath.length > 0;
     for (const item of items) {
       if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
       if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
       const on = hot.has(item.id);
       const chosen = item.id === selected;
       ctx.beginPath();
-      for (const part of pieces(item.ring)) {
-        part.forEach(([lon, lat], index) => {
-          const point = map.latLngToContainerPoint([lat, lon]);
-          if (index === 0) ctx.moveTo(point.x, point.y);
-          else ctx.lineTo(point.x, point.y);
-        });
-        ctx.closePath();
-      }
-      if (chosen) {
+      for (const ring of item.rings) traceRing(ctx, map, ring);
+      if (swathMode) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.strokeStyle = item.imaged ? '#ef4444' : '#000000';
+        ctx.lineWidth = 0.8;
+      } else if (chosen) {
         ctx.fillStyle = 'rgba(34, 211, 238, 0.4)';
         ctx.strokeStyle = '#22d3ee';
         ctx.lineWidth = 2.4;
@@ -175,13 +198,48 @@ export default function ImageryMap({ footprints, highlighted, selectedId, onSele
       }
       ctx.fill();
       ctx.stroke();
-      if (item.imaged && (chosen || showLabel)) {
-        const point = map.latLngToContainerPoint([item.lat, item.lon]);
-        ctx.fillStyle = chosen ? '#ecfeff' : on ? '#fde68a' : '#fee2e2';
-        ctx.font = '600 10px Inter, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(item.label, point.x, point.y);
+    }
+    if (swathMode) {
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.5)';
+      for (const poly of swath) {
+        if (poly.north < bounds.getSouth() || poly.south > bounds.getNorth()) continue;
+        if (poly.east < bounds.getWest() || poly.west > bounds.getEast()) continue;
+        ctx.beginPath();
+        traceRing(ctx, map, poly.ring);
+        for (const hole of poly.holes) traceRing(ctx, map, hole);
+        ctx.fill('evenodd');
       }
+      for (const item of items) {
+        if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
+        if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
+        const on = hot.has(item.id);
+        const chosen = item.id === selected;
+        ctx.beginPath();
+        for (const ring of item.rings) traceRing(ctx, map, ring);
+        if (chosen) {
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2.4;
+        } else if (on) {
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.8;
+        } else {
+          ctx.strokeStyle = item.imaged ? 'rgba(254, 202, 202, 0.9)' : 'rgba(0, 0, 0, 0.85)';
+          ctx.lineWidth = 0.8;
+        }
+        ctx.stroke();
+      }
+    }
+    for (const item of items) {
+      if (!item.imaged || item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
+      if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
+      const on = hot.has(item.id);
+      const chosen = item.id === selected;
+      if (!(chosen || showLabel)) continue;
+      const point = map.latLngToContainerPoint([item.lat, item.lon]);
+      ctx.fillStyle = chosen ? '#ecfeff' : on ? '#fde68a' : '#fee2e2';
+      ctx.font = '600 10px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(item.label, point.x, point.y);
     }
   }
 

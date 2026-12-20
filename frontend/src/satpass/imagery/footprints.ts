@@ -5,8 +5,8 @@ export interface Footprint {
   label: string;
   lon: number;
   lat: number;
-  /** Flat lon, lat pairs. */
-  ring: number[];
+  /** One or more rings. Each ring is flat lon, lat pairs. A dateline scene has two rings. */
+  rings: number[][];
   west: number;
   east: number;
   south: number;
@@ -74,27 +74,29 @@ export function eachUtcDay(start: string, end: string): string[] {
   return out;
 }
 
-function boundsOf(ring: number[]): Pick<Footprint, 'west' | 'east' | 'south' | 'north'> {
+function boundsOf(rings: number[][]): Pick<Footprint, 'west' | 'east' | 'south' | 'north'> {
   let west = 180;
   let east = -180;
   let south = 90;
   let north = -90;
   let crosses = false;
-  for (let i = 0; i + 1 < ring.length; i += 2) {
-    const lon = ring[i];
-    const lat = ring[i + 1];
-    if (i >= 2 && Math.abs(lon - ring[i - 2]) > 180) crosses = true;
-    if (lon < west) west = lon;
-    if (lon > east) east = lon;
-    if (lat < south) south = lat;
-    if (lat > north) north = lat;
+  for (const ring of rings) {
+    for (let i = 0; i + 1 < ring.length; i += 2) {
+      const lon = ring[i];
+      const lat = ring[i + 1];
+      if (i >= 2 && Math.abs(lon - ring[i - 2]) > 180) crosses = true;
+      if (lon < west) west = lon;
+      if (lon > east) east = lon;
+      if (lat < south) south = lat;
+      if (lat > north) north = lat;
+    }
   }
-  if (crosses) return { west: -180, east: 180, south, north };
+  if (crosses || east - west > 180) return { west: -180, east: 180, south, north };
   return { west, east, south, north };
 }
 
-function landsatFromRow(row: [number, number, number, number, number, number, number[]]): Footprint {
-  const [path, wrsRow, day8, land, lon, lat, ring] = row;
+function landsatFromRow(row: [number, number, number, number, number, number, number[][]]): Footprint {
+  const [path, wrsRow, day8, land, lon, lat, rings] = row;
   const pp = String(path).padStart(3, '0');
   const rr = String(wrsRow).padStart(3, '0');
   return {
@@ -106,25 +108,37 @@ function landsatFromRow(row: [number, number, number, number, number, number, nu
     imaged: land === 1,
     lon,
     lat,
-    ring,
-    ...boundsOf(ring),
+    rings,
+    ...boundsOf(rings),
   };
 }
 
 function sentinelFromRow(row: [string, number, number, number, number[]]): Footprint {
   const [tile, cover, lon, lat, ring] = row;
-  return { id: `S-${tile}`, label: tile, imaged: cover === 1, lon, lat, ring, ...boundsOf(ring) };
+  const rings = [ring];
+  return { id: `S-${tile}`, label: tile, imaged: cover === 1, lon, lat, rings, ...boundsOf(rings) };
+}
+
+/** Planned Sentinel-2 camera-on swath, from the Copernicus nominal datatake polygons. */
+export interface CoveragePoly {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+  ring: number[];
+  holes: number[][];
 }
 
 let landsatCache: Promise<Footprint[]> | null = null;
 let sentinelCache: Promise<Footprint[]> | null = null;
+let coverageCache: Promise<CoveragePoly[]> | null = null;
 
 export function loadLandsatFootprints(): Promise<Footprint[]> {
   if (!landsatCache) {
-    landsatCache = fetch('/imagery/landsat-wrs2.json?v=ocean-20261219', { cache: 'no-cache' })
+    landsatCache = fetch('/imagery/landsat-wrs2.json?v=exact-20261220', { cache: 'no-cache' })
       .then((resp) => {
         if (!resp.ok) throw new Error('Could not load the Landsat footprint grid.');
-        return resp.json() as Promise<{ scenes: [number, number, number, number, number, number, number[]][] }>;
+        return resp.json() as Promise<{ scenes: [number, number, number, number, number, number, number[][]][] }>;
       })
       .then((data) => data.scenes.map(landsatFromRow));
   }
@@ -133,7 +147,7 @@ export function loadLandsatFootprints(): Promise<Footprint[]> {
 
 export function loadSentinelFootprints(): Promise<Footprint[]> {
   if (!sentinelCache) {
-    sentinelCache = fetch('/imagery/sentinel2-tiles.json?v=ocean-20261219', { cache: 'no-cache' })
+    sentinelCache = fetch('/imagery/sentinel2-tiles.json?v=exact-20261220', { cache: 'no-cache' })
       .then((resp) => {
         if (!resp.ok) throw new Error('Could not load the Sentinel-2 tile grid.');
         return resp.json() as Promise<{ tiles: [string, number, number, number, number[]][] }>;
@@ -141,6 +155,27 @@ export function loadSentinelFootprints(): Promise<Footprint[]> {
       .then((data) => data.tiles.map(sentinelFromRow));
   }
   return sentinelCache;
+}
+
+export function loadSentinelCoverage(): Promise<CoveragePoly[]> {
+  if (!coverageCache) {
+    coverageCache = fetch('/imagery/sentinel2-coverage.json?v=exact-20261220', { cache: 'no-cache' })
+      .then((resp) => {
+        if (!resp.ok) throw new Error('Could not load the Sentinel-2 camera coverage.');
+        return resp.json() as Promise<{ polygons: { b: number[]; r: number[]; h: number[][] }[] }>;
+      })
+      .then((data) =>
+        data.polygons.map((poly) => ({
+          west: poly.b[0],
+          south: poly.b[1],
+          east: poly.b[2],
+          north: poly.b[3],
+          ring: poly.r,
+          holes: poly.h ?? [],
+        })),
+      );
+  }
+  return coverageCache;
 }
 
 /** Next UTC dates, from `fromMs`, on which this Landsat path is flown. */

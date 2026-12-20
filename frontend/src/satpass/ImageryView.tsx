@@ -8,10 +8,12 @@ import {
   landsatCycleDay,
   landsatPathDay,
   loadLandsatFootprints,
+  loadSentinelCoverage,
   loadSentinelFootprints,
   nextLandsatDays,
   utcDayMs,
   utcDayStamp,
+  type CoveragePoly,
   type Footprint,
 } from './imagery/footprints';
 import { closestPassMs, footprintsImagedBetween, nextPassOver } from './imagery/schedule';
@@ -44,6 +46,7 @@ export default function ImageryView() {
   const [start, setStart] = useState(todayUtc);
   const [end, setEnd] = useState(() => plusDays(todayUtc(), 0));
   const [footprints, setFootprints] = useState<Footprint[]>([]);
+  const [coverage, setCoverage] = useState<CoveragePoly[]>([]);
   const [highlighted, setHighlighted] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tle, setTle] = useState<{ line1: string; line2: string } | null>(null);
@@ -61,12 +64,17 @@ export default function ImageryView() {
     let cancelled = false;
     setSelectedId(null);
     setHighlighted(new Set());
+    setCoverage([]);
     setStatus('Loading footprints');
-    const load = sat.family === 'landsat' ? loadLandsatFootprints() : loadSentinelFootprints();
+    const load =
+      sat.family === 'landsat'
+        ? loadLandsatFootprints().then((items) => ({ items, swath: [] as CoveragePoly[] }))
+        : Promise.all([loadSentinelFootprints(), loadSentinelCoverage()]).then(([items, swath]) => ({ items, swath }));
     load
-      .then((items) => {
+      .then(({ items, swath }) => {
         if (!cancelled) {
           setFootprints(items);
+          setCoverage(swath);
           setStatus('');
         }
       })
@@ -200,9 +208,10 @@ export default function ImageryView() {
           <section>
             <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-cyan-400">Imagery orbits</h2>
             <p className="text-[11px] leading-relaxed text-gray-400">
-              Landsat 8 and Landsat 9 follow the fixed WRS-2 path and row grid. Sentinel-2A, Sentinel-2B and Sentinel-2C
-              follow the fixed Sentinel-2 tile grid. Red boxes are where the sensor stays on, including ocean tiles it
-              images. Black boxes are where it cannot take imagery.
+              Landsat 8 and Landsat 9 use the USGS WRS-2 scene boundaries. A red scene is one the Long Term Acquisition
+              Plan schedules, and the scene edge is where that camera opens and closes. Sentinel-2A, Sentinel-2B and
+              Sentinel-2C use the fixed tile grid. The red area is the Copernicus nominal swath, from the planned
+              camera-on start to the camera-off end. Black is outside that swath.
             </p>
           </section>
           <label className="block text-[11px] text-gray-400">
@@ -240,8 +249,8 @@ export default function ImageryView() {
             </label>
           </div>
           <p className="text-[11px] text-gray-500">
-            Red boxes are where the sensor stays on. Black boxes are where it cannot take imagery. A yellow outline marks the
-            path, row, or tile imaged in this date range. Click a box to see when it is imaged next. Times are Pakistan time.
+            Red is where the camera is open. Black is where it stays closed. A yellow outline marks the path, row, or tile
+            imaged in this date range. Click a box to see when it is imaged next. Times are Pakistan time.
           </p>
           {tleDate && <p className="text-[11px] text-cyan-200">TLE date {tleDate}</p>}
           {orbitNote && <p className="text-[11px] text-amber-200">{orbitNote}</p>}
@@ -274,7 +283,13 @@ export default function ImageryView() {
         </div>
       </aside>
       <div className="relative min-h-0 flex-1">
-        <ImageryMap footprints={footprints} highlighted={highlighted} selectedId={selectedId} onSelect={setSelectedId} />
+        <ImageryMap
+          footprints={footprints}
+          coverage={coverage}
+          highlighted={highlighted}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+        />
       </div>
     </div>
   );
