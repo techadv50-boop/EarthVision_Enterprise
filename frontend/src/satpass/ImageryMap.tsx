@@ -249,35 +249,55 @@ export default function ImageryMap({ footprints, coverage, highlighted, selected
     const bounds = map.getBounds().pad(0.25);
     const zoom = map.getZoom();
     const showLabel = zoom >= 7;
-    for (const item of items) {
-      if (!item.imaged) continue;
-      if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
-      if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
-      const on = hot.has(item.id);
-      const chosen = item.id === selected;
+    const visible = (item: Footprint) => {
+      if (!item.imaged) return false;
+      if (item.north < bounds.getSouth() || item.south > bounds.getNorth()) return false;
+      if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) return false;
+      return true;
+    };
+    const trace = (item: Footprint) => {
       ctx.beginPath();
       for (const ring of item.rings) traceRing(ctx, map, ring);
-      if (chosen) {
-        ctx.strokeStyle = '#22d3ee';
-        ctx.lineWidth = 2.2;
-      } else if (on) {
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1.8;
-      } else {
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 1;
-      }
+    };
+
+    ctx.lineJoin = 'round';
+    for (const item of items) {
+      if (!visible(item) || hot.has(item.id) || item.id === selected) continue;
+      trace(item);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.78)';
+      ctx.lineWidth = 1.05;
       ctx.stroke();
     }
     for (const item of items) {
-      if (!item.imaged || item.north < bounds.getSouth() || item.south > bounds.getNorth()) continue;
-      if (item.east - item.west <= 180 && (item.east < bounds.getWest() || item.west > bounds.getEast())) continue;
+      if (!visible(item) || !hot.has(item.id) || item.id === selected) continue;
+      trace(item);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.42)';
+      ctx.lineWidth = 8;
+      ctx.stroke();
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+    }
+    for (const item of items) {
+      if (!visible(item) || item.id !== selected) continue;
+      trace(item);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.4)';
+      ctx.lineWidth = 7;
+      ctx.stroke();
+      ctx.strokeStyle = '#67e8f9';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+    }
+    for (const item of items) {
+      if (!visible(item)) continue;
       const on = hot.has(item.id);
       const chosen = item.id === selected;
       if (!(chosen || showLabel)) continue;
       const point = map.latLngToContainerPoint([item.lat, item.lon]);
-      ctx.fillStyle = chosen ? '#ecfeff' : on ? '#fde68a' : '#fee2e2';
-      ctx.font = '600 10px Inter, sans-serif';
+      ctx.fillStyle = chosen ? '#ecfeff' : on ? '#fef08a' : '#e0f2fe';
+      ctx.font = on || chosen ? '700 11px Inter, sans-serif' : '600 10px Inter, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(item.label, point.x, point.y);
     }
