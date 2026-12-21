@@ -49,6 +49,14 @@ def git_ok(*args: str) -> bool:
 def resolve_base() -> str:
     """Resolve comparison base or raise SystemExit(2) fail-closed."""
     base = (os.environ.get("BASE_SHA") or os.environ.get("GITHUB_BASE_SHA") or "").strip()
+    # New-branch pushes set github.event.before to all zeros — treat as unset.
+    if base and set(base) == {"0"}:
+        print(
+            "CORE PROTECTION: BASE_SHA is all zeros (new branch push); "
+            "falling back to merge-base",
+            file=sys.stderr,
+        )
+        base = ""
     if base:
         if not git_ok("rev-parse", "--verify", f"{base}^{{commit}}"):
             print(
@@ -59,12 +67,18 @@ def resolve_base() -> str:
         return run_git("rev-parse", f"{base}^{{commit}}")
 
     # Prefer explicit merge-base with locked production baseline branch.
-    try:
-        mb = run_git("merge-base", "HEAD", "origin/cursor/scene-download-eye-5d6d")
-        if mb:
-            return mb
-    except subprocess.CalledProcessError:
-        pass
+    for ref in (
+        "origin/cursor/scene-download-eye-5d6d",
+        "origin/cursor/sateye-host-libs-upload-fix-5d6d",
+        "origin/main",
+        "origin/master",
+    ):
+        try:
+            mb = run_git("merge-base", "HEAD", ref)
+            if mb:
+                return mb
+        except subprocess.CalledProcessError:
+            continue
 
     print(
         "CORE PROTECTION FAILED: cannot resolve comparison base "
