@@ -6,14 +6,16 @@
  */
 
 export const PLUGIN_HOST_SDK_PROTOCOL = 1 as const;
-/** 1.5: renderComposite + renderIndex for optical FCC / spectral indices. */
-export const PLUGIN_HOST_SDK_VERSION = '1.5.0';
+/** 1.6: AOI draw/geometry + KML/KMZ import + shape/object search. */
+export const PLUGIN_HOST_SDK_VERSION = '1.6.0';
 
 export type HostSdkMethod =
   | 'host.meta'
   | 'host.getSynthetic'
   | 'host.resize'
   | 'host.getAoiBounds'
+  | 'host.getAoiGeometry'
+  | 'host.requestAoiDraw'
   | 'host.setAnalysisResult'
   | 'host.getAnalysisResult'
   | 'host.getCapabilities'
@@ -21,6 +23,8 @@ export type HostSdkMethod =
   | 'host.renderTrueColor'
   | 'host.renderComposite'
   | 'host.renderIndex'
+  | 'host.importVector'
+  | 'host.runShapeSearch'
   | 'host.clearMapLayer'
   | 'host.exportGeotiff'
   | 'host.exportMapJpeg';
@@ -30,6 +34,8 @@ const ALLOWED_METHODS = new Set<string>([
   'host.getSynthetic',
   'host.resize',
   'host.getAoiBounds',
+  'host.getAoiGeometry',
+  'host.requestAoiDraw',
   'host.setAnalysisResult',
   'host.getAnalysisResult',
   'host.getCapabilities',
@@ -37,6 +43,8 @@ const ALLOWED_METHODS = new Set<string>([
   'host.renderTrueColor',
   'host.renderComposite',
   'host.renderIndex',
+  'host.importVector',
+  'host.runShapeSearch',
   'host.clearMapLayer',
   'host.exportGeotiff',
   'host.exportMapJpeg',

@@ -15,8 +15,8 @@ _LOCK = threading.RLock()
 _CACHE: dict[str, Any] = {"mtime": None, "data": None}
 
 # Host SDK semver declared for pack compatibility checks
-# 1.3 map presentation · 1.4 frozen geospatial capability profile
-HOST_SDK_VERSION = "1.5.0"
+# 1.3 map presentation · 1.4 geo profile · 1.5 composites/indices · 1.6 shape search
+HOST_SDK_VERSION = "1.6.0"
 
 # Re-export for callers that imported pins_path/repo_root from here
 __all__ = [

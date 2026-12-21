@@ -68,6 +68,26 @@ export type ExportGeotiffParams = {
   title?: string;
 };
 
+export type RequestAoiDrawParams = {
+  mode?: 'rect' | 'poly';
+};
+
+export type ImportVectorParams = {
+  filename?: string;
+  content_base64?: string;
+  format?: string;
+};
+
+export type RunShapeSearchParams = {
+  plugin_id?: string;
+  confidence_min?: number;
+  max_results?: number;
+  template_geojson?: GeoJSON.FeatureCollection | null;
+  template_base64?: string;
+  template_format?: string;
+  template_filename?: string;
+};
+
 export type PluginImageryHandlers = {
   renderTrueColor: () => Promise<Record<string, unknown>>;
   /** Permanent optical RGB composites (FCC IR/agri/urban, SWIR, …). */
@@ -80,6 +100,14 @@ export type PluginImageryHandlers = {
   clearTrueColor?: () => Promise<void> | void;
   /** Permanent Host SDK clear — any presented layer by id / label. */
   clearMapLayer?: (params?: ClearMapLayerParams) => Promise<void> | void;
+  /** Prompt Host map tool for Rect/Poly AOI (plugins never touch Leaflet). */
+  requestAoiDraw?: (params?: RequestAoiDrawParams) => Promise<Record<string, unknown>>;
+  /** Full AOI Feature + bbox (not just west/south/east/north). */
+  getAoiGeometry?: () => Promise<Record<string, unknown>>;
+  /** Parse KML/KMZ/GeoJSON via Host backend. */
+  importVector?: (params?: ImportVectorParams) => Promise<Record<string, unknown>>;
+  /** Shape match (with template) or generic non-water object search. */
+  runShapeSearch?: (params?: RunShapeSearchParams) => Promise<Record<string, unknown>>;
 };
 
 /** Workspace tool-row status (selected / processing / applied / failed). */

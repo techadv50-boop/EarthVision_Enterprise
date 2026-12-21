@@ -187,6 +187,68 @@ ${pluginJs}
           );
           return;
         }
+        if (msg.method === 'host.getAoiGeometry') {
+          void (async () => {
+            try {
+              if (!permissionsRef.current.includes('host.sdk.read_aoi')) {
+                throw new HostSdkValidationError(
+                  'permission denied for host.getAoiGeometry: requires host.sdk.read_aoi',
+                );
+              }
+              const handlers = hostRef.current.getImageryHandlers();
+              if (!handlers?.getAoiGeometry) {
+                throw new Error('Host AOI geometry handler not registered');
+              }
+              const result = await handlers.getAoiGeometry();
+              frame.contentWindow?.postMessage(replyOk(result), '*');
+            } catch (err: unknown) {
+              const reply: HostToPluginMessage = {
+                v: 1,
+                type: 'error',
+                id: msg.id,
+                plugin_id: pluginId,
+                ok: false,
+                error: err instanceof Error ? err.message : 'get AOI geometry failed',
+                code: 'aoi_error',
+              };
+              frame.contentWindow?.postMessage(reply, '*');
+            }
+          })();
+          return;
+        }
+        if (msg.method === 'host.requestAoiDraw') {
+          void (async () => {
+            try {
+              if (!permissionsRef.current.includes('host.sdk.request_aoi')) {
+                throw new HostSdkValidationError(
+                  'permission denied for host.requestAoiDraw: requires host.sdk.request_aoi',
+                );
+              }
+              const handlers = hostRef.current.getImageryHandlers();
+              if (!handlers?.requestAoiDraw) {
+                throw new Error('Host AOI draw handler not registered');
+              }
+              const mode =
+                msg.params.mode === 'poly' || msg.params.mode === 'rect'
+                  ? msg.params.mode
+                  : 'rect';
+              const result = await handlers.requestAoiDraw({ mode });
+              frame.contentWindow?.postMessage(replyOk(result), '*');
+            } catch (err: unknown) {
+              const reply: HostToPluginMessage = {
+                v: 1,
+                type: 'error',
+                id: msg.id,
+                plugin_id: pluginId,
+                ok: false,
+                error: err instanceof Error ? err.message : 'request AOI draw failed',
+                code: 'aoi_error',
+              };
+              frame.contentWindow?.postMessage(reply, '*');
+            }
+          })();
+          return;
+        }
         if (msg.method === 'host.setAnalysisResult') {
           const payload = msg.params.result;
           if (!payload || typeof payload !== 'object') {
@@ -228,6 +290,8 @@ ${pluginJs}
           'host.renderTrueColor': 'host.sdk.render_true_color',
           'host.renderComposite': 'host.sdk.render_composite',
           'host.renderIndex': 'host.sdk.render_index',
+          'host.importVector': 'host.sdk.import_vector',
+          'host.runShapeSearch': 'host.sdk.run_shape_search',
           'host.clearMapLayer': 'host.sdk.clear_map_layer',
           'host.exportGeotiff': 'host.sdk.export_geotiff',
           'host.exportMapJpeg': 'host.sdk.export_map_jpeg',
@@ -300,6 +364,8 @@ ${pluginJs}
           msg.method === 'host.renderTrueColor' ||
           msg.method === 'host.renderComposite' ||
           msg.method === 'host.renderIndex' ||
+          msg.method === 'host.importVector' ||
+          msg.method === 'host.runShapeSearch' ||
           msg.method === 'host.exportGeotiff' ||
           msg.method === 'host.exportMapJpeg'
         ) {
@@ -357,6 +423,58 @@ ${pluginJs}
                   plugin_id: msg.plugin_id,
                 });
                 markApplied(result, 'Index applied on map');
+              } else if (msg.method === 'host.importVector') {
+                if (!handlers.importVector) {
+                  throw new Error('Host vector import handler not registered');
+                }
+                markProcessing('Importing vector…');
+                result = await handlers.importVector({
+                  filename:
+                    typeof msg.params.filename === 'string'
+                      ? msg.params.filename
+                      : undefined,
+                  content_base64:
+                    typeof msg.params.content_base64 === 'string'
+                      ? msg.params.content_base64
+                      : undefined,
+                  format:
+                    typeof msg.params.format === 'string' ? msg.params.format : undefined,
+                });
+                markApplied(result, 'Vector imported');
+              } else if (msg.method === 'host.runShapeSearch') {
+                if (!handlers.runShapeSearch) {
+                  throw new Error('Host shape search handler not registered');
+                }
+                markProcessing('Searching AOI for shapes / objects…');
+                result = await handlers.runShapeSearch({
+                  plugin_id: msg.plugin_id,
+                  confidence_min:
+                    typeof msg.params.confidence_min === 'number'
+                      ? msg.params.confidence_min
+                      : undefined,
+                  max_results:
+                    typeof msg.params.max_results === 'number'
+                      ? msg.params.max_results
+                      : undefined,
+                  template_geojson:
+                    msg.params.template_geojson &&
+                    typeof msg.params.template_geojson === 'object'
+                      ? (msg.params.template_geojson as GeoJSON.FeatureCollection)
+                      : null,
+                  template_base64:
+                    typeof msg.params.template_base64 === 'string'
+                      ? msg.params.template_base64
+                      : undefined,
+                  template_format:
+                    typeof msg.params.template_format === 'string'
+                      ? msg.params.template_format
+                      : undefined,
+                  template_filename:
+                    typeof msg.params.template_filename === 'string'
+                      ? msg.params.template_filename
+                      : undefined,
+                });
+                markApplied(result, 'Shape search applied on map');
               } else if (msg.method === 'host.exportGeotiff') {
                 result = await handlers.exportGeotiff({
                   layer_id:
@@ -386,7 +504,9 @@ ${pluginJs}
               if (
                 msg.method === 'host.renderTrueColor' ||
                 msg.method === 'host.renderComposite' ||
-                msg.method === 'host.renderIndex'
+                msg.method === 'host.renderIndex' ||
+                msg.method === 'host.runShapeSearch' ||
+                msg.method === 'host.importVector'
               ) {
                 hostRef.current.setToolRunStatus({
                   pluginId: msg.plugin_id,

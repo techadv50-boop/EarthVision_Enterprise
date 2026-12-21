@@ -21,6 +21,7 @@ from app.routers import (
     raster,
     reports,
     satellites,
+    shape_search,
     subscriptions,
     terrain,
     tool_tree,
@@ -45,6 +46,7 @@ def build_api_router() -> APIRouter:
     api.include_router(composite.router)
     api.include_router(terrain.router)
     api.include_router(detection.router)
+    api.include_router(shape_search.router)
     api.include_router(ml.router)
     api.include_router(raster.router)
     api.include_router(subscriptions.router)
