@@ -48,7 +48,7 @@ def test_optical_plugin_artifact_layout(plugin_id: str):
 
 
 def test_host_sdk_15_composite_index_methods():
-    assert PLUGIN_HOST_SDK_VERSION == "1.5.0"
+    assert PLUGIN_HOST_SDK_VERSION == "1.6.0"
     assert HOST_SDK_METHODS["host.renderComposite"] == "host.sdk.render_composite"
     assert HOST_SDK_METHODS["host.renderIndex"] == "host.sdk.render_index"
     assert_method_allowed(

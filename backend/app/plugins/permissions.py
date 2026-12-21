@@ -19,6 +19,7 @@ ALLOWED_PERMISSIONS = frozenset(
         "host.sdk.read_meta",
         # P2B/RC GIS Host SDK (no Leaflet / no auth tokens)
         "host.sdk.read_aoi",
+        "host.sdk.request_aoi",
         "host.sdk.set_analysis_result",
         "host.sdk.read_analysis_result",
         # Optical true-color imagery (Host Shell side-effects; no Leaflet in iframe)
@@ -27,6 +28,8 @@ ALLOWED_PERMISSIONS = frozenset(
         "host.sdk.render_true_color",
         "host.sdk.render_composite",
         "host.sdk.render_index",
+        "host.sdk.import_vector",
+        "host.sdk.run_shape_search",
         "host.sdk.clear_map_layer",
         "host.sdk.export_geotiff",
         "host.sdk.export_map_jpeg",

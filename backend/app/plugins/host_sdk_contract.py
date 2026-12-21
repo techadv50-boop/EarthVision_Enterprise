@@ -14,7 +14,8 @@ from typing import Any
 # Semver for the plugin frontend Host SDK (postMessage).
 # 1.3: map presentation + clearMapLayer · 1.4: host.getCapabilities (geo profile lock)
 # 1.5: host.renderComposite + host.renderIndex (optical FCC / spectral indices)
-PLUGIN_HOST_SDK_VERSION = "1.5.0"
+# 1.6: AOI draw/geometry + KML/KMZ import + shape/object search (vector_geojson)
+PLUGIN_HOST_SDK_VERSION = "1.6.0"
 PLUGIN_HOST_SDK_PROTOCOL = 1
 
 HOST_SDK_METHODS: dict[str, str] = {
@@ -22,6 +23,8 @@ HOST_SDK_METHODS: dict[str, str] = {
     "host.getSynthetic": "synthetic_data",
     "host.resize": "",
     "host.getAoiBounds": "host.sdk.read_aoi",
+    "host.getAoiGeometry": "host.sdk.read_aoi",
+    "host.requestAoiDraw": "host.sdk.request_aoi",
     "host.setAnalysisResult": "host.sdk.set_analysis_result",
     "host.getAnalysisResult": "host.sdk.read_analysis_result",
     # Frozen Host geospatial profile (libs + tool families)
@@ -32,6 +35,9 @@ HOST_SDK_METHODS: dict[str, str] = {
     # Permanent optical composite / index renders (FCC, NDVI, …) — Host presents
     "host.renderComposite": "host.sdk.render_composite",
     "host.renderIndex": "host.sdk.render_index",
+    # Shape / object search (any eye-on scene; Host presents vector_geojson)
+    "host.importVector": "host.sdk.import_vector",
+    "host.runShapeSearch": "host.sdk.run_shape_search",
     # Permanent clear for any host-presented layer (plugins never touch Leaflet)
     "host.clearMapLayer": "host.sdk.clear_map_layer",
     "host.exportGeotiff": "host.sdk.export_geotiff",

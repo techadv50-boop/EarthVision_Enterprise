@@ -56,6 +56,7 @@ import {
   type TerrainProduct,
 } from '../services/terrainService';
 import { detectionService } from '../services/detectionService';
+import { shapeSearchService } from '../services/shapeSearchService';
 import { gisService } from '../services/gisService';
 import { getErrorMessage } from '../services/api';
 import { footprintBbox } from '../utils/geoMath';
@@ -1556,6 +1557,173 @@ function WorkspacePageInner() {
           restoreScenes: params?.restore_scenes !== false,
         });
       },
+      requestAoiDraw: async (params) => {
+        const mode = params?.mode === 'poly' ? 'aoi-poly' : 'aoi-rect';
+        setMapTool(mode as MapTool);
+        setToolStatus(
+          mode === 'aoi-poly'
+            ? 'Poly AOI: click vertices, double-click to finish'
+            : 'Rect AOI: click two opposite corners',
+        );
+        return {
+          ok: true,
+          mode: params?.mode === 'poly' ? 'poly' : 'rect',
+          message:
+            mode === 'aoi-poly'
+              ? 'Draw a polygon AOI on the map, then run search'
+              : 'Draw a rectangle AOI on the map, then run search',
+        };
+      },
+      getAoiGeometry: async () => {
+        const store = useWorkflowStore.getState();
+        let feature: GeoJSON.Feature | null = store.aoiGeoJson;
+        if (
+          (!feature || feature.geometry?.type !== 'Polygon') &&
+          store.drawnFeature?.type === 'Polygon' &&
+          store.drawnFeature.geometry?.type === 'Polygon'
+        ) {
+          feature = {
+            type: 'Feature',
+            properties: { source: 'drawn' },
+            geometry: store.drawnFeature.geometry,
+          };
+        }
+        if (!feature || feature.geometry?.type !== 'Polygon') {
+          return {
+            ok: false,
+            feature: null,
+            bbox: null,
+            message: 'No AOI yet — use Select AOI in the plugin panel',
+          };
+        }
+        const ring = (feature.geometry as GeoJSON.Polygon).coordinates[0] || [];
+        const lons = ring.map((c) => c[0]);
+        const lats = ring.map((c) => c[1]);
+        const bbox: [number, number, number, number] = [
+          Math.min(...lons),
+          Math.min(...lats),
+          Math.max(...lons),
+          Math.max(...lats),
+        ];
+        return {
+          ok: true,
+          feature,
+          geometry: feature.geometry,
+          bbox,
+          message: 'AOI ready',
+        };
+      },
+      importVector: async (params) => {
+        const filename = String(params?.filename || 'upload.kml');
+        const content = String(params?.content_base64 || '');
+        if (!content) {
+          throw new Error('content_base64 required for vector import');
+        }
+        const result = await shapeSearchService.importVector({
+          filename,
+          content_base64: content,
+          format: params?.format,
+        });
+        setLastMessage(result.message);
+        return {
+          ok: true,
+          geojson: result.geojson,
+          feature_count: result.feature_count,
+          format: result.format,
+          message: result.message,
+        };
+      },
+      runShapeSearch: async (params) => {
+        if (!focusScene) {
+          throw new Error('Turn Eye On for a scene first (any imagery on the map).');
+        }
+        const store = useWorkflowStore.getState();
+        let feature: GeoJSON.Feature | null = store.aoiGeoJson;
+        if (
+          (!feature || feature.geometry?.type !== 'Polygon') &&
+          store.drawnFeature?.type === 'Polygon' &&
+          store.drawnFeature.geometry?.type === 'Polygon'
+        ) {
+          feature = {
+            type: 'Feature',
+            properties: { source: 'drawn' },
+            geometry: store.drawnFeature.geometry,
+          };
+        }
+        if (!feature || feature.geometry?.type !== 'Polygon') {
+          throw new Error(
+            'Draw an AOI over the cloud-free search area first (Select AOI).',
+          );
+        }
+        const aoi = feature.geometry as GeoJSON.Polygon;
+        const ring = aoi.coordinates[0] || [];
+        const lons = ring.map((c) => c[0]);
+        const lats = ring.map((c) => c[1]);
+        const bbox: [number, number, number, number] = [
+          Math.min(...lons),
+          Math.min(...lats),
+          Math.max(...lons),
+          Math.max(...lats),
+        ];
+        setToolLoading(true);
+        setActiveToolId('shape-search-result');
+        setToolStatus('Searching AOI for shapes / objects…');
+        setError(null);
+        try {
+          const result = await shapeSearchService.run({
+            scene_id: focusScene.id,
+            aoi,
+            bbox,
+            template_geojson: params?.template_geojson ?? null,
+            template_base64: params?.template_base64,
+            template_format: params?.template_format,
+            template_filename: params?.template_filename,
+            confidence_min: params?.confidence_min ?? 0.35,
+            max_results: params?.max_results ?? 40,
+          });
+          const layerId = result.layer_id || 'shape-search-result';
+          const sceneOverlay = overlays.find(
+            (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+          );
+          presentMapLayer({
+            id: layerId,
+            kind: 'detection',
+            sceneId: focusScene.id,
+            label:
+              result.mode === 'template_shape_match'
+                ? `Shape matches (${result.count})`
+                : `Objects except water (${result.count})`,
+            url: '',
+            bounds: result.bounds as [number, number, number, number],
+            footprint: sceneOverlay?.footprint ?? null,
+            geojson: result.geojson,
+            presentation: 'vector_geojson',
+            hideSiblingKinds: false,
+          });
+          useWorkflowStore.getState().setMapChrome({
+            compass: true,
+            scaleBar: true,
+            coordinates: true,
+            grid: true,
+          });
+          setLastMessage(result.message);
+          setMapTool('navigate');
+          return {
+            ok: true,
+            mode: result.mode,
+            layer_id: layerId,
+            count: result.count,
+            message: result.message,
+            formula: result.formula,
+            presentation: 'vector_geojson',
+            bounds: result.bounds,
+            geojson: result.geojson,
+          };
+        } finally {
+          setToolLoading(false);
+          setToolStatus(null);
+        }
+      },
       renderTrueColor: async () => {
         if (!focusScene) {
           throw new Error('Select an optical satellite scene first (eye icon).');
@@ -1900,6 +2068,7 @@ function WorkspacePageInner() {
     stretchParams,
     selectedColormap,
     setImageryHandlers,
+    setMapTool,
     upsertOverlay,
   ]);
 

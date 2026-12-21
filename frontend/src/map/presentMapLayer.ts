@@ -47,6 +47,8 @@ export const TOOL_MAP_PRESENTATION: Record<string, MapPresentationMode> = {
   NDMI: 'processed_preview',
   NBR: 'processed_preview',
   BSI: 'processed_preview',
+  object_shape_search: 'vector_geojson',
+  shape_search: 'vector_geojson',
 };
 
 export function resolveMapPresentation(
