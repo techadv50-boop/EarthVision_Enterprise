@@ -1,0 +1,43 @@
+{
+  "plugin_id": "object_shape_search",
+  "tool_id": "object_shape_search",
+  "name": "Object / Shape Search",
+  "description": "AOI-first object search. Choose draw area from dropdown first; Apply / Execute stays inactive until AOI exists. Optional KML/KMZ for similar shapes.",
+  "version": "1.1.1",
+  "digest": "sha256:7a2db3985935dc1824129c6eb03fc2437dc3c9df907ab6a4f9b041ee381a0209",
+  "created_at": "2026-12-22T10:48:40Z",
+  "host_sdk": ">=1.6.0,<2",
+  "compatible_host_api": ">=1.6.0,<2",
+  "ui_strategy": "sandboxed_iframe",
+  "frontend_slot": "right_analysis_panel",
+  "permissions": [
+    "synthetic_data",
+    "ui.slot.right_analysis_panel",
+    "host.sdk.read_meta",
+    "host.sdk.read_capabilities",
+    "host.sdk.read_scene",
+    "host.sdk.read_aoi",
+    "host.sdk.request_aoi",
+    "host.sdk.import_vector",
+    "host.sdk.run_shape_search",
+    "host.sdk.clear_map_layer",
+    "host.sdk.set_analysis_result",
+    "host.sdk.read_analysis_result"
+  ],
+  "entry": {
+    "backend": "backend/plugin.py",
+    "ui_meta": "ui/tool-meta.json",
+    "ui_entry": "ui/panel.html"
+  },
+  "execution_model": "static_synthetic_only",
+  "optical_only": false,
+  "applicable_satellites": [
+    "SENTINEL-2",
+    "LANDSAT-8",
+    "LANDSAT-9",
+    "LANDSAT-7",
+    "MODIS",
+    "ANY"
+  ],
+  "map_presentation": "vector_geojson"
+}

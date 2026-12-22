@@ -2664,7 +2664,7 @@ function WorkspacePageInner() {
                     status: 'selected',
                     message:
                       placement.plugin_id === 'object_shape_search'
-                        ? 'Ready — set AOI, optional KML, then Apply / Execute'
+                        ? 'Choose how to add an area — Apply stays inactive until AOI is drawn'
                         : 'Tool selected',
                     updatedAt: now,
                   });

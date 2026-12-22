@@ -36,7 +36,7 @@ def test_host_sdk_16_shape_search_methods():
         assert_method_allowed("host.runShapeSearch", ["host.sdk.read_scene"])
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "1.1.0"])
+@pytest.mark.parametrize("version", ["1.0.0", "1.1.0", "1.1.1"])
 def test_object_shape_search_artifact_layout(version: str):
     art = REPO / "tools" / "plugins" / PLUGIN_ID / "artifacts" / version
     if not art.is_dir():
@@ -57,10 +57,18 @@ def test_object_shape_search_artifact_layout(version: str):
     assert "host.sdk.run_shape_search" in perms
     assert "host.sdk.import_vector" in perms
     assert "host.sdk.request_aoi" in perms
-    assert "Select AOI" in panel or "aoi-rect" in panel
+    assert (
+        "Select AOI" in panel
+        or "aoi-rect" in panel
+        or "aoi-choice" in panel
+        or "Choose how to add an area" in panel
+    )
     assert "Upload KML" in panel or 'id="file"' in panel
-    if version == "1.1.0":
+    if version in ("1.1.0", "1.1.1"):
         assert "Apply / Execute" in panel
+    if version == "1.1.1":
+        assert "Choose how to add an area" in panel
+        assert "Apply is inactive" in panel
     zpath = (
         REPO
         / "tools"
