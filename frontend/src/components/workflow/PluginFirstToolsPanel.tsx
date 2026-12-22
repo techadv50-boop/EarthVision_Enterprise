@@ -193,7 +193,7 @@ export function PluginFirstToolsPanel({
 
   return (
     <aside
-      className="flex h-full flex-col border-l border-[var(--line)] bg-white"
+      className="flex min-h-0 flex-col bg-white"
       data-testid="plugin-first-tools-panel"
     >
       <div className="flex items-center justify-between border-b border-[var(--line)] px-3 py-2">

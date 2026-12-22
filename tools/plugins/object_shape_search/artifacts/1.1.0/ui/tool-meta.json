@@ -1,0 +1,38 @@
+{
+  "plugin_id": "object_shape_search",
+  "tool_id": "object_shape_search",
+  "name": "Object / Shape Search",
+  "version": "1.1.0",
+  "description": "AOI-first object search on any eye-on scene. Select AOI, optionally upload KML/KMZ, then Apply / Execute. With template: similar shapes; without: all non-water objects.",
+  "frontend_slot": "right_analysis_panel",
+  "ui_strategy": "sandboxed_iframe",
+  "map_presentation": "vector_geojson",
+  "optical_only": false,
+  "applicable_satellites": [
+    "SENTINEL-2",
+    "LANDSAT-8",
+    "LANDSAT-9",
+    "LANDSAT-7",
+    "MODIS",
+    "ANY"
+  ],
+  "host_sdk": ">=1.6.0,<2",
+  "permissions": [
+    "synthetic_data",
+    "ui.slot.right_analysis_panel",
+    "host.sdk.read_meta",
+    "host.sdk.read_capabilities",
+    "host.sdk.read_scene",
+    "host.sdk.read_aoi",
+    "host.sdk.request_aoi",
+    "host.sdk.import_vector",
+    "host.sdk.run_shape_search",
+    "host.sdk.clear_map_layer",
+    "host.sdk.set_analysis_result",
+    "host.sdk.read_analysis_result"
+  ],
+  "notes": [
+    "Host owns Leaflet presentation (vector_geojson).",
+    "Plugins never import Leaflet or call unrestricted fetch."
+  ]
+}

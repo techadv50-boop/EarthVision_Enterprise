@@ -207,7 +207,7 @@
   el("search").addEventListener("click", function () {
     clearErr();
     setBusy(true);
-    el("out").textContent = "Searching…";
+    el("out").textContent = "Applying / searching…";
     refreshAoi()
       .then(function () {
         if (!aoiReady) {
@@ -226,13 +226,13 @@
       .then(function (res) {
         lastLayerId = (res && res.layer_id) || lastLayerId;
         el("out").textContent =
-          (res && res.message ? res.message : "Done") +
+          (res && res.message ? res.message : "Applied") +
           (res && res.formula ? "\n" + res.formula : "") +
           (res && typeof res.count === "number" ? "\nMatches: " + res.count : "");
         return callHost("host.setAnalysisResult", {
           result: {
             title: "Object / Shape Search",
-            summary: (res && res.message) || "Search complete",
+            summary: (res && res.message) || "Apply complete",
             metrics: [
               { label: "Mode", value: (res && res.mode) || "—" },
               { label: "Matches", value: (res && res.count) != null ? res.count : "—" },
@@ -243,7 +243,7 @@
         });
       })
       .then(function () {
-        return callHost("host.resize", { height: document.body.scrollHeight + 12 });
+        return callHost("host.resize", { height: Math.max(420, document.body.scrollHeight + 12) });
       })
       .catch(function (e) {
         showErr(e && e.message ? e.message : String(e));
@@ -251,6 +251,9 @@
       })
       .then(function () { setBusy(false); });
   });
+
+  // Request a taller iframe so AOI / KML / Apply stay visible in the Host column.
+  callHost("host.resize", { height: 520 }).catch(function () {});
 
   el("clear").addEventListener("click", function () {
     clearErr();

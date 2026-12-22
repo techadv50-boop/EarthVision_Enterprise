@@ -15,6 +15,7 @@ import {
 } from '../components/workflow/PlaceStep';
 import { ScenesStep } from '../components/workflow/ScenesStep';
 import { PluginFirstToolsPanel } from '../components/workflow/PluginFirstToolsPanel';
+import { ShapeSearchHostPanel } from '../components/workflow/ShapeSearchHostPanel';
 import { LayersPanel } from '../components/workflow/LayersPanel';
 import { AdminPanel, type AdminTab } from '../components/admin/AdminPanel';
 import { PluginAnalysisResultsHost } from '../plugins/PluginAnalysisResultsHost';
@@ -2579,7 +2580,23 @@ function WorkspacePageInner() {
         </section>
 
         {toolboxOpen ? (
-          <div className="flex w-[min(24rem,100%)] shrink-0 flex-col overflow-hidden">
+          <div className="flex w-[min(24rem,100%)] shrink-0 flex-col overflow-hidden border-l border-[var(--line)] bg-white">
+            {/* Selected-tool controls stay above the list so Apply / AOI / KML are visible */}
+            {activePluginId === 'object_shape_search' && (
+              <div className="max-h-[58%] shrink-0 overflow-y-auto">
+                <ShapeSearchHostPanel />
+              </div>
+            )}
+            {activePluginSlot === 'right_analysis_panel' &&
+              activePluginId &&
+              activePluginId !== 'object_shape_search' && (
+                <div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-[var(--line)]">
+                  <PluginSlotHost
+                    slot="right_analysis_panel"
+                    focusPluginId={activePluginId}
+                  />
+                </div>
+              )}
             <div className="min-h-0 flex-1 overflow-y-auto">
               <PluginFirstToolsPanel
                 isAdmin={isAdmin}
@@ -2612,6 +2629,17 @@ function WorkspacePageInner() {
                     ) {
                       void handlers?.clearTrueColor?.();
                     }
+                    if (placement.plugin_id === 'object_shape_search') {
+                      void handlers?.clearMapLayer?.({
+                        layer_id: 'shape-search-result',
+                        label_includes: 'Shape matches',
+                        restore_scenes: true,
+                      });
+                      void handlers?.clearMapLayer?.({
+                        label_includes: 'Objects except water',
+                        restore_scenes: true,
+                      });
+                    }
                     setLastMessage(`Cleared ${placement.display_name}`);
                     return;
                   }
@@ -2634,7 +2662,10 @@ function WorkspacePageInner() {
                     pluginId: placement.plugin_id,
                     displayName: placement.display_name,
                     status: 'selected',
-                    message: 'Tool selected',
+                    message:
+                      placement.plugin_id === 'object_shape_search'
+                        ? 'Ready — set AOI, optional KML, then Apply / Execute'
+                        : 'Tool selected',
                     updatedAt: now,
                   });
                   setLastMessage(`Selected ${placement.display_name} · ${slot}`);
@@ -2684,12 +2715,6 @@ function WorkspacePageInner() {
                   }
                 }}
               />
-              {activePluginSlot === 'right_analysis_panel' && (
-                <PluginSlotHost
-                  slot="right_analysis_panel"
-                  focusPluginId={activePluginId}
-                />
-              )}
               <PluginAnalysisResultsHost />
               {activePluginSlot === 'results_panel' && (
                 <PluginSlotHost slot="results_panel" focusPluginId={activePluginId} />

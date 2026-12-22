@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-PACK_VERSION = "1.0.0"
+PACK_VERSION = "1.1.0"
 PLUGIN_ID = "object_shape_search"
 
 
@@ -30,7 +30,7 @@ def render(context: dict[str, Any] | None = None) -> dict[str, Any]:
         ],
         "scene_hint": ctx.get("family") or ctx.get("collection") or "any",
         "message": (
-            "Select AOI, optionally upload KML/KMZ template, then Search. "
+            "Select AOI, optionally upload KML/KMZ template, then Apply / Execute. "
             "Host presents vector demarcations."
         ),
     }
