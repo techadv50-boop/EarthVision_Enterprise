@@ -20,4 +20,6 @@
    `tools/plugins/object_shape_search/releases/object_shape_search-1.1.1.zip`
 3. Place on `right_analysis_panel` → Activate → soft-refresh.
 
-Digest (1.1.1): see `artifacts/1.1.1/pack.json`
+
+
+Digest (1.1.1): `sha256:7a2db3985935dc1824129c6eb03fc2437dc3c9df907ab6a4f9b041ee381a0209`
