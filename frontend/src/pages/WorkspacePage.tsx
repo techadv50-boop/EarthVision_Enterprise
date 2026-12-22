@@ -1,12 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogOut, Shield, Wrench } from 'lucide-react';
 import { LightMap } from '../map/LightMap';
+import {
+  clearMapLayer,
+  presentMapLayer,
+  resolveMapPresentation,
+} from '../map/presentMapLayer';
 import { MapToolbar } from '../components/map/MapToolbar';
 import { MapLegend } from '../components/map/MapLegend';
-import { PlaceStep } from '../components/workflow/PlaceStep';
+import {
+  PlaceStep,
+  SATELLITE_OPTIONS,
+  type CatalogFilters,
+} from '../components/workflow/PlaceStep';
 import { ScenesStep } from '../components/workflow/ScenesStep';
-import { ToolboxPanel } from '../components/workflow/ToolboxPanel';
-import { AdminPanel } from '../components/admin/AdminPanel';
+import { PluginFirstToolsPanel } from '../components/workflow/PluginFirstToolsPanel';
+import { ShapeSearchHostPanel } from '../components/workflow/ShapeSearchHostPanel';
+import { LayersPanel } from '../components/workflow/LayersPanel';
+import { AdminPanel, type AdminTab } from '../components/admin/AdminPanel';
+import { PluginAnalysisResultsHost } from '../plugins/PluginAnalysisResultsHost';
+import { PluginHostProvider, usePluginHost } from '../plugins/PluginHostContext';
+import { PluginSlotHost } from '../plugins/PluginSlotHost';
+import {
+  normalizeSatelliteFamily,
+  opticalProcessingBlockReason as pluginOpticalBlockReason,
+  trueColorBandRecipe,
+} from '../plugins/trueColorBands';
+import type { ToolPlacementNode } from '../services/toolTreeService';
+import { toolTreeService } from '../services/toolTreeService';
 import { useAuthStore } from '../store/authStore';
 import {
   useWorkflowStore,
@@ -28,17 +49,22 @@ import {
   type StretchResult,
 } from '../services/compositeService';
 import {
+  classificationService,
+  type ClassificationResult,
+} from '../services/classificationService';
+import {
   terrainService,
   type TerrainProduct,
 } from '../services/terrainService';
 import { detectionService } from '../services/detectionService';
+import { shapeSearchService } from '../services/shapeSearchService';
 import { gisService } from '../services/gisService';
 import { getErrorMessage } from '../services/api';
 import { footprintBbox } from '../utils/geoMath';
 import { exportMapJpeg } from '../utils/exportMap';
-import type { ToolboxId, ToolboxTool } from '../toolbox/catalog';
+import type { ToolboxTool } from '../toolbox/catalog';
 import { bookmarkService } from '../services/bookmarkService';
-import { TOOLBOXES } from '../toolbox/catalog';
+// Legacy toolbox catalog retained under frontend/src/toolbox/catalog.ts (not rendered).
 
 function sceneBounds(
   scene: SceneSummary,
@@ -48,6 +74,67 @@ function sceneBounds(
     footprintBbox(scene.footprint as GeoJSON.Geometry | null, place?.bbox) ??
     place?.bbox ?? [74.15, 31.35, 74.55, 31.7]
   );
+}
+
+/** Sensors with no optical Image Processing pipeline in this app. */
+function opticalProcessingBlockReason(collection?: string | null): string | null {
+  // Soft gate used by legacy toolbox ops — allow unknown optical collections through.
+  const c = (collection || '').toUpperCase().replace(/_/g, '-');
+  if (!c) return null;
+  if (c.includes('SENTINEL-1') || c.startsWith('S1')) {
+    return 'Sentinel-1 SAR does not support optical Image Processing tools. Use Sentinel-2 or Landsat.';
+  }
+  if (
+    c.includes('SENTINEL-3') ||
+    c === 'S3' ||
+    c === 'OLCI' ||
+    c === 'SLSTR' ||
+    c.startsWith('S3-')
+  ) {
+    return 'Sentinel-3 is not wired for land optical composites/indices in this app. Use Sentinel-2 or Landsat.';
+  }
+  if (c.includes('SENTINEL-5') || c.includes('S5P')) {
+    return 'Sentinel-5P atmospheric products do not support land optical Image Processing tools.';
+  }
+  if (c.includes('SMOS')) {
+    return 'SMOS does not support optical Image Processing tools. Use Sentinel-2 or Landsat.';
+  }
+  return null;
+}
+
+/** Ship Detection: Landsat/S2 eye ON + drawn water-body polygon AOI. */
+function opticalShipBlockReason(
+  hasScene: boolean,
+  collection?: string | null,
+  hasWaterAoi?: boolean,
+): string | null {
+  if (!hasScene) {
+    return 'Ship Detection stays off until you select a Landsat or Sentinel-2 image (turn the eye on).';
+  }
+  const c = (collection || '').toUpperCase().replace(/_/g, '-');
+  if (!c) {
+    return 'Ship Detection requires a Landsat or Sentinel-2 optical scene.';
+  }
+  if (c.includes('SENTINEL-1') || c.startsWith('S1')) {
+    return 'Ship Detection (optical) does not support Sentinel-1 SAR. Use Sentinel-2 or Landsat.';
+  }
+  const ok =
+    c.includes('SENTINEL-2') ||
+    c.startsWith('S2') ||
+    c.includes('LANDSAT') ||
+    c.startsWith('L8') ||
+    c.startsWith('L9') ||
+    c.startsWith('L7');
+  if (!ok) {
+    return 'Ship Detection works only with Landsat and Sentinel-2 optical imagery.';
+  }
+  if (!hasWaterAoi) {
+    return (
+      'Ship Detection needs a drawn water-body area first — use Rect AOI or Poly AOI ' +
+      'on the map to demarcate the water, then run Ship Detection.'
+    );
+  }
+  return null;
 }
 
 function aoiBbox(
@@ -82,9 +169,19 @@ const CHANGE_INDEX: Record<string, IndexName> = {
   stats: 'NDVI',
 };
 
-export function WorkspacePage() {
+function WorkspacePageInner() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const {
+    setAoiBounds,
+    setSceneContext,
+    setImageryHandlers,
+    getImageryHandlers,
+    setToolRunStatus,
+    clearToolRun,
+    clearAnalysisResult,
+    toolRunByPlugin,
+  } = usePluginHost();
   const mapHostRef = useRef<HTMLDivElement>(null);
   const [exporting, setExporting] = useState(false);
   const [toolLoading, setToolLoading] = useState(false);
@@ -95,15 +192,32 @@ export function WorkspacePage() {
   const [bufferLoading, setBufferLoading] = useState(false);
   const [lastBufferDistance, setLastBufferDistance] = useState<number | null>(null);
   const [lastBufferArea, setLastBufferArea] = useState<number | null>(null);
-  const [mapCommand, setMapCommand] = useState<{ id: number; type: string } | null>(null);
+  const [mapCommand, setMapCommand] = useState<{
+    id: number;
+    type: string;
+    lat?: number;
+    lon?: number;
+    zoom?: number;
+  } | null>(null);
+  const [shipContacts, setShipContacts] = useState<
+    Array<{ id: number; lon: number; lat: number; confidence: number; label: string }>
+  >([]);
+  const [activeContactId, setActiveContactId] = useState<number | null>(null);
+  const [focusContact, setFocusContact] = useState<{
+    id: number;
+    lat: number;
+    lon: number;
+  } | null>(null);
   const [compositeResult, setCompositeResult] = useState<CompositeResult | null>(null);
+  const [classificationResult, setClassificationResult] =
+    useState<ClassificationResult | null>(null);
   const [stretchResult, setStretchResult] = useState<StretchResult | null>(null);
   const [stretchParams, setStretchParams] = useState({
     p_low: 2,
     p_high: 98,
-    gamma: 1,
-    brightness: 1,
-    contrast: 1,
+    gamma: 1.2,
+    brightness: 1.05,
+    contrast: 1.05,
   });
   const [processFilter, setProcessFilter] = useState({
     brightness: 1,
@@ -112,17 +226,37 @@ export function WorkspacePage() {
   });
   const [selectedColormap, setSelectedColormap] = useState<ColormapName | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [adminTab, setAdminTab] = useState<AdminTab>('clients');
+  const [activePluginId, setActivePluginId] = useState<string | null>(null);
+  const [activePluginSlot, setActivePluginSlot] = useState<
+    'left_toolbar' | 'right_analysis_panel' | 'map_overlay' | 'results_panel'
+  >('right_analysis_panel');
+  const [pluginToolCount, setPluginToolCount] = useState(0);
+  const [satelliteRefreshKey, setSatelliteRefreshKey] = useState(0);
+  const [geotiffBusy, setGeotiffBusy] = useState(false);
+  const [catalogFilters, setCatalogFilters] = useState<CatalogFilters>(() => {
+    const end = new Date();
+    const start = new Date();
+    start.setUTCDate(start.getUTCDate() - 90);
+    const defaultSat = SATELLITE_OPTIONS[0];
+    return {
+      satelliteId: '',
+      satelliteLabel: '',
+      collections: defaultSat.collections,
+      isHighResolution: false,
+      startDate: start.toISOString().slice(0, 10),
+      endDate: end.toISOString().slice(0, 10),
+      cloudCoverMax: 80,
+    };
+  });
+  const [geotiffLayerId, setGeotiffLayerId] = useState<string | null>(null);
+  const [mapViewBbox, setMapViewBbox] = useState<
+    [number, number, number, number] | null
+  >(null);
 
   const isAdmin = user?.role === 'admin';
   const allowedTools =
     isAdmin || user?.allowed_tools == null ? null : user.allowed_tools;
-  const toolCount = useMemo(() => {
-    const boxes =
-      allowedTools == null
-        ? TOOLBOXES
-        : TOOLBOXES.filter((b) => allowedTools.includes(b.id));
-    return boxes.reduce((n, b) => n + b.tools.length, 0);
-  }, [allowedTools]);
 
   const {
     step,
@@ -176,6 +310,7 @@ export function WorkspacePage() {
     renameOverlay,
     moveOverlay,
     reorderOverlaysDisplay,
+    setMapChrome,
     patchOverlay,
     duplicateOverlay,
     setLayerOpacity,
@@ -227,17 +362,155 @@ export function WorkspacePage() {
 
   const hasVisibleScene = visibleSceneIds.length > 0;
 
+  const hasWaterAoi = useMemo(
+    () =>
+      aoiGeoJson?.geometry?.type === 'Polygon' ||
+      drawnFeature?.type === 'Polygon',
+    [aoiGeoJson, drawnFeature],
+  );
+
+  // Host SDK AOI bridge — sandboxed plugins read bounds only (never Leaflet)
+  useEffect(() => {
+    const fallback = (place?.bbox ?? [74.15, 31.35, 74.55, 31.7]) as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    let feature: GeoJSON.Feature | null = aoiGeoJson;
+    if (
+      !feature &&
+      drawnFeature?.type === 'Polygon' &&
+      drawnFeature.geometry?.type === 'Polygon'
+    ) {
+      feature = {
+        type: 'Feature',
+        properties: {},
+        geometry: drawnFeature.geometry,
+      };
+    }
+    if (feature?.geometry?.type === 'Polygon') {
+      const bbox = aoiBbox(feature, fallback);
+      setAoiBounds({
+        west: bbox[0],
+        south: bbox[1],
+        east: bbox[2],
+        north: bbox[3],
+      });
+    } else {
+      setAoiBounds(null);
+    }
+  }, [aoiGeoJson, drawnFeature, place?.bbox, setAoiBounds]);
+
+  // Host SDK scene context — optical band recipes (OSINT) for sandboxed plugins
+  useEffect(() => {
+    if (!focusScene) {
+      setSceneContext({
+        scene_id: null,
+        collection: null,
+        family: null,
+        label: null,
+        optical_ok: false,
+        optical_block_reason: 'Select an optical satellite scene first (eye icon).',
+        bounds: null,
+        band_recipe: null,
+        has_true_color_overlay: false,
+      });
+      return;
+    }
+    const collection = focusScene.collection || null;
+    const family = normalizeSatelliteFamily(collection);
+    const block =
+      pluginOpticalBlockReason(collection) ||
+      opticalProcessingBlockReason(collection);
+    const sceneOverlay = overlays.find(
+      (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+    );
+    const bounds = (sceneOverlay?.bounds ?? sceneBounds(focusScene, place)) as [
+      number,
+      number,
+      number,
+      number,
+    ];
+    const hasTc = overlays.some(
+      (o) =>
+        o.visible !== false &&
+        (o.id === 'composite-true_color' ||
+          (o.kind === 'composite' && /true\s*color/i.test(o.label || ''))),
+    );
+    setSceneContext({
+      scene_id: focusScene.id,
+      collection,
+      family,
+      label: focusScene.id,
+      optical_ok: !block,
+      optical_block_reason: block,
+      bounds,
+      band_recipe: trueColorBandRecipe(collection),
+      has_true_color_overlay: hasTc,
+    });
+  }, [focusScene, overlays, place, setSceneContext]);
+
+  const satelliteActive = Boolean(catalogFilters.satelliteId);
+
+  // Plugin-first: visible analytical tools come from the active tool tree only.
+  // Legacy TOOLBOXES catalog is preserved in source for migration — not shown.
+  const toolCount = pluginToolCount;
+
+  useEffect(() => {
+    let cancelled = false;
+    toolTreeService
+      .getTree()
+      .then((tree) => {
+        if (cancelled) return;
+        const countPlacements = (nodes: typeof tree.roots): number =>
+          nodes.reduce(
+            (n, node) =>
+              n + (node.placements?.length || 0) + countPlacements(node.children || []),
+            0,
+          );
+        setPluginToolCount(countPlacements(tree.roots || []));
+      })
+      .catch(() => {
+        if (!cancelled) setPluginToolCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [toolboxOpen, adminOpen]);
+
   const analysisBbox = useMemo((): [number, number, number, number] => {
+    // Processed overlays must match the original scene extent on the map.
+    // Prefer the loaded scene layer bounds / STAC footprint, not the place pin AOI
+    // (place bbox is only a search window and was clipping false/true color to a small inset).
     const sceneOverlay = focusScene
       ? overlays.find((o) => o.kind === 'scene' && o.sceneId === focusScene.id)
       : null;
     if (sceneOverlay?.bounds) return sceneOverlay.bounds;
-    if (place) return aoiBbox(aoiGeoJson, place.bbox);
+    if (focusScene) return sceneBounds(focusScene, place);
+    if (place || aoiGeoJson) {
+      const fallback = (place?.bbox ??
+        ([74.15, 31.35, 74.55, 31.7] as [number, number, number, number]));
+      return aoiBbox(aoiGeoJson, fallback);
+    }
     return [74.15, 31.35, 74.55, 31.7];
   }, [aoiGeoJson, focusScene, overlays, place]);
 
   const loadScenesForPlace = useCallback(
-    async (selected: PlaceSelection) => {
+    async (selected: PlaceSelection, filters: CatalogFilters) => {
+      if (!filters.satelliteId || !filters.collections.length) {
+        setError('Select a satellite first');
+        return;
+      }
+      if (!filters.startDate || !filters.endDate) {
+        setError('Choose a From and To date for scenes');
+        return;
+      }
+      if (filters.startDate > filters.endDate) {
+        setError('From date must be on or before To date');
+        return;
+      }
+      setCatalogFilters(filters);
       setPlace(selected);
       resetFromPlace();
       setLoadingScenes(true);
@@ -245,8 +518,10 @@ export function WorkspacePage() {
       try {
         const bbox = aoiBbox(aoiGeoJson, selected.bbox);
         const result = await catalogService.search({
-          collections: ['SENTINEL-1', 'SENTINEL-2', 'LANDSAT-8', 'LANDSAT-9', 'MODIS'],
-          cloud_cover_max: 80,
+          collections: filters.collections,
+          start_date: `${filters.startDate}T00:00:00.000Z`,
+          end_date: `${filters.endDate}T23:59:59.000Z`,
+          cloud_cover_max: filters.cloudCoverMax ?? 80,
           bbox: [...bbox],
           max_results: 20,
         });
@@ -266,25 +541,43 @@ export function WorkspacePage() {
     async (lon: number, lat: number) => {
       if (step !== 'place') return;
       if (mapTool !== 'navigate') return;
+      if (!catalogFilters.satelliteId) {
+        setError('Select a satellite first');
+        return;
+      }
+      if (!catalogFilters.startDate || !catalogFilters.endDate) {
+        setError('Choose a From and To date for scenes');
+        return;
+      }
+      if (catalogFilters.startDate > catalogFilters.endDate) {
+        setError('From date must be on or before To date');
+        return;
+      }
       const pad = 0.18;
       try {
         const reverse = await gisService.reverseGeocode(lon, lat);
-        await loadScenesForPlace({
-          name: reverse.display_name || `Point ${lat.toFixed(3)}, ${lon.toFixed(3)}`,
-          longitude: lon,
-          latitude: lat,
-          bbox: [lon - pad, lat - pad, lon + pad, lat + pad],
-        });
+        await loadScenesForPlace(
+          {
+            name: reverse.display_name || `Point ${lat.toFixed(3)}, ${lon.toFixed(3)}`,
+            longitude: lon,
+            latitude: lat,
+            bbox: [lon - pad, lat - pad, lon + pad, lat + pad],
+          },
+          catalogFilters,
+        );
       } catch {
-        await loadScenesForPlace({
-          name: `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`,
-          longitude: lon,
-          latitude: lat,
-          bbox: [lon - pad, lat - pad, lon + pad, lat + pad],
-        });
+        await loadScenesForPlace(
+          {
+            name: `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`,
+            longitude: lon,
+            latitude: lat,
+            bbox: [lon - pad, lat - pad, lon + pad, lat + pad],
+          },
+          catalogFilters,
+        );
       }
     },
-    [loadScenesForPlace, mapTool, step],
+    [catalogFilters, loadScenesForPlace, mapTool, setError, step],
   );
 
   const onDrawnFeature = useCallback(
@@ -317,13 +610,19 @@ export function WorkspacePage() {
         });
         const tileUrl =
           overlay.tile_url || analyticsService.sceneTileUrl(scene.id);
+        const coll = (scene.collection || '').toUpperCase();
         const label =
           overlay.label ||
-          (scene.collection === 'SENTINEL-1'
+          (coll === 'SENTINEL-1'
             ? 'Sentinel-1 GRD (grayscale)'
-            : scene.collection.startsWith('LANDSAT')
+            : coll.startsWith('LANDSAT')
               ? `${scene.collection} true-color`
-              : `${scene.collection} true-color (TCI)`);
+              : coll.includes('MODIS') ||
+                  coll === 'TERRA' ||
+                  coll === 'AQUA' ||
+                  coll === 'TERRAAQUA'
+                ? 'MODIS true-color'
+                : `${scene.collection} true-color (TCI)`);
         const hasDemBase = useWorkflowStore
           .getState()
           .overlays.some(
@@ -373,6 +672,7 @@ export function WorkspacePage() {
       if (visibleSceneIds.length <= 1) {
         removeOverlaysByKind('index');
         removeOverlaysByKind('change');
+        removeOverlaysByKind('composite');
       }
       return;
     }
@@ -380,6 +680,8 @@ export function WorkspacePage() {
     clearAnalysis();
     removeOverlaysByKind('index');
     removeOverlaysByKind('change');
+    removeOverlaysByKind('composite');
+    setCompositeResult(null);
     await loadSceneOverlay(scene);
   };
 
@@ -387,6 +689,13 @@ export function WorkspacePage() {
     if (!focusScene) {
       setError('Show a satellite scene first (eye icon)');
       return;
+    }
+    {
+      const blocked = opticalProcessingBlockReason(focusScene.collection);
+      if (blocked) {
+        setError(blocked);
+        return;
+      }
     }
     setToolLoading(true);
     setToolStatus(`Computing ${index} on scene…`);
@@ -582,16 +891,63 @@ export function WorkspacePage() {
   };
 
   const runDetection = async (task: string) => {
+    const opticalShip =
+      task === 'ship_detection' || task === 'ship_detection_optical';
+    if (opticalShip) {
+      const blocked = opticalShipBlockReason(
+        Boolean(focusScene),
+        focusScene?.collection ?? catalogFilters.satelliteId,
+        hasWaterAoi,
+      );
+      if (blocked) {
+        setError(blocked);
+        return;
+      }
+    } else if (!focusScene && !analysisBbox) {
+      setError('Show a satellite scene first');
+      return;
+    }
     setToolLoading(true);
-    setToolStatus(`Detection: ${task.replaceAll('_', ' ')}…`);
+    setToolStatus(
+      opticalShip
+        ? 'Ship Detection · AOI-first · sensitive NIR (GEE Optimized)…'
+        : `Detection: ${task.replaceAll('_', ' ')}…`,
+    );
     setError(null);
     try {
+      // Ship Detection runs only inside the user-drawn water-body AOI.
+      let shipBbox: [number, number, number, number] = [...analysisBbox];
+      let shipAoi: GeoJSON.Geometry | null = null;
+      if (opticalShip) {
+        if (aoiGeoJson?.geometry?.type === 'Polygon') {
+          shipAoi = aoiGeoJson.geometry;
+          shipBbox = aoiBbox(aoiGeoJson, analysisBbox);
+        } else if (drawnFeature?.type === 'Polygon' && drawnFeature.geometry) {
+          shipAoi = drawnFeature.geometry as GeoJSON.Polygon;
+          const ring = (shipAoi as GeoJSON.Polygon).coordinates[0];
+          const lons = ring.map((c) => c[0]);
+          const lats = ring.map((c) => c[1]);
+          shipBbox = [
+            Math.min(...lons),
+            Math.min(...lats),
+            Math.max(...lons),
+            Math.max(...lats),
+          ];
+        } else {
+          setError(
+            'Draw a Rect/Poly AOI around the water body before running Ship Detection.',
+          );
+          setToolLoading(false);
+          setToolStatus(null);
+          return;
+        }
+      }
       const result = await detectionService.run({
         task,
-        bbox: [...analysisBbox],
+        bbox: opticalShip ? [...shipBbox] : [...analysisBbox],
         scene_id: focusScene?.id,
-        aoi: aoiGeoJson?.geometry ?? null,
-        confidence_min: 0.45,
+        aoi: opticalShip ? shipAoi : aoiGeoJson?.geometry ?? null,
+        confidence_min: opticalShip ? 0.08 : 0.35,
       });
       setLastLegend((result.legend as LegendInfo | null) ?? null);
       setLastMessage(
@@ -599,7 +955,6 @@ export function WorkspacePage() {
           ? `${result.message} · ${result.formula}`
           : result.message,
       );
-      // Force map cartography chrome whenever objects are detected
       useWorkflowStore.getState().setMapChrome({
         compass: true,
         scaleBar: true,
@@ -618,6 +973,43 @@ export function WorkspacePage() {
         label: task.replaceAll('_', ' '),
         visible: true,
       });
+      if (opticalShip) {
+        const contacts = (result.geojson?.features || [])
+          .filter(
+            (f) =>
+              f.geometry?.type === 'Point' &&
+              (f.properties as { geom_role?: string } | null)?.geom_role === 'centroid',
+          )
+          .map((f, i) => {
+            const props = (f.properties || {}) as {
+              contact_id?: number;
+              confidence?: number;
+              label?: string;
+              lon?: number;
+              lat?: number;
+            };
+            const coords = (f.geometry as GeoJSON.Point).coordinates;
+            const id = Number(props.contact_id ?? i + 1);
+            return {
+              id,
+              lon: Number(props.lon ?? coords[0]),
+              lat: Number(props.lat ?? coords[1]),
+              confidence: Number(props.confidence ?? 0),
+              label: String(props.label ?? `Ship ${id}`),
+            };
+          })
+          .sort((a, b) => a.id - b.id);
+        setShipContacts(contacts);
+        setActiveContactId(null);
+        setFocusContact(null);
+        const n = contacts.length;
+        setLastMessage(
+          n > 0
+            ? `${n} ship contact(s) · use the list below to Locate each one`
+            : (result.message || 'No ships found inside the water AOI') +
+                ' · draw a tighter AOI over open water and retry',
+        );
+      }
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -726,11 +1118,31 @@ export function WorkspacePage() {
 
   const applyProcessFilter = (op: string) => {
     if (op === 'true_color') {
+      // Natural color: satellite-specific Red-Green-Blue (e.g. S2 B04-B03-B02, L8/9 B4-B3-B2)
+      setProcessFilter({ brightness: 1, contrast: 1, gamma: 1 });
+      setStretchParams((s) => ({ ...s, brightness: 1.0, contrast: 1.0, gamma: 1.2 }));
       void runComposite('true_color');
       return;
     }
     if (op === 'false_color') {
+      // Classic false-color infrared: NIR-Red-Green (not RGB) — veg bright red
       void runComposite('false_color_infrared');
+      return;
+    }
+    if (op === 'agriculture') {
+      void runComposite('false_color_agriculture');
+      return;
+    }
+    if (op === 'swir_composite') {
+      void runComposite('swir_composite');
+      return;
+    }
+    if (op === 'urban_buildup') {
+      void runComposite('false_color_urban');
+      return;
+    }
+    if (op === 'unsupervised_classify') {
+      void runClassification();
       return;
     }
     if (op === 'histogram') {
@@ -761,39 +1173,181 @@ export function WorkspacePage() {
       return;
     }
     if (op === 'mosaic') {
-      setLastMessage('Mosaic: all visible scene layers shown');
+      setLastMessage('Mosaic: all visible scene layers shown (professional multi-scene stack)');
       return;
     }
     if (op === 'reproject' || op === 'resample') {
-      setLastMessage(`${op}: display CRS EPSG:3857 / native scene resolution`);
+      setLastMessage(
+        `${op}: display CRS EPSG:3857 · interactive grid ≤640px (slow-link professional preview)`,
+      );
+    }
+  };
+
+  const recolorClassification = async (
+    styles: import('../services/classificationService').ClassStyle[],
+  ) => {
+    if (!classificationResult?.class_map_base64 || !focusScene) {
+      setError('Run classification first, then change colors');
+      return;
+    }
+    try {
+      // Instant local recolor for the map overlay
+      const dataUrl = await classificationService.recolorLocal(
+        classificationResult.class_map_base64,
+        styles.map((s) => ({
+          class_id: s.class_id ?? 0,
+          color: s.color,
+        })),
+      );
+      const overlayB64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const nextClasses = classificationResult.classes.map((c) => {
+        const style = styles.find(
+          (s) => s.class_id === c.class_id || s.name === c.name,
+        );
+        return style
+          ? { ...c, color: style.color, label: style.label || c.label }
+          : c;
+      });
+      setClassificationResult({
+        ...classificationResult,
+        overlay_base64: overlayB64,
+        classes: nextClasses,
+        message: `Recolored ${nextClasses.length} classes (classification unchanged)`,
+      });
+      upsertOverlay({
+        id: `classify-${focusScene.id}`,
+        kind: 'classify',
+        sceneId: focusScene.id,
+        url: dataUrl.startsWith('data:')
+          ? dataUrl
+          : classificationService.toDataUrl(overlayB64),
+        bounds: classificationResult.bounds as [number, number, number, number],
+        opacity: 1,
+        label: `LULC ${nextClasses.length}-class (opaque)`,
+        visible: true,
+      });
+      setLastMessage(`Recolored ${nextClasses.length} classes`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    }
+  };
+
+  const runClassification = async (opts?: {
+    n_classes?: import('../services/classificationService').ClassCount;
+    class_styles?: import('../services/classificationService').ClassStyle[];
+  }) => {
+    if (!focusScene) {
+      setError('Show a satellite scene first (eye icon)');
+      return;
+    }
+    {
+      const blocked = opticalProcessingBlockReason(focusScene.collection);
+      if (blocked) {
+        setError(blocked);
+        return;
+      }
+    }
+    const nClasses = opts?.n_classes ?? 6;
+    setToolLoading(true);
+    setActiveToolId('unsupervised_classify');
+    setToolStatus(`Unsupervised classification (${nClasses} classes)…`);
+    setError(null);
+    try {
+      const sceneOverlay = overlays.find(
+        (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+      );
+      // Always classify over the same geographic extent as the eye-loaded scene
+      // (not the place pin / small AOI), so the overlay covers the complete image.
+      const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
+
+      const result = await classificationService.classify({
+        scene_id: focusScene.id,
+        bbox: [...bounds],
+        size: 512,
+        n_classes: nClasses,
+        class_styles: opts?.class_styles,
+      });
+      setClassificationResult(result);
+      setLastLegend(result.legend);
+      setLastMessage(result.message);
+      upsertOverlay({
+        id: `classify-${focusScene.id}`,
+        kind: 'classify',
+        sceneId: focusScene.id,
+        url: classificationService.toDataUrl(result.overlay_base64),
+        // Prefer backend bounds, but never shrink below the original scene extent.
+        bounds: (result.bounds as [number, number, number, number]) ?? bounds,
+        footprint: sceneOverlay?.footprint ?? null,
+        opacity: 1,
+        label: `LULC ${nClasses}-class (opaque)`,
+        visible: true,
+      });
+      useWorkflowStore.getState().setExpandedToolbox('image');
+      useWorkflowStore.getState().setToolboxOpen(true);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setToolLoading(false);
+      setToolStatus(null);
     }
   };
 
   const runComposite = async (preset: CompositePreset) => {
+    if (!focusScene) {
+      setError('Show a satellite scene first (eye icon)');
+      return;
+    }
+    {
+      const blocked = opticalProcessingBlockReason(focusScene.collection);
+      if (blocked) {
+        setError(blocked);
+        return;
+      }
+    }
     setToolLoading(true);
     setActiveToolId(`composite-${preset}`);
     setToolStatus(`Rendering ${preset.replaceAll('_', ' ')}…`);
     setError(null);
     try {
+      const sceneOverlay = overlays.find(
+        (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+      );
+      // Always process over the same geographic extent as the original scene layer.
+      const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
+      const stretch =
+        preset === 'true_color'
+          ? { p_low: 2, p_high: 98, gamma: 1.0, brightness: 1.0, contrast: 1.0 }
+          : stretchParams;
       const result = await compositeService.render({
         preset,
-        scene_id: focusScene?.id,
-        bbox: [...analysisBbox],
-        ...stretchParams,
+        scene_id: focusScene.id,
+        collection: focusScene.collection,
+        bbox: [...bounds],
+        ...stretch,
       });
       setCompositeResult(result);
       setLastLegend((result.legend as LegendInfo | null) ?? null);
-      setLastMessage(`${result.label} · ${result.formula}`);
-      upsertOverlay({
+      const fp =
+        (result.footprint as GeoJSON.Polygon | null | undefined) ??
+        sceneOverlay?.footprint ??
+        null;
+      const presented = presentMapLayer({
         id: `composite-${preset}`,
-        kind: 'index',
-        sceneId: focusScene?.id,
-        url: compositeService.toDataUrl(result.overlay_base64),
-        bounds: result.bounds as [number, number, number, number],
-        opacity: layerOpacity,
+        kind: 'composite',
+        sceneId: focusScene.id,
         label: result.label,
-        visible: true,
+        url: compositeService.toDataUrl(result.overlay_base64),
+        bounds: (result.bounds as [number, number, number, number]) ?? bounds,
+        footprint: fp,
+        presentation: resolveMapPresentation(preset),
+        hideSiblingKinds: true,
       });
+      setLastMessage(
+        `${result.message || `${result.label} · ${result.formula}`} · ${presented.messageSuffix}`,
+      );
+      const store = useWorkflowStore.getState();
+      store.setExpandedToolbox('image');
+      store.setToolboxOpen(true);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -803,14 +1357,30 @@ export function WorkspacePage() {
   };
 
   const runStretch = async (params = stretchParams) => {
+    if (!focusScene) {
+      setError('Show a satellite scene first (eye icon)');
+      return;
+    }
+    {
+      const blocked = opticalProcessingBlockReason(focusScene.collection);
+      if (blocked) {
+        setError(blocked);
+        return;
+      }
+    }
     setToolLoading(true);
     setActiveToolId('histogram');
     setToolStatus('Applying histogram stretch…');
     setError(null);
     try {
+      const sceneOverlay = overlays.find(
+        (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+      );
+      const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
       const result = await compositeService.stretch({
-        scene_id: focusScene?.id,
-        bbox: [...analysisBbox],
+        scene_id: focusScene.id,
+        bbox: [...bounds],
+        size: 512,
         ...params,
       });
       setStretchResult(result);
@@ -818,9 +1388,10 @@ export function WorkspacePage() {
       upsertOverlay({
         id: 'stretch-overlay',
         kind: 'index',
-        sceneId: focusScene?.id,
+        sceneId: focusScene.id,
         url: compositeService.toDataUrl(result.overlay_base64),
-        bounds: result.bounds as [number, number, number, number],
+        bounds: (result.bounds as [number, number, number, number]) ?? bounds,
+        footprint: sceneOverlay?.footprint ?? null,
         opacity: layerOpacity,
         label: `Stretch ${params.p_low}-${params.p_high}%`,
         visible: true,
@@ -836,11 +1407,24 @@ export function WorkspacePage() {
   const exportActiveOverlayPng = () => {
     const last = [...overlays].reverse().find(
       (o) =>
-        (o.kind === 'index' || o.kind === 'change' || o.kind === 'terrain' || o.kind === 'detection') &&
+        (o.kind === 'classify' ||
+          o.kind === 'index' ||
+          o.kind === 'change' ||
+          o.kind === 'terrain' ||
+          o.kind === 'detection') &&
         o.url,
     );
     if (!last?.url) {
       setError('No processed overlay to export — run an index, composite, or stretch first');
+      return;
+    }
+    if (
+      (last.kind === 'classify' || last.id.startsWith('classify-')) &&
+      classificationResult
+    ) {
+      void classificationService
+        .downloadDecoratedPng(classificationResult, focusScene?.id || 'scene')
+        .catch((err) => setError(getErrorMessage(err)));
       return;
     }
     const a = document.createElement('a');
@@ -848,6 +1432,646 @@ export function WorkspacePage() {
     a.download = `${last.label.replace(/\W+/g, '_')}.png`;
     a.click();
   };
+
+  const exportActiveOverlayGeotiff = async () => {
+    const last = [...overlays].reverse().find(
+      (o) =>
+        (o.kind === 'classify' ||
+          o.kind === 'index' ||
+          o.kind === 'change' ||
+          o.kind === 'terrain' ||
+          o.kind === 'detection' ||
+          o.kind === 'scene') &&
+        (o.url || o.demGrid?.length),
+    );
+    if (!last) {
+      setError('No processed overlay to export as GeoTIFF — run a procedure first');
+      return;
+    }
+    await downloadLayerGeotiff(last);
+  };
+
+  const downloadLayerGeotiff = async (layer: (typeof overlays)[number]) => {
+    setGeotiffBusy(true);
+    setGeotiffLayerId(layer.id);
+    setError(null);
+    setToolStatus(`Exporting ${layer.label} GeoTIFF…`);
+    try {
+      const isClassify =
+        layer.kind === 'classify' ||
+        layer.id.startsWith('classify-') ||
+        /^LULC\b/i.test(layer.label);
+      if (isClassify && classificationResult) {
+        const sceneId =
+          layer.sceneId || focusScene?.id || classificationResult.metadata?.scene_id;
+        if (!sceneId || typeof sceneId !== 'string') {
+          throw new Error('Missing scene id for classification GeoTIFF');
+        }
+        // Use current overlay pixels (includes recolor) + class areas for legend
+        const overlayB64 = layer.url
+          ? await compositeService.overlayUrlToBase64(layer.url)
+          : classificationResult.overlay_base64;
+        await classificationService.downloadGeotiff(
+          {
+            ...classificationResult,
+            overlay_base64: overlayB64,
+            bounds: [...layer.bounds],
+          },
+          sceneId,
+        );
+        setLastMessage(
+          `Downloaded GeoTIFF · LULC map sheet with legend (${Math.round(classificationResult.total_area_km2)} km²)`,
+        );
+        return;
+      }
+
+      const filename = `${layer.label.replace(/\W+/g, '_') || layer.kind}.tif`;
+      if (layer.demGrid?.length) {
+        await compositeService.downloadGeotiff({
+          bounds: [...layer.bounds],
+          filename,
+          dem_grid: layer.demGrid,
+        });
+      } else if (layer.url) {
+        const overlay_base64 = await compositeService.overlayUrlToBase64(layer.url);
+        await compositeService.downloadGeotiff({
+          bounds: [...layer.bounds],
+          filename,
+          overlay_base64,
+          procedure: 'overlay',
+        });
+      } else {
+        throw new Error('Layer has no raster to export');
+      }
+      setLastMessage(`Downloaded GeoTIFF · ${layer.label}`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setGeotiffBusy(false);
+      setGeotiffLayerId(null);
+      setToolStatus(null);
+    }
+  };
+
+  // Host SDK imagery actions for optical plugins (true color, FCC, indices)
+  useEffect(() => {
+    const COMPOSITE_ALLOW = new Set<string>([
+      'true_color',
+      'false_color_infrared',
+      'false_color_agriculture',
+      'false_color_urban',
+      'swir_composite',
+      'geology',
+      'atmospheric_penetration',
+      'land_water',
+      'vegetation_health',
+      'burn_severity',
+    ]);
+    const INDEX_ALLOW = new Set<string>([
+      'NDVI',
+      'NDWI',
+      'NDBI',
+      'SAVI',
+      'EVI',
+      'NDMI',
+      'NBR',
+      'BSI',
+    ]);
+
+    setImageryHandlers({
+      clearTrueColor: () => {
+        clearMapLayer({
+          id: 'composite-true_color',
+          labelIncludes: 'true color',
+          restoreScenes: true,
+        });
+        setActiveToolId(null);
+        setToolStatus(null);
+      },
+      clearMapLayer: (params) => {
+        clearMapLayer({
+          id: typeof params?.layer_id === 'string' ? params.layer_id : undefined,
+          labelIncludes:
+            typeof params?.label_includes === 'string'
+              ? params.label_includes
+              : undefined,
+          restoreScenes: params?.restore_scenes !== false,
+        });
+      },
+      requestAoiDraw: async (params) => {
+        const mode = params?.mode === 'poly' ? 'aoi-poly' : 'aoi-rect';
+        setMapTool(mode as MapTool);
+        setToolStatus(
+          mode === 'aoi-poly'
+            ? 'Poly AOI: click vertices, double-click to finish'
+            : 'Rect AOI: click two opposite corners',
+        );
+        return {
+          ok: true,
+          mode: params?.mode === 'poly' ? 'poly' : 'rect',
+          message:
+            mode === 'aoi-poly'
+              ? 'Draw a polygon AOI on the map, then run search'
+              : 'Draw a rectangle AOI on the map, then run search',
+        };
+      },
+      getAoiGeometry: async () => {
+        const store = useWorkflowStore.getState();
+        let feature: GeoJSON.Feature | null = store.aoiGeoJson;
+        if (
+          (!feature || feature.geometry?.type !== 'Polygon') &&
+          store.drawnFeature?.type === 'Polygon' &&
+          store.drawnFeature.geometry?.type === 'Polygon'
+        ) {
+          feature = {
+            type: 'Feature',
+            properties: { source: 'drawn' },
+            geometry: store.drawnFeature.geometry,
+          };
+        }
+        if (!feature || feature.geometry?.type !== 'Polygon') {
+          return {
+            ok: false,
+            feature: null,
+            bbox: null,
+            message: 'No AOI yet — use Select AOI in the plugin panel',
+          };
+        }
+        const ring = (feature.geometry as GeoJSON.Polygon).coordinates[0] || [];
+        const lons = ring.map((c) => c[0]);
+        const lats = ring.map((c) => c[1]);
+        const bbox: [number, number, number, number] = [
+          Math.min(...lons),
+          Math.min(...lats),
+          Math.max(...lons),
+          Math.max(...lats),
+        ];
+        return {
+          ok: true,
+          feature,
+          geometry: feature.geometry,
+          bbox,
+          message: 'AOI ready',
+        };
+      },
+      importVector: async (params) => {
+        const filename = String(params?.filename || 'upload.kml');
+        const content = String(params?.content_base64 || '');
+        if (!content) {
+          throw new Error('content_base64 required for vector import');
+        }
+        const result = await shapeSearchService.importVector({
+          filename,
+          content_base64: content,
+          format: params?.format,
+        });
+        setLastMessage(result.message);
+        return {
+          ok: true,
+          geojson: result.geojson,
+          feature_count: result.feature_count,
+          format: result.format,
+          message: result.message,
+        };
+      },
+      runShapeSearch: async (params) => {
+        if (!focusScene) {
+          throw new Error('Turn Eye On for a scene first (any imagery on the map).');
+        }
+        const store = useWorkflowStore.getState();
+        let feature: GeoJSON.Feature | null = store.aoiGeoJson;
+        if (
+          (!feature || feature.geometry?.type !== 'Polygon') &&
+          store.drawnFeature?.type === 'Polygon' &&
+          store.drawnFeature.geometry?.type === 'Polygon'
+        ) {
+          feature = {
+            type: 'Feature',
+            properties: { source: 'drawn' },
+            geometry: store.drawnFeature.geometry,
+          };
+        }
+        if (!feature || feature.geometry?.type !== 'Polygon') {
+          throw new Error(
+            'Draw an AOI over the cloud-free search area first (Select AOI).',
+          );
+        }
+        const aoi = feature.geometry as GeoJSON.Polygon;
+        const ring = aoi.coordinates[0] || [];
+        const lons = ring.map((c) => c[0]);
+        const lats = ring.map((c) => c[1]);
+        const bbox: [number, number, number, number] = [
+          Math.min(...lons),
+          Math.min(...lats),
+          Math.max(...lons),
+          Math.max(...lats),
+        ];
+        setToolLoading(true);
+        setActiveToolId('shape-search-result');
+        setToolStatus('Searching AOI for shapes / objects…');
+        setError(null);
+        try {
+          const result = await shapeSearchService.run({
+            scene_id: focusScene.id,
+            aoi,
+            bbox,
+            template_geojson: params?.template_geojson ?? null,
+            template_base64: params?.template_base64,
+            template_format: params?.template_format,
+            template_filename: params?.template_filename,
+            confidence_min: params?.confidence_min ?? 0.35,
+            max_results: params?.max_results ?? 40,
+          });
+          const layerId = result.layer_id || 'shape-search-result';
+          const sceneOverlay = overlays.find(
+            (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+          );
+          presentMapLayer({
+            id: layerId,
+            kind: 'detection',
+            sceneId: focusScene.id,
+            label:
+              result.mode === 'template_shape_match'
+                ? `Shape matches (${result.count})`
+                : `Objects except water (${result.count})`,
+            url: '',
+            bounds: result.bounds as [number, number, number, number],
+            footprint: sceneOverlay?.footprint ?? null,
+            geojson: result.geojson,
+            presentation: 'vector_geojson',
+            hideSiblingKinds: false,
+          });
+          useWorkflowStore.getState().setMapChrome({
+            compass: true,
+            scaleBar: true,
+            coordinates: true,
+            grid: true,
+          });
+          setLastMessage(result.message);
+          setMapTool('navigate');
+          return {
+            ok: true,
+            mode: result.mode,
+            layer_id: layerId,
+            count: result.count,
+            message: result.message,
+            formula: result.formula,
+            presentation: 'vector_geojson',
+            bounds: result.bounds,
+            geojson: result.geojson,
+          };
+        } finally {
+          setToolLoading(false);
+          setToolStatus(null);
+        }
+      },
+      renderTrueColor: async () => {
+        if (!focusScene) {
+          throw new Error('Select an optical satellite scene first (eye icon).');
+        }
+        const blocked =
+          pluginOpticalBlockReason(focusScene.collection) ||
+          opticalProcessingBlockReason(focusScene.collection);
+        if (blocked) {
+          throw new Error(blocked);
+        }
+        const recipe = trueColorBandRecipe(focusScene.collection);
+        setToolLoading(true);
+        setActiveToolId('composite-true_color');
+        setToolStatus('Rendering true color composite…');
+        setError(null);
+        try {
+          const sceneOverlay = overlays.find(
+            (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+          );
+          const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
+          const result = await compositeService.render({
+            preset: 'true_color',
+            scene_id: focusScene.id,
+            collection: focusScene.collection,
+            bbox: [...bounds],
+            p_low: 2,
+            p_high: 98,
+            gamma: 1.0,
+            brightness: 1.0,
+            contrast: 1.0,
+          });
+          setCompositeResult(result);
+          setLastLegend((result.legend as LegendInfo | null) ?? null);
+          const fp =
+            (result.footprint as GeoJSON.Polygon | null | undefined) ??
+            sceneOverlay?.footprint ??
+            null;
+          const presented = presentMapLayer({
+            id: 'composite-true_color',
+            kind: 'composite',
+            sceneId: focusScene.id,
+            label: result.label,
+            url: compositeService.toDataUrl(result.overlay_base64),
+            bounds: (result.bounds as [number, number, number, number]) ?? bounds,
+            footprint: fp,
+            presentation: resolveMapPresentation('optical_true_color'),
+            hideSiblingKinds: true,
+          });
+          const message = `${result.message || result.formula} · ${presented.messageSuffix}`;
+          setLastMessage(message);
+          return {
+            ok: true,
+            preset: 'true_color',
+            layer_id: 'composite-true_color',
+            label: result.label,
+            formula: result.formula,
+            band_recipe: recipe,
+            presentation: 'prefer_scene_tiles',
+            message,
+            bounds: result.bounds,
+          };
+        } finally {
+          setToolLoading(false);
+          setToolStatus(null);
+        }
+      },
+      renderComposite: async (params) => {
+        if (!focusScene) {
+          throw new Error('Select an optical satellite scene first (eye icon).');
+        }
+        const blocked =
+          pluginOpticalBlockReason(focusScene.collection) ||
+          opticalProcessingBlockReason(focusScene.collection);
+        if (blocked) {
+          throw new Error(blocked);
+        }
+        const presetRaw = String(params?.preset || '').trim();
+        if (!COMPOSITE_ALLOW.has(presetRaw)) {
+          throw new Error(`Unsupported composite preset: ${presetRaw || '(empty)'}`);
+        }
+        const preset = presetRaw as CompositePreset;
+        const toolKey = String(params?.plugin_id || preset);
+        setToolLoading(true);
+        setActiveToolId(`composite-${preset}`);
+        setToolStatus(`Rendering ${preset.replaceAll('_', ' ')}…`);
+        setError(null);
+        try {
+          const sceneOverlay = overlays.find(
+            (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+          );
+          const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
+          const stretch =
+            preset === 'true_color'
+              ? { p_low: 2, p_high: 98, gamma: 1.0, brightness: 1.0, contrast: 1.0 }
+              : stretchParams;
+          const result = await compositeService.render({
+            preset,
+            scene_id: focusScene.id,
+            collection: focusScene.collection,
+            bbox: [...bounds],
+            ...stretch,
+          });
+          setCompositeResult(result);
+          setLastLegend((result.legend as LegendInfo | null) ?? null);
+          const fp =
+            (result.footprint as GeoJSON.Polygon | null | undefined) ??
+            sceneOverlay?.footprint ??
+            null;
+          const layerId = `composite-${preset}`;
+          const presented = presentMapLayer({
+            id: layerId,
+            kind: 'composite',
+            sceneId: focusScene.id,
+            label: result.label,
+            url: compositeService.toDataUrl(result.overlay_base64),
+            bounds: (result.bounds as [number, number, number, number]) ?? bounds,
+            footprint: fp,
+            presentation: resolveMapPresentation(toolKey),
+            hideSiblingKinds: true,
+          });
+          const message = `${result.message || result.formula} · ${presented.messageSuffix}`;
+          setLastMessage(message);
+          return {
+            ok: true,
+            preset,
+            layer_id: layerId,
+            label: result.label,
+            formula: result.formula,
+            presentation: resolveMapPresentation(toolKey),
+            message,
+            bounds: result.bounds,
+          };
+        } finally {
+          setToolLoading(false);
+          setToolStatus(null);
+        }
+      },
+      renderIndex: async (params) => {
+        if (!focusScene) {
+          throw new Error('Select an optical satellite scene first (eye icon).');
+        }
+        const blocked =
+          pluginOpticalBlockReason(focusScene.collection) ||
+          opticalProcessingBlockReason(focusScene.collection);
+        if (blocked) {
+          throw new Error(blocked);
+        }
+        const indexRaw = String(params?.index || '')
+          .trim()
+          .toUpperCase();
+        if (!INDEX_ALLOW.has(indexRaw)) {
+          throw new Error(`Unsupported spectral index: ${indexRaw || '(empty)'}`);
+        }
+        const index = indexRaw as IndexName;
+        const toolKey = String(params?.plugin_id || index);
+        setToolLoading(true);
+        setActiveToolId(`index-${index}`);
+        setToolStatus(`Computing ${index}…`);
+        setError(null);
+        try {
+          const sceneOverlay = overlays.find(
+            (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+          );
+          const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
+          const ramp =
+            (typeof params?.colormap === 'string' && params.colormap
+              ? (params.colormap as ColormapName)
+              : null) ?? selectedColormap;
+          const result = await analyticsService.computeIndex(
+            index,
+            focusScene.id,
+            bounds,
+            ramp,
+          );
+          setIndexResult(result);
+          setSelectedIndex(index);
+          if (result.colormap) {
+            setSelectedColormap(result.colormap as ColormapName);
+          }
+          setLastLegend(result.legend ?? null);
+          const layerId = `index-${focusScene.id}-${index}`;
+          if (result.overlay_base64 && result.bounds) {
+            presentMapLayer({
+              id: layerId,
+              kind: 'index',
+              sceneId: focusScene.id,
+              label: `${index}${result.colormap ? ` (${result.colormap})` : ''}`,
+              url: analyticsService.toDataUrl(result.overlay_base64),
+              bounds: result.bounds as [number, number, number, number],
+              footprint: sceneOverlay?.footprint ?? null,
+              presentation: resolveMapPresentation(toolKey),
+              hideSiblingKinds: true,
+            });
+          }
+          const message = `${result.formula || index} · ramp ${result.colormap || ramp || 'default'}`;
+          setLastMessage(message);
+          return {
+            ok: true,
+            index,
+            layer_id: layerId,
+            formula: result.formula,
+            colormap: result.colormap,
+            legend: result.legend ?? null,
+            presentation: resolveMapPresentation(toolKey),
+            message,
+            bounds: result.bounds,
+          };
+        } finally {
+          setToolLoading(false);
+          setToolStatus(null);
+        }
+      },
+      exportGeotiff: async (params) => {
+        if (!focusScene) {
+          throw new Error('Select an optical satellite scene first (eye icon).');
+        }
+        const blocked =
+          pluginOpticalBlockReason(focusScene.collection) ||
+          opticalProcessingBlockReason(focusScene.collection);
+        if (blocked) {
+          throw new Error(blocked);
+        }
+        const store = useWorkflowStore.getState();
+        const preferredId =
+          (typeof params?.layer_id === 'string' && params.layer_id) ||
+          (typeof params?.preset === 'string' && params.preset
+            ? `composite-${params.preset}`
+            : null) ||
+          (typeof params?.index === 'string' && params.index
+            ? `index-${focusScene.id}-${String(params.index).toUpperCase()}`
+            : null) ||
+          'composite-true_color';
+        let layer =
+          store.overlays.find((o) => o.id === preferredId && o.visible !== false) ||
+          store.overlays.find(
+            (o) =>
+              (o.kind === 'composite' || o.kind === 'index') &&
+              o.visible !== false &&
+              o.sceneId === focusScene.id,
+          );
+        if (!layer?.url && preferredId === 'composite-true_color') {
+          const sceneOverlay = store.overlays.find(
+            (o) => o.kind === 'scene' && o.sceneId === focusScene.id,
+          );
+          const bounds = sceneOverlay?.bounds ?? sceneBounds(focusScene, place);
+          const result = await compositeService.render({
+            preset: 'true_color',
+            scene_id: focusScene.id,
+            collection: focusScene.collection,
+            bbox: [...bounds],
+            p_low: 2,
+            p_high: 98,
+            gamma: 1.0,
+            brightness: 1.0,
+            contrast: 1.0,
+          });
+          setCompositeResult(result);
+          upsertOverlay({
+            id: 'composite-true_color',
+            kind: 'composite',
+            sceneId: focusScene.id,
+            url: compositeService.toDataUrl(result.overlay_base64),
+            bounds: (result.bounds as [number, number, number, number]) ?? bounds,
+            footprint:
+              (result.footprint as GeoJSON.Polygon | null | undefined) ??
+              sceneOverlay?.footprint ??
+              null,
+            opacity: store.layerOpacity,
+            label: result.label,
+            visible: true,
+          });
+          layer = useWorkflowStore
+            .getState()
+            .overlays.find((o) => o.id === 'composite-true_color');
+        }
+        if (!layer?.url) {
+          throw new Error('Overlay not available for GeoTIFF export — render first');
+        }
+        const overlay_base64 = await compositeService.overlayUrlToBase64(layer.url);
+        const safeLabel = (params?.filename || layer.label || 'optical')
+          .replace(/\W+/g, '_')
+          .slice(0, 48);
+        const filename = `${safeLabel}_${focusScene.id}.tif`;
+        const procedure = layer.kind === 'index' ? 'index' : 'composite';
+        const preset =
+          (typeof params?.preset === 'string' && params.preset) ||
+          (layer.id.startsWith('composite-')
+            ? layer.id.replace(/^composite-/, '')
+            : 'true_color');
+        await compositeService.downloadGeotiff({
+          bounds: [...layer.bounds],
+          filename,
+          overlay_base64,
+          procedure,
+          preset,
+          scene_id: focusScene.id,
+        });
+        setLastMessage(`Downloaded GeoTIFF · ${layer.label}`);
+        return { ok: true, filename, format: 'geotiff', layer_id: layer.id };
+      },
+      exportMapJpeg: async ({ dpi = 300, title }) => {
+        const host = mapHostRef.current;
+        if (!host) {
+          throw new Error('Map host not ready');
+        }
+        const chrome = useWorkflowStore.getState().mapChrome;
+        useWorkflowStore.setState({
+          mapChrome: { ...chrome, scaleBar: true, compass: true, grid: true },
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        const mapElement =
+          (host.querySelector('.leaflet-container') as HTMLElement | null) || host;
+        const legend =
+          lastLegend || changeResult?.legend || indexResult?.legend || null;
+        const safeName = (place?.name || 'map').replace(/\W+/g, '_').slice(0, 40);
+        const filename = `sateye-optical-${safeName}-${dpi}dpi.jpg`;
+        setExporting(true);
+        try {
+          await exportMapJpeg({
+            mapElement,
+            title: title || 'SAT EYE Optical Map',
+            placeName: place?.name,
+            legend,
+            filename,
+            dpi,
+          });
+        } finally {
+          setExporting(false);
+        }
+        setLastMessage(`Exported map JPEG · ${dpi} DPI`);
+        return { ok: true, filename, dpi, format: 'jpeg' };
+      },
+    });
+    return () => setImageryHandlers(null);
+  }, [
+    focusScene,
+    overlays,
+    place,
+    lastLegend,
+    changeResult,
+    indexResult,
+    stretchParams,
+    selectedColormap,
+    setImageryHandlers,
+    setMapTool,
+    upsertOverlay,
+  ]);
 
   const deactivateTool = useCallback(
     (tool: ToolboxTool) => {
@@ -915,6 +2139,27 @@ export function WorkspacePage() {
       }
       if (action.type === 'process') {
         setProcessFilter({ brightness: 1, contrast: 1, gamma: 1 });
+        if (
+          action.op === 'true_color' ||
+          action.op === 'false_color' ||
+          action.op === 'agriculture' ||
+          action.op === 'swir_composite' ||
+          action.op === 'urban_buildup'
+        ) {
+          removeOverlaysByKind('composite');
+          setCompositeResult(null);
+          // Restore eye tiles for the focused scene if still visible
+          const state = useWorkflowStore.getState();
+          for (const o of state.overlays) {
+            if (
+              o.kind === 'scene' &&
+              state.focusSceneId &&
+              o.sceneId === state.focusSceneId
+            ) {
+              state.setOverlayVisible(o.id, true);
+            }
+          }
+        }
       }
     },
     [
@@ -932,6 +2177,19 @@ export function WorkspacePage() {
   );
 
   const onTool = async (tool: ToolboxTool) => {
+    if (!catalogFilters.satelliteId) {
+      setError('Select a satellite first to activate toolbox options');
+      setToolStatus('Select a satellite to use tools');
+      return;
+    }
+    // Optical detectors/change use professional spectral recipes.
+    // AI tools other than Ship Detection stay permanently inactive.
+    // (Former high-res-only gate removed.)
+    if (tool.inactive) {
+      setError(`${tool.label} is inactive.`);
+      return;
+    }
+
     // Clicking the active tool again turns it off
     if (activeToolId === tool.id) {
       deactivateTool(tool);
@@ -1067,10 +2325,10 @@ export function WorkspacePage() {
         lastLegend || changeResult?.legend || indexResult?.legend || null;
       await exportMapJpeg({
         mapElement,
-        title: 'EarthVision Map Export',
+        title: 'SAT EYE Map Export',
         placeName: place?.name,
         legend,
-        filename: `earthvision-${(place?.name || 'map').replace(/\W+/g, '_').slice(0, 40)}.jpg`,
+        filename: `sateye-${(place?.name || 'map').replace(/\W+/g, '_').slice(0, 40)}.jpg`,
       });
     } catch (err) {
       setError(getErrorMessage(err));
@@ -1082,33 +2340,52 @@ export function WorkspacePage() {
   const legend: LegendInfo | null =
     lastLegend || changeResult?.legend || indexResult?.legend || null;
 
-  const filterStyle = {
-    filter: `brightness(${processFilter.brightness}) contrast(${processFilter.contrast})`,
-  };
+  const filterStyle =
+    processFilter.brightness !== 1 || processFilter.contrast !== 1
+      ? {
+          filter: `brightness(${processFilter.brightness}) contrast(${processFilter.contrast})`,
+        }
+      : undefined;
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg)]">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--line)] bg-white px-3 py-2 sm:px-4">
         <div className="min-w-0">
           <div className="font-display text-sm font-semibold tracking-wide sm:text-base">
-            EarthVision
+            SAT EYE Pakistan
           </div>
           <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--muted)]">
-            Light Explorer
+            Eye In Sky
           </div>
         </div>
 
         <div className="flex items-center gap-2">
           {isAdmin && (
-            <button
-              type="button"
-              className="ev-btn inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] px-2.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--bg)]"
-              onClick={() => setAdminOpen(true)}
-              title="Manage client accounts"
-            >
-              <Shield className="h-4 w-4 text-[var(--accent)]" />
-              <span className="hidden sm:inline">Admin</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="ev-btn inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 py-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white"
+                onClick={() => {
+                  setAdminTab('clients');
+                  setAdminOpen(true);
+                }}
+                title="Admin only: approve clients, tools, satellites"
+              >
+                <Shield className="h-4 w-4" />
+                <span>Admin · Clients</span>
+              </button>
+              <button
+                type="button"
+                className="ev-btn inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] px-2.5 py-2 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--accent-soft)]"
+                onClick={() => {
+                  setAdminTab('satellites');
+                  setAdminOpen(true);
+                }}
+                title="Admin only: add satellite catalog APIs"
+              >
+                <span>Add Satellite API</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1120,7 +2397,7 @@ export function WorkspacePage() {
             onClick={() => setToolboxOpen(!toolboxOpen)}
           >
             <Wrench className="h-4 w-4" />
-            Toolboxes ({toolCount})
+            Tools ({toolCount})
           </button>
           <span className="hidden max-w-[10rem] truncate text-xs text-[var(--muted)] sm:inline">
             {user?.full_name}
@@ -1131,7 +2408,16 @@ export function WorkspacePage() {
         </div>
       </header>
 
-      {adminOpen && isAdmin && <AdminPanel onClose={() => setAdminOpen(false)} />}
+      {adminOpen && isAdmin && (
+        <AdminPanel
+          key={adminTab}
+          initialTab={adminTab}
+          onClose={() => {
+            setAdminOpen(false);
+            setSatelliteRefreshKey((n) => n + 1);
+          }}
+        />
+      )}
 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-[min(21rem,100%)] shrink-0 flex-col gap-3 overflow-y-auto border-r border-[var(--line)] bg-white p-3 sm:p-4">
@@ -1142,7 +2428,30 @@ export function WorkspacePage() {
           )}
 
           {step === 'place' && (
-            <PlaceStep onSelect={loadScenesForPlace} busy={loadingScenes} />
+            <PlaceStep
+              onSelect={loadScenesForPlace}
+              busy={loadingScenes}
+              filters={catalogFilters}
+              onFiltersChange={setCatalogFilters}
+              isAdmin={isAdmin}
+              satelliteRefreshKey={satelliteRefreshKey}
+              onOpenSatelliteAdmin={
+                isAdmin
+                  ? () => {
+                      setAdminTab('satellites');
+                      setAdminOpen(true);
+                    }
+                  : undefined
+              }
+              onOpenFolderRepoAdmin={
+                isAdmin
+                  ? () => {
+                      setAdminTab('folder-repos');
+                      setAdminOpen(true);
+                    }
+                  : undefined
+              }
+            />
           )}
 
           {step === 'browse' && place && (
@@ -1153,6 +2462,9 @@ export function WorkspacePage() {
               focusSceneId={focusSceneId}
               loading={loadingScenes}
               loadingOverlayIds={loadingOverlayIds}
+              satelliteLabel={catalogFilters.satelliteLabel}
+              dateFrom={catalogFilters.startDate}
+              dateTo={catalogFilters.endDate}
               onToggleEye={onToggleEye}
               onFocus={(scene) => setFocusSceneId(scene.id)}
               onBack={backToPlace}
@@ -1177,6 +2489,7 @@ export function WorkspacePage() {
             showGrid={mapChrome.grid !== false}
             mapChrome={mapChrome}
             mapCommand={mapCommand}
+            focusContact={focusContact}
             onPlaceClick={onPlaceClick}
             onAoiComplete={(feature) => {
               setAoiGeoJson(feature);
@@ -1191,6 +2504,7 @@ export function WorkspacePage() {
             }}
             onDrawnFeature={onDrawnFeature}
             onMeasure={setMeasureLabel}
+            onViewBoundsChange={setMapViewBbox}
           />
           <MapToolbar
             tool={mapTool}
@@ -1213,7 +2527,30 @@ export function WorkspacePage() {
             hasAoi={Boolean(aoiGeoJson || drawnFeature || bufferGeoJson)}
             exporting={exporting}
           />
+          {/* P2B plugin slots — empty when no active plugins; legacy map chrome unchanged */}
+          <div className="pointer-events-auto absolute left-3 top-14 z-[1000] max-w-[12rem]">
+            <PluginSlotHost
+              slot="left_toolbar"
+              focusPluginId={activePluginSlot === 'left_toolbar' ? activePluginId : null}
+            />
+          </div>
+          <div className="pointer-events-none absolute inset-0 z-[450] overflow-hidden">
+            <PluginSlotHost
+              slot="map_overlay"
+              className="pointer-events-auto h-full w-full"
+              focusPluginId={activePluginSlot === 'map_overlay' ? activePluginId : null}
+            />
+          </div>
           <MapLegend legend={legend} />
+          <LayersPanel
+            overlays={overlays}
+            layerOpacity={layerOpacity}
+            swipeEnabled={Boolean(mapChrome.swipe)}
+            onOpacity={setLayerOpacity}
+            onToggle={(id, visible) => setOverlayVisible(id, visible)}
+            onMove={(id, dir) => moveOverlay(id, dir)}
+            onToggleSwipe={() => toggleMapChrome('swipe')}
+          />
           {mapChrome.splitView && hasVisibleScene && (
             <div className="pointer-events-none absolute inset-y-0 left-1/2 z-[400] w-px bg-[var(--accent)]/70" />
           )}
@@ -1243,141 +2580,168 @@ export function WorkspacePage() {
         </section>
 
         {toolboxOpen ? (
-          <div className="flex w-[min(24rem,100%)] shrink-0 flex-col overflow-hidden">
-            <ToolboxPanel
-              expanded={(expandedToolbox as ToolboxId | null) ?? 'image'}
-              activeToolId={activeToolId}
-              loading={toolLoading}
-              status={toolStatus}
-              overlays={overlays}
-              layerOpacity={layerOpacity}
-              hasScene={hasVisibleScene}
-              hasDrawn={Boolean(drawnFeature)}
-              drawnType={drawnFeature?.type ?? null}
-              bufferLoading={bufferLoading}
-              lastBufferDistance={lastBufferDistance}
-              lastBufferArea={lastBufferArea}
-              lastLegend={lastLegend}
-              lastMessage={lastMessage}
-              mapChrome={mapChrome}
-              allowedTools={allowedTools}
-              onExpand={(id) => setExpandedToolbox(id)}
-              onTool={onTool}
-              onClose={() => setToolboxOpen(false)}
-              onOpacity={setLayerOpacity}
-              onToggleOverlay={(id) => {
-                const layer = overlays.find((o) => o.id === id);
-                if (layer) setOverlayVisible(id, layer.visible === false);
-              }}
-              onRemoveOverlay={removeOverlay}
-              onMoveOverlay={moveOverlay}
-              onReorderOverlays={reorderOverlaysDisplay}
-              onPatchOverlay={patchOverlay}
-              onRenameOverlay={renameOverlay}
-              onApplyBuffer={onApplyBuffer}
-              onClearBuffer={() => {
-                setBufferGeoJson(null);
-                removeOverlaysByKind('buffer');
-                setLastBufferDistance(null);
-                setLastBufferArea(null);
-              }}
-              indexResult={indexResult}
-              compositeResult={compositeResult}
-              stretchResult={stretchResult}
-              stretchParams={stretchParams}
-              colormap={selectedColormap}
-              onComposite={(preset) => void runComposite(preset)}
-              onIndexTool={(index) => void runIndex(index)}
-              onColormapChange={(cmap) => {
-                setSelectedColormap(cmap);
-                if (indexResult?.index) {
-                  void runIndex(indexResult.index as IndexName, cmap);
-                }
-              }}
-              onStretch={() => void runStretch()}
-              onStretchParams={(patch) =>
-                setStretchParams((s) => ({ ...s, ...patch }))
-              }
-              onEnhance={(op) => applyProcessFilter(op)}
-              onExportIndexPng={() => {
-                if (!indexResult || !focusScene) {
-                  setError('Compute an index first');
-                  return;
-                }
-                if (indexResult.overlay_base64) {
-                  void compositeService.downloadPngFromBase64(
-                    indexResult.overlay_base64,
-                    `${indexResult.index}_${focusScene.id}.png`,
-                  );
-                } else {
-                  void compositeService.downloadIndexPng(
-                    indexResult.index,
-                    focusScene.id,
-                    analysisBbox,
-                  );
-                }
-              }}
-              onExportIndexCsv={() => {
-                if (!indexResult || !focusScene) {
-                  setError('Compute an index first');
-                  return;
-                }
-                void compositeService.downloadIndexCsv(indexResult.index, focusScene.id);
-              }}
-              onExportCompositePng={() => {
-                if (compositeResult?.overlay_base64) {
-                  void compositeService.downloadPngFromBase64(
-                    compositeResult.overlay_base64,
-                    `${compositeResult.preset}.png`,
-                  );
-                } else {
-                  void compositeService.downloadCompositePng(
-                    compositeResult?.preset || 'false_color_infrared',
-                    focusScene?.id,
-                    analysisBbox,
-                  );
-                }
-              }}
-              onExportStretchPng={() => {
-                if (!stretchResult?.overlay_base64) {
-                  setError('Apply histogram stretch first');
-                  return;
-                }
-                void compositeService.downloadPngFromBase64(
-                  stretchResult.overlay_base64,
-                  `stretch_${focusScene?.id || 'aoi'}.png`,
-                );
-              }}
-              onExportOverlayPng={exportActiveOverlayPng}
-            />
+          <div className="flex w-[min(24rem,100%)] shrink-0 flex-col overflow-hidden border-l border-[var(--line)] bg-white">
+            {/* Selected-tool controls stay above the list so Apply / AOI / KML are visible */}
+            {activePluginId === 'object_shape_search' && (
+              <div className="max-h-[58%] shrink-0 overflow-y-auto">
+                <ShapeSearchHostPanel />
+              </div>
+            )}
+            {activePluginSlot === 'right_analysis_panel' &&
+              activePluginId &&
+              activePluginId !== 'object_shape_search' && (
+                <div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-[var(--line)]">
+                  <PluginSlotHost
+                    slot="right_analysis_panel"
+                    focusPluginId={activePluginId}
+                  />
+                </div>
+              )}
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <PluginFirstToolsPanel
+                isAdmin={isAdmin}
+                selectedPluginId={activePluginId}
+                toolRuns={toolRunByPlugin}
+                onClose={() => setToolboxOpen(false)}
+                onOpenAdminTools={(tab) => {
+                  setAdminTab(tab);
+                  setAdminOpen(true);
+                }}
+                onToggleTool={(placement: ToolPlacementNode, checked: boolean) => {
+                  const slot = (placement.execution_slot || 'right_analysis_panel') as
+                    | 'left_toolbar'
+                    | 'right_analysis_panel'
+                    | 'map_overlay'
+                    | 'results_panel';
+                  const now = new Date().toISOString();
+
+                  if (!checked) {
+                    // Uncheck: clear selection, analysis, and host-applied overlay
+                    if (activePluginId === placement.plugin_id) {
+                      setActivePluginId(null);
+                    }
+                    clearToolRun(placement.plugin_id);
+                    clearAnalysisResult(placement.plugin_id);
+                    const handlers = getImageryHandlers();
+                    if (
+                      placement.plugin_id === 'optical_true_color' ||
+                      placement.plugin_id === 'true_color'
+                    ) {
+                      void handlers?.clearTrueColor?.();
+                    }
+                    if (placement.plugin_id === 'object_shape_search') {
+                      void handlers?.clearMapLayer?.({
+                        layer_id: 'shape-search-result',
+                        label_includes: 'Shape matches',
+                        restore_scenes: true,
+                      });
+                      void handlers?.clearMapLayer?.({
+                        label_includes: 'Objects except water',
+                        restore_scenes: true,
+                      });
+                    }
+                    setLastMessage(`Cleared ${placement.display_name}`);
+                    return;
+                  }
+
+                  // Checking a different tool first clears the previous one
+                  if (activePluginId && activePluginId !== placement.plugin_id) {
+                    clearToolRun(activePluginId);
+                    clearAnalysisResult(activePluginId);
+                    if (
+                      activePluginId === 'optical_true_color' ||
+                      activePluginId === 'true_color'
+                    ) {
+                      void getImageryHandlers()?.clearTrueColor?.();
+                    }
+                  }
+
+                  setActivePluginId(placement.plugin_id);
+                  setActivePluginSlot(slot);
+                  setToolRunStatus({
+                    pluginId: placement.plugin_id,
+                    displayName: placement.display_name,
+                    status: 'selected',
+                    message:
+                      placement.plugin_id === 'object_shape_search'
+                        ? 'Choose how to add an area — Apply stays inactive until AOI is drawn'
+                        : 'Tool selected',
+                    updatedAt: now,
+                  });
+                  setLastMessage(`Selected ${placement.display_name} · ${slot}`);
+
+                  // Host-owned apply for true-color tools (works even if plugin
+                  // pack lacks render_true_color — status is visible on the row).
+                  const isTrueColor =
+                    placement.plugin_id === 'optical_true_color' ||
+                    placement.plugin_id === 'true_color';
+                  if (isTrueColor) {
+                    setToolRunStatus({
+                      pluginId: placement.plugin_id,
+                      displayName: placement.display_name,
+                      status: 'processing',
+                      message: 'Rendering true color on selected scene…',
+                      updatedAt: new Date().toISOString(),
+                    });
+                    void (async () => {
+                      try {
+                        const handlers = getImageryHandlers();
+                        if (!handlers?.renderTrueColor) {
+                          throw new Error('Host imagery apply is not ready');
+                        }
+                        const res = await handlers.renderTrueColor();
+                        setToolRunStatus({
+                          pluginId: placement.plugin_id,
+                          displayName: placement.display_name,
+                          status: 'applied',
+                          message:
+                            typeof res.message === 'string'
+                              ? res.message
+                              : 'True color applied on map',
+                          updatedAt: new Date().toISOString(),
+                        });
+                      } catch (err: unknown) {
+                        setToolRunStatus({
+                          pluginId: placement.plugin_id,
+                          displayName: placement.display_name,
+                          status: 'failed',
+                          message:
+                            getErrorMessage(err) ||
+                            (err instanceof Error ? err.message : 'Could not apply tool'),
+                          updatedAt: new Date().toISOString(),
+                        });
+                      }
+                    })();
+                  }
+                }}
+              />
+              <PluginAnalysisResultsHost />
+              {activePluginSlot === 'results_panel' && (
+                <PluginSlotHost slot="results_panel" focusPluginId={activePluginId} />
+              )}
+            </div>
           </div>
         ) : (
           <div className="flex w-12 shrink-0 flex-col items-center gap-1 border-l border-[var(--line)] bg-white py-2">
             <button
               type="button"
               className="rounded-lg bg-[var(--accent)] p-2 text-white"
-              title="Open toolboxes"
+              title="Open tools"
               onClick={() => setToolboxOpen(true)}
             >
               <Wrench className="h-4 w-4" />
             </button>
-            {TOOLBOXES.slice(0, 6).map((box) => (
-              <button
-                key={box.id}
-                type="button"
-                className="rounded p-1.5 text-[9px] text-[var(--muted)] hover:bg-[var(--accent-soft)]"
-                title={box.title}
-                onClick={() => {
-                  setExpandedToolbox(box.id);
-                  setToolboxOpen(true);
-                }}
-              >
-                {box.title.split(' ')[0]}
-              </button>
-            ))}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+export function WorkspacePage() {
+  return (
+    <PluginHostProvider>
+      <WorkspacePageInner />
+    </PluginHostProvider>
   );
 }
