@@ -5,8 +5,6 @@
   <title>Object / Shape Search</title>
   <style>
     :root {
-      --bg: #0f1714;
-      --panel: #16211c;
       --ink: #e7f0ea;
       --muted: #9bb0a4;
       --accent: #2f6f4e;
@@ -29,7 +27,6 @@
     h1 {
       margin: 0 0 4px;
       font: 600 15px/1.2 "IBM Plex Serif", Georgia, serif;
-      letter-spacing: 0.01em;
     }
     .sub { color: var(--muted); margin: 0 0 10px; font-size: 12px; }
     .status {
@@ -43,7 +40,7 @@
     .status.ok { border-left-color: var(--ok); }
     .status.warn { border-left-color: var(--warn); }
     .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }
-    button, label.filebtn {
+    button, label.filebtn, select {
       appearance: none;
       border: 1px solid #3d5a4a;
       background: linear-gradient(180deg, #2a4a3a, var(--accent));
@@ -51,7 +48,22 @@
       padding: 7px 11px;
       border-radius: 2px;
       cursor: pointer;
-      font: 600 12px/1 "IBM Plex Sans", sans-serif;
+      font: 600 12px/1.2 "IBM Plex Sans", sans-serif;
+    }
+    select {
+      width: 100%;
+      background: #16211c;
+      color: var(--ink);
+      border-color: var(--line);
+      padding: 9px 10px;
+    }
+    button.apply {
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      border-color: #c4a35a;
+      background: linear-gradient(180deg, #3d7a55, #245a3c);
+      width: 100%;
     }
     button.secondary {
       background: transparent;
@@ -59,18 +71,15 @@
       border-color: var(--line);
       font-weight: 500;
     }
-    button:disabled, label.filebtn.disabled {
-      opacity: 0.45;
+    button:disabled, label.filebtn.disabled, select:disabled {
+      opacity: 0.4;
       cursor: not-allowed;
     }
     label.filebtn { display: inline-flex; align-items: center; gap: 6px; }
     input[type="file"] { display: none; }
-    .field {
-      margin: 0 0 8px;
-      color: var(--muted);
-      font-size: 12px;
-    }
+    .field { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
     .field strong { color: var(--ink); font-weight: 600; }
+    .field.ready strong { color: #8fd4a8; }
     input[type="range"] { width: 100%; accent-color: var(--accent2); }
     #err {
       background: rgba(139,58,58,0.18);
@@ -91,45 +100,54 @@
       font-size: 12px;
     }
     #meta { color: #6f8579; font-size: 11px; margin-top: 8px; }
-    ol.steps {
-      margin: 0 0 10px;
-      padding-left: 18px;
-      color: var(--muted);
-      font-size: 12px;
+    .section-label {
+      margin: 10px 0 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent2);
     }
-    ol.steps li { margin: 0 0 3px; }
+    .hint { color: var(--muted); font-size: 11px; margin: 0 0 8px; }
   </style>
 </head>
 <body>
   <h1>Object / Shape Search</h1>
-  <p class="sub">Any eye-on scene · AOI first · optional KML/KMZ template</p>
+  <p class="sub">Draw an area first · optional KML/KMZ · then Apply / Execute</p>
   <div id="gate" class="status warn">Waiting for scene…</div>
-  <ol class="steps">
-    <li>Select AOI over the cloud-free search area</li>
-    <li>Optional: upload a KML/KMZ of the target shape (e.g. carrier outline)</li>
-    <li>Search — with template: similar shapes; without: all objects except water</li>
-  </ol>
+
+  <div class="section-label">1 · Add / draw area</div>
+  <select id="aoi-choice" data-testid="shape-aoi-dropdown">
+    <option value="">Choose how to add an area…</option>
+    <option value="rect">Draw rectangle AOI</option>
+    <option value="poly">Draw polygon AOI</option>
+  </select>
+  <div class="field" id="aoi-state"><strong>Area:</strong> not set — Apply is inactive</div>
+  <p class="hint" id="aoi-hint">Finish drawing on the map. Apply stays inactive until the area is complete.</p>
+
+  <div class="section-label">2 · Optional shape template</div>
   <div class="row">
-    <button type="button" id="aoi-rect">Select AOI (rect)</button>
-    <button type="button" id="aoi-poly" class="secondary">AOI polygon</button>
-  </div>
-  <div class="field" id="aoi-state"><strong>AOI:</strong> not set</div>
-  <div class="row">
-    <label class="filebtn" id="filelabel">
+    <label class="filebtn disabled" id="filelabel">
       Upload KML / KMZ
-      <input type="file" id="file" accept=".kml,.kmz,.json,.geojson,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz" />
+      <input type="file" id="file" accept=".kml,.kmz,.json,.geojson,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz" disabled />
     </label>
-    <button type="button" id="clear-template" class="secondary">Clear template</button>
+    <button type="button" id="clear-template" class="secondary" disabled>Clear template</button>
   </div>
   <div class="field" id="template-state"><strong>Template:</strong> none — will search all non-water objects</div>
+
+  <div class="section-label">3 · Confidence</div>
   <div class="field">
-    <strong>Confidence</strong>
     <input type="range" id="conf" min="15" max="80" value="35" />
     <span id="conf-val">0.35</span>
   </div>
+
   <div id="err" hidden></div>
+  <div class="section-label">4 · Run</div>
   <div class="row">
-    <button type="button" id="search">Search in AOI</button>
+    <button type="button" id="search" class="apply" disabled>Apply / Execute</button>
+  </div>
+  <p class="hint" id="apply-hint">Apply / Execute is inactive until you draw an area from the dropdown.</p>
+  <div class="row">
     <button type="button" id="clear" class="secondary">Clear results</button>
   </div>
   <div id="out">Result: —</div>

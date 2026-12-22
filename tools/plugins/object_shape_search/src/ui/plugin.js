@@ -59,13 +59,31 @@
   }
   function setBusy(busy) {
     var hasScene = !!(sceneState && sceneState.scene_id);
-    el("search").disabled = busy || !hasScene;
-    el("aoi-rect").disabled = busy || !hasScene;
-    el("aoi-poly").disabled = busy || !hasScene;
+    el("search").disabled = busy || !hasScene || !aoiReady;
+    el("aoi-choice").disabled = busy || !hasScene;
     el("clear").disabled = busy;
     el("clear-template").disabled = busy || !templateGeojson;
-    el("file").disabled = busy || !hasScene;
-    el("filelabel").className = "filebtn" + (busy || !hasScene ? " disabled" : "");
+    el("file").disabled = busy || !hasScene || !aoiReady;
+    el("filelabel").className = "filebtn" + (busy || !hasScene || !aoiReady ? " disabled" : "");
+    el("apply-hint").hidden = aoiReady;
+    el("aoi-hint").hidden = aoiReady;
+  }
+  function setAoiUi(ready, bbox) {
+    aoiReady = !!ready;
+    var node = el("aoi-state");
+    if (aoiReady) {
+      node.className = "field ready";
+      if (bbox && bbox.length === 4) {
+        node.innerHTML =
+          "<strong>Area ready</strong> · bbox " +
+          bbox.map(function (x) { return Number(x).toFixed(4); }).join(", ");
+      } else {
+        node.innerHTML = "<strong>Area ready</strong> — Apply is active";
+      }
+    } else {
+      node.className = "field";
+      node.innerHTML = "<strong>Area:</strong> not set — Apply is inactive";
+    }
   }
   function applyScene(scene) {
     sceneState = scene || null;
@@ -93,7 +111,7 @@
         return refreshAoi();
       })
       .then(function () {
-        return callHost("host.resize", { height: document.body.scrollHeight + 12 });
+        return callHost("host.resize", { height: Math.max(480, document.body.scrollHeight + 12) });
       })
       .catch(function (e) {
         showErr(e && e.message ? e.message : String(e));
@@ -101,18 +119,11 @@
   }
   function refreshAoi() {
     return callHost("host.getAoiGeometry", {}).then(function (res) {
-      aoiReady = !!(res && res.ok && res.geometry);
-      if (aoiReady) {
-        var b = res.bbox || [];
-        el("aoi-state").innerHTML =
-          "<strong>AOI:</strong> ready · bbox " +
-          b.map(function (x) { return Number(x).toFixed(4); }).join(", ");
-      } else {
-        el("aoi-state").innerHTML = "<strong>AOI:</strong> not set";
-      }
+      setAoiUi(!!(res && res.ok && res.geometry), res && res.bbox);
+      setBusy(false);
     }).catch(function () {
-      aoiReady = false;
-      el("aoi-state").innerHTML = "<strong>AOI:</strong> not set";
+      setAoiUi(false, null);
+      setBusy(false);
     });
   }
   function fileToBase64(file) {
@@ -135,32 +146,34 @@
     parentOrigin === "*" ? "*" : parentOrigin
   );
   refreshScene();
-  setInterval(refreshScene, 4000);
+  setInterval(refreshScene, 2500);
+  callHost("host.resize", { height: 520 }).catch(function () {});
 
   el("conf").addEventListener("input", function () {
     el("conf-val").textContent = confValue().toFixed(2);
   });
 
-  el("aoi-rect").addEventListener("click", function () {
+  el("aoi-choice").addEventListener("change", function () {
     clearErr();
-    callHost("host.requestAoiDraw", { mode: "rect" })
+    var mode = el("aoi-choice").value;
+    if (mode !== "rect" && mode !== "poly") return;
+    callHost("host.requestAoiDraw", { mode: mode })
       .then(function (res) {
-        el("out").textContent = (res && res.message) || "Draw AOI on the map…";
-        return callHost("host.resize", { height: document.body.scrollHeight + 12 });
-      })
-      .catch(function (e) { showErr(e && e.message ? e.message : String(e)); });
-  });
-  el("aoi-poly").addEventListener("click", function () {
-    clearErr();
-    callHost("host.requestAoiDraw", { mode: "poly" })
-      .then(function (res) {
-        el("out").textContent = (res && res.message) || "Draw AOI polygon on the map…";
+        el("out").textContent =
+          (res && res.message) ||
+          (mode === "rect" ? "Draw a rectangle on the map…" : "Draw a polygon on the map…");
+        return callHost("host.resize", { height: Math.max(480, document.body.scrollHeight + 12) });
       })
       .catch(function (e) { showErr(e && e.message ? e.message : String(e)); });
   });
 
   el("file").addEventListener("change", function () {
     clearErr();
+    if (!aoiReady) {
+      showErr("Draw an area first, then upload a KML/KMZ template.");
+      el("file").value = "";
+      return;
+    }
     var f = el("file").files && el("file").files[0];
     if (!f) return;
     setBusy(true);
@@ -182,7 +195,7 @@
           "<strong>Template:</strong> " + f.name + " · " + n + " feature(s) — shape match mode";
         el("out").textContent = (res && res.message) || "Template ready";
         setBusy(false);
-        return callHost("host.resize", { height: document.body.scrollHeight + 12 });
+        return callHost("host.resize", { height: Math.max(480, document.body.scrollHeight + 12) });
       })
       .catch(function (e) {
         templateGeojson = null;
@@ -206,8 +219,12 @@
 
   el("search").addEventListener("click", function () {
     clearErr();
+    if (!aoiReady) {
+      showErr("Draw an area first. Apply stays inactive until an AOI exists.");
+      return;
+    }
     setBusy(true);
-    el("out").textContent = "Searching…";
+    el("out").textContent = "Applying / executing…";
     refreshAoi()
       .then(function () {
         if (!aoiReady) {
@@ -226,13 +243,13 @@
       .then(function (res) {
         lastLayerId = (res && res.layer_id) || lastLayerId;
         el("out").textContent =
-          (res && res.message ? res.message : "Done") +
+          (res && res.message ? res.message : "Applied") +
           (res && res.formula ? "\n" + res.formula : "") +
           (res && typeof res.count === "number" ? "\nMatches: " + res.count : "");
         return callHost("host.setAnalysisResult", {
           result: {
             title: "Object / Shape Search",
-            summary: (res && res.message) || "Search complete",
+            summary: (res && res.message) || "Apply complete",
             metrics: [
               { label: "Mode", value: (res && res.mode) || "—" },
               { label: "Matches", value: (res && res.count) != null ? res.count : "—" },
@@ -243,7 +260,7 @@
         });
       })
       .then(function () {
-        return callHost("host.resize", { height: document.body.scrollHeight + 12 });
+        return callHost("host.resize", { height: Math.max(480, document.body.scrollHeight + 12) });
       })
       .catch(function (e) {
         showErr(e && e.message ? e.message : String(e));

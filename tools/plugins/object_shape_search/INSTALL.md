@@ -1,28 +1,25 @@
-# Object / Shape Search 1.0.0
+# Object / Shape Search 1.1.1
 
 **Plugin id:** `object_shape_search`  
 **Host SDK:** `>=1.6.0,<2`  
 **Map presentation:** `vector_geojson`  
 **Publisher:** `sateye-optical-indices`
 
-## What it does
+## UX
 
-1. User selects an **AOI** on any Eye-On scene (cloud-free search window).
-2. Optional: upload a **KML/KMZ** outline of the target (e.g. aircraft carrier).
-3. **Search**
-   - With template → find similar shapes inside the AOI and demarcate matches.
-   - Without template → find all **non-water** objects inside the AOI and demarcate them.
-
-Host Shell owns Leaflet (`vector_geojson`). The plugin never imports Leaflet.
+1. Check the tool → Host panel appears above Tools.
+2. **Dropdown:** Choose how to add an area (rectangle or polygon) and draw on the map.
+3. **Apply / Execute** stays **inactive** until an AOI exists.
+4. Optional: upload KML/KMZ (enabled after AOI).
+5. Apply / Execute → demarcate matches on the map.
 
 ## Install
 
-1. Deploy Host with **SDK 1.6.0** (shape-search branch).
-2. Ensure production publishers allowlist includes `sateye-optical-indices`
-   (`tools/publishers/approved_publishers.optical_indices.json` → volume
-   `/data/tool_packs/publishers/approved_publishers.json`).
-3. Admin → Plugins → Upload  
-   `tools/plugins/object_shape_search/releases/object_shape_search-1.0.0.zip`
-4. Activate under Tool Tree → right analysis panel.
+1. Deploy Host with this Apply-panel UX.
+2. Admin → Tool Tree → Upload  
+   `tools/plugins/object_shape_search/releases/object_shape_search-1.1.1.zip`
+3. Place on `right_analysis_panel` → Activate → soft-refresh.
 
-Digest: `sha256:5fce02f9d4cc34b4ff173aa706634ef21140de33c3133d002b9b32e7acbda448`
+
+
+Digest (1.1.1): `sha256:7a2db3985935dc1824129c6eb03fc2437dc3c9df907ab6a4f9b041ee381a0209`
