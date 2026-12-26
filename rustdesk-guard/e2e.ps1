@@ -12,7 +12,7 @@ $log = "$PSScriptRoot\status.jsonl"
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
-using System; using System.Runtime.InteropServices;
+using System; using System.Text; using System.Runtime.InteropServices;
 public static class U {
   public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
@@ -24,6 +24,25 @@ public static class U {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, Each e, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
+  static string Text(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
+  static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
+  public static IntPtr Top(string title) {
+    var found = IntPtr.Zero;
+    EnumWindows((h, l) => { if (IsWindowVisible(h) && Text(h) == title) { found = h; return false; } return true; }, IntPtr.Zero);
+    return found;
+  }
+  // A null text matches any control of the class.
+  public static IntPtr Child(IntPtr parent, string cls, string text) {
+    var found = IntPtr.Zero;
+    EnumChildWindows(parent, (h, l) => { if (Class(h).Equals(cls, StringComparison.OrdinalIgnoreCase) && (string.IsNullOrEmpty(text) || Text(h) == text)) { found = h; return false; } return true; }, IntPtr.Zero);
+    return found;
+  }
 }
 '@
 
@@ -156,33 +175,27 @@ Wait-For 'alarm: RustDesk switched off' { $s.reason -eq 'disconnected' -and -not
 Start-Sleep 1; Save-Shot '4-rustdesk-off'
 
 Write-Host '--- password'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$automation = [Windows.Automation.AutomationElement]
-function By($prop, $value) { New-Object Windows.Automation.PropertyCondition($prop, $value) }
 function Click-Options {
   $r = New-Object U+RECT; [U]::GetWindowRect((Window), [ref]$r) | Out-Null
   $scale = ($r.R - $r.L) / 312
   [U]::SetCursorPos($r.L + 280 * $scale, $r.T + 19 * $scale) | Out-Null; Start-Sleep -Milliseconds 300
   [U]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
 }
-# Open the options dialog, type the password into its field and press a button,
-# all by name through UI Automation so the keystrokes cannot land elsewhere.
+# Messages go straight to the controls, so whatever else has focus on the
+# desktop does not matter.
 function Use-Options($pw, $button) {
-  $dialog = $null
-  for ($i = 0; $i -lt 15 -and -not $dialog; $i++) {
-    if ($i % 5 -eq 0) { Click-Options }
-    $dialog = $automation::RootElement.FindFirst('Children', (By $automation::NameProperty 'RustDesk Guard'))
-    Start-Sleep -Milliseconds 400
-  }
-  if (-not $dialog) { Save-Shot 'failure'; throw 'FAIL options dialog did not open' }
-  $edit = $dialog.FindFirst('Descendants', (By $automation::ControlTypeProperty ([Windows.Automation.ControlType]::Edit)))
-  $edit.SetFocus(); Start-Sleep -Milliseconds 400
-  [System.Windows.Forms.SendKeys]::SendWait($pw); Start-Sleep -Milliseconds 300
-  $btn = $dialog.FindFirst('Descendants', (By $automation::NameProperty $button))
-  $btn.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 2
+  if ([U]::Top('RustDesk Guard') -eq 0) { Click-Options }
+  $dialog = [U]::Top('RustDesk Guard')
+  $field = [U]::Child($dialog, 'Edit', $null)
+  $press = [U]::Child($dialog, 'Button', $button)
+  Assert 'options dialog is open' ($dialog -ne 0 -and $field -ne 0 -and $press -ne 0)
+  [U]::SendMessage($field, 0x0C, 0, $pw) | Out-Null
+  [U]::PostMessage($press, 0xF5, 0, 0) | Out-Null
+  Start-Sleep 2
 }
 Use-Options 'wrong-pass' 'Turn off'
 Save-Shot '5-wrong-password'
+Assert 'wrong password is reported' ([U]::Child([U]::Top('RustDesk Guard'), 'Static', 'Wrong password.') -ne 0)
 Assert 'wrong password does not turn it off' ((Get-Service RustDeskGuard).Status -eq 'Running' -and (Get-Status).reason -eq 'disconnected')
 Use-Options $password 'Turn off'
 Wait-For 'right password turns it off, and the manager is told' { $s.stopped -and (Get-Service RustDeskGuard).Status -eq 'Stopped' -and -not (Timer) } 15
