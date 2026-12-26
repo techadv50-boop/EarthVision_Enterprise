@@ -110,6 +110,7 @@ func install(code, password string) (err error) {
 	if err := errors.Join(
 		s.SetRecoveryActions([]mgr.RecoveryAction{restart, restart, restart}, 60),
 		s.SetRecoveryActionsOnNonCrashFailures(true),
+		lockDownService(s.Handle),
 		registerUninstaller(exe),
 		s.Start(),
 	); err != nil {
@@ -118,6 +119,27 @@ func install(code, password string) (err error) {
 		return err
 	}
 	return nil
+}
+
+// lockDownService removes the right to send custom controls, which Windows
+// gives every signed-in user by default. With it, a standard user could turn
+// monitoring off with "sc control" and no password.
+func lockDownService(service windows.Handle) error {
+	const (
+		// Full service rights, for SYSTEM and administrators.
+		full = "CCDCLCSWRPWPDTLOCRSDRCWDWO"
+		// Query, enumerate and interrogate only.
+		look = "CCLCSWLORC"
+	)
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;" + full + ";;;SY)(A;;" + full + ";;;BA)(A;;" + look + ";;;IU)(A;;" + look + ";;;SU)")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(service, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
 // createDataDir makes a folder only administrators and the service can read,
