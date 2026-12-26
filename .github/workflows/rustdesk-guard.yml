@@ -1,0 +1,43 @@
+name: RustDesk Guard
+
+on:
+  push:
+    branches: [master]
+    paths: ['rustdesk-guard/**', '.github/workflows/rustdesk-guard.yml']
+  pull_request:
+    paths: ['rustdesk-guard/**', '.github/workflows/rustdesk-guard.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rustdesk-guard
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: rustdesk-guard/go.mod
+          cache-dependency-path: rustdesk-guard/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - run: ./build.sh
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustDeskGuard
+          path: rustdesk-guard/dist/*.exe
+      - name: End-to-end test with RustDesk
+        run: ./e2e.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-results
+          path: |
+            rustdesk-guard/shots/*.png
+            rustdesk-guard/status.jsonl
