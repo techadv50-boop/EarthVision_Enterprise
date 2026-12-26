@@ -76,7 +76,7 @@ function Window { [U]::FindWindow('RustDeskGuardTimer', 'RustDesk Guard timer') 
 function Guard-Exit([string[]]$argv, $pw) {
   $env:RDG_PASSWORD = $pw
   (Start-Process $guard -ArgumentList $argv -Wait -PassThru).ExitCode
-  Remove-Item env:RDG_PASSWORD
+  $env:RDG_PASSWORD = $null
 }
 
 Write-Host '--- set up RustDesk'
@@ -100,7 +100,7 @@ $setup = "$PSScriptRoot\dist\setup-ali.exe"
 function Make-Setup($pw) {
   $env:RDG_PASSWORD = $pw
   (Start-Process $watch "-code $code -setup `"$setup`" -program `"$guard`"" -Wait -PassThru -WindowStyle Hidden).ExitCode
-  Remove-Item env:RDG_PASSWORD
+  $env:RDG_PASSWORD = $null
 }
 function Has-Code($file) { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file)).Contains('RDGI1-ey') }
 Assert 'short password is refused' ((Make-Setup 'abc') -ne 0)

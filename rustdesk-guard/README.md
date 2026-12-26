@@ -35,7 +35,7 @@ The programs are not code-signed, so Windows may show "Windows protected your PC
 Windows blocks RustDesk from its permission prompt when RustDesk is only *running* on the employee's PC and not *installed*. Do one of these:
 
 - Install RustDesk on the employee's PC (RustDesk shows an **Install** button in its window).
-- In your RustDesk session, open the actions menu, choose **Request Elevation**, and send the user name and password of an administrator account on the employee's PC. If you do not have one, choose to ask the remote user, who then clicks Yes once.
+- In your RustDesk session, open the **Control actions** menu (lightning icon), choose **Request Elevation**, and send the user name and password of an administrator account on the employee's PC. If you do not have one, choose to ask the remote user, who then clicks Yes once.
 - Ask the employee to open the file, click Install and click Yes. They need no code or manager password.
 
 If the employee has a standard Windows account, the prompt asks for an administrator's user name and password instead of Yes. You can type these through RustDesk when it is installed there.
