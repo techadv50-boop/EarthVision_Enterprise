@@ -52,7 +52,7 @@ function Wait-For($what, [scriptblock]$ok, $seconds = 20, [switch]$Active) {
 }
 function Assert($what, $ok) { if (-not $ok) { Save-Shot 'failure'; throw "FAIL $what" }; Write-Host "PASS $what" }
 function Timer { Get-CimInstance Win32_Process -Filter "name='RustDeskGuard.exe'" | Where-Object CommandLine -match ' timer$' }
-function Window { [U]::FindWindow('RustDeskGuardTimer', $null) }
+function Window { [U]::FindWindow('RustDeskGuardTimer', 'RustDesk Guard timer') }
 function Guard-Exit([string[]]$argv, $pw) {
   $env:RDG_PASSWORD = $pw
   (Start-Process $guard -ArgumentList $argv -Wait -PassThru).ExitCode
@@ -97,6 +97,7 @@ Wait-For 'activity stops the idle alarm' { -not $s.reason } 10 -Active
 
 Write-Host '--- tampering'
 $h = Window
+Assert 'timer window found' ($h -ne 0)
 [U]::PostMessage($h, 0x10, 0, 0) | Out-Null
 [U]::PostMessage($h, 0x112, 0xF060, 0) | Out-Null
 [U]::PostMessage($h, 0x112, 0xF020, 0) | Out-Null
