@@ -228,7 +228,9 @@ func (a *Agent) step(now time.Time, reply *Reply) {
 // AnnounceStopped tells the manager that the stop was authorised, so that the
 // silence that follows is not treated as a problem. Call it once Run is over.
 func (a *Agent) AnnounceStopped() {
-	a.send(time.Now(), proto.Status{Rev: a.rev, Stopped: true})
+	st := a.lastSent // Keeps the day's totals on the manager's list.
+	st.Reason, st.Stopped = guard.None, true
+	a.send(time.Now(), st)
 }
 
 func (a *Agent) send(now time.Time, st proto.Status) {

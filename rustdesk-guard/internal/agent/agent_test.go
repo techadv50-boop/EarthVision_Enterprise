@@ -89,3 +89,14 @@ func TestCommandsApplyOnceAndSurviveRestart(t *testing.T) {
 		t.Fatalf("restored %+v", b.engine)
 	}
 }
+
+func TestTurnOffKeepsTotals(t *testing.T) {
+	a, f := setup(t)
+	a.engine.Totals = guard.Totals{Day: time.Now().Format("2006-01-02"), Worked: time.Hour}
+	f.idle = time.Minute
+	a.step(time.Now(), nil)
+	a.AnnounceStopped()
+	if last := f.sent[len(f.sent)-1]; !last.Stopped || last.Reason != guard.None || last.WorkedSec == 0 || last.Seq != 2 {
+		t.Fatalf("%+v", last)
+	}
+}
