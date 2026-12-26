@@ -166,6 +166,15 @@ $resume = Start-Process $watch "-code $code -send resume" -PassThru -WindowStyle
 Wait-For 'resumed' { -not $s.paused } 20 -Active
 Stop-Process $resume
 
+Write-Host '--- manager program'
+$rules = @{ idle_seconds = 15; grace_seconds = 5; require_session = $true }
+New-Item -ItemType Directory -Force "$env:APPDATA\RustDeskGuard" | Out-Null
+@{ rules = $rules; employees = @(@{ name = 'Ali'; code = $code; desired = @{ rev = [DateTimeOffset]::Now.ToUnixTimeMilliseconds(); paused = $false; rules = $rules } }) } |
+  ConvertTo-Json -Depth 5 | Set-Content "$env:APPDATA\RustDeskGuard\manager.json"
+$manager = Start-Process "$PSScriptRoot\dist\RustDeskGuard-Manager.exe" -PassThru
+$seen = { (Get-Content "$env:APPDATA\RustDeskGuard\manager.json" -Raw | ConvertFrom-Json).employees[0].seen }
+Wait-For 'manager program opens and hears from the employee PC' { [U]::Top('RustDesk Guard - Manager') -ne 0 -and (& $seen) } 30 -Active
+
 Write-Host '--- RustDesk closed'
 Get-CimInstance Win32_Process -Filter "name='rustdesk.exe'" | Where-Object CommandLine -match '--connect' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Wait-For 'alarm: session closed' { $s.reason -eq 'disconnected' -and $s.rustdesk } 20 -Active
@@ -199,7 +208,7 @@ Assert 'wrong password is reported' ([U]::Child([U]::Top('RustDesk Guard'), 'Sta
 Assert 'wrong password does not turn it off' ((Get-Service RustDeskGuard).Status -eq 'Running' -and (Get-Status).reason -eq 'disconnected')
 Use-Options $password 'Turn off'
 Wait-For 'right password turns it off, and the manager is told' { $s.stopped -and (Get-Service RustDeskGuard).Status -eq 'Stopped' -and -not (Timer) } 15
-Start-Sleep 5
+Start-Sleep 5; Save-Shot '6-turned-off'
 Assert 'it stays off' ((Get-Service RustDeskGuard).Status -eq 'Stopped')
 
 Write-Host '--- uninstall'
@@ -210,5 +219,7 @@ Assert 'uninstall' ((Guard-Exit @('uninstall') $password) -eq 0)
 Start-Sleep 5
 Assert 'nothing is left' (-not (Get-Service RustDeskGuard -ErrorAction SilentlyContinue) -and -not (Test-Path "$env:ProgramFiles\RustDesk Guard") -and -not (Test-Path "$env:ProgramData\RustDeskGuard") -and -not (Timer))
 Assert 'the manager is told' (Get-Status).stopped
-Stop-Process $watcher
+Assert 'manager program is still running' (-not $manager.HasExited)
+Stop-Process $watcher, $manager
 Write-Host 'ALL PASSED'
+exit 0 # Not the exit code of the last command that was meant to fail.
