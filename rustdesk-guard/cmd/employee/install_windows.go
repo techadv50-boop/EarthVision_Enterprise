@@ -3,17 +3,15 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"time"
-	"unicode/utf8"
 	"unsafe"
 
 	"rustdeskguard/internal/proto"
+	"rustdeskguard/internal/setupfile"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -22,7 +20,6 @@ import (
 )
 
 const (
-	minPassword  = 6
 	uninstallKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\` + serviceName
 )
 
@@ -44,31 +41,36 @@ func withService(f func(*mgr.Service) error) error {
 	return f(s)
 }
 
-func installed() bool {
-	return withService(func(*mgr.Service) error { return nil }) == nil
-}
-
-func running() (yes bool) {
-	withService(func(s *mgr.Service) error {
-		st, err := s.Query()
-		yes = err == nil && st.State != svc.Stopped
-		return err
-	})
-	return yes
+// state works without administrator rights, unlike withService.
+func state() (installed, running bool) {
+	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false, false
+	}
+	defer windows.CloseServiceHandle(m)
+	name, _ := windows.UTF16PtrFromString(serviceName)
+	s, err := windows.OpenService(m, name, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return err != windows.ERROR_SERVICE_DOES_NOT_EXIST, false
+	}
+	defer windows.CloseServiceHandle(s)
+	var st windows.SERVICE_STATUS
+	if windows.QueryServiceStatus(s, &st) != nil {
+		return true, false
+	}
+	return true, st.CurrentState != windows.SERVICE_STOPPED
 }
 
 func startService() error {
 	return withService(func(s *mgr.Service) error { return s.Start() })
 }
 
-func install(code, password string) (err error) {
-	if _, err := proto.ParseCode(code); err != nil {
+func install(token string) (err error) {
+	enrollment, err := proto.ParseToken(token)
+	if err != nil {
 		return err
 	}
-	if utf8.RuneCountInString(password) < minPassword {
-		return fmt.Errorf("the password must have at least %d characters", minPassword)
-	}
-	if installed() {
+	if there, _ := state(); there {
 		return errors.New("already installed; uninstall it first")
 	}
 	defer func() {
@@ -80,7 +82,7 @@ func install(code, password string) (err error) {
 	if err := createDataDir(); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(config{Code: code, Password: proto.NewPassword(password)})
+	raw, _ := json.Marshal(config{Code: enrollment.Code, Password: enrollment.Password})
 	if err := os.WriteFile(configPath(), raw, 0o600); err != nil {
 		return err
 	}
@@ -166,17 +168,7 @@ func copySelf(dst string) error {
 	if err != nil {
 		return err
 	}
-	in, err := os.Open(self)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	return errors.Join(err, out.Close())
+	return setupfile.CopyPlain(dst, self)
 }
 
 func registerUninstaller(exe string) error {

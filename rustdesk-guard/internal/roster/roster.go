@@ -26,6 +26,8 @@ type Employee struct {
 	Name    string        `json:"name"`
 	Code    string        `json:"code"`
 	Desired proto.Command `json:"desired"`
+	// Password is what this employee's next setup file will contain.
+	Password proto.Password `json:"password"`
 	// Seen is set once the employee PC has reported at least once.
 	Seen    bool `json:"seen"`
 	Stopped bool `json:"stopped"`
@@ -38,6 +40,15 @@ type Employee struct {
 }
 
 func (e *Employee) Pairing() *proto.Pairing { return e.pairing }
+
+// HasPassword is false for employees added before the manager program asked
+// for the password.
+func (e *Employee) HasPassword() bool { return len(e.Password.Hash) > 0 }
+
+// Token is the installation code for this employee's PC.
+func (e *Employee) Token() string {
+	return proto.Enrollment{Code: e.Code, Password: e.Password}.Token()
+}
 
 type Config struct {
 	Rules     guard.Rules `json:"rules"`
@@ -89,11 +100,26 @@ func (r *Roster) Save() error {
 	return os.Rename(tmp, r.path)
 }
 
-func (r *Roster) Add(now time.Time, name string) (*Employee, error) {
+func (r *Roster) Add(now time.Time, name, password string) (*Employee, error) {
 	p := proto.NewPairing(r.Brokers)
-	e := &Employee{Name: name, Code: p.Code(), pairing: p, Desired: proto.Command{Rev: now.UnixMilli(), Rules: r.Rules}}
+	enrollment, err := proto.NewEnrollment(p.Code(), password)
+	if err != nil {
+		return nil, err
+	}
+	e := &Employee{Name: name, Code: p.Code(), Password: enrollment.Password, pairing: p, Desired: proto.Command{Rev: now.UnixMilli(), Rules: r.Rules}}
 	r.Employees = append(r.Employees, e)
 	return e, r.Save()
+}
+
+// SetPassword only affects setup files made from now on, not a PC where the
+// program is already installed.
+func (r *Roster) SetPassword(e *Employee, password string) error {
+	enrollment, err := proto.NewEnrollment(e.Code, password)
+	if err != nil {
+		return err
+	}
+	e.Password = enrollment.Password
+	return r.Save()
 }
 
 // Remove also stops the alarm on the employee PC, where the program stays

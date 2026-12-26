@@ -32,7 +32,7 @@ type manager struct {
 	model       *tableModel
 	pauseButton *walk.PushButton
 	remove      *walk.PushButton
-	showCode    *walk.PushButton
+	setup       *walk.PushButton
 	silence     *walk.PushButton
 	relayState  *walk.StatusBarItem
 
@@ -141,7 +141,7 @@ func (m *manager) create() error {
 				Children: []Widget{
 					PushButton{Text: "Add employee", OnClicked: m.add},
 					PushButton{AssignTo: &m.pauseButton, Text: "Pause", OnClicked: m.togglePause},
-					PushButton{AssignTo: &m.showCode, Text: "Pairing code", OnClicked: func() { m.showPairing(m.selected().Employee) }},
+					PushButton{AssignTo: &m.setup, Text: "Setup file", OnClicked: func() { m.showSetup(m.selected().Employee) }},
 					PushButton{AssignTo: &m.remove, Text: "Remove", OnClicked: m.removeSelected},
 					HSpacer{},
 					PushButton{Text: "Settings", OnClicked: m.settings},
@@ -224,7 +224,7 @@ func (m *manager) selected() *roster.Row {
 
 func (m *manager) updateButtons() {
 	row := m.selected()
-	for _, b := range []*walk.PushButton{m.pauseButton, m.remove, m.showCode} {
+	for _, b := range []*walk.PushButton{m.pauseButton, m.remove, m.setup} {
 		b.SetEnabled(row != nil)
 	}
 	label := "Pause"
@@ -264,15 +264,17 @@ func (m *manager) removeSelected() {
 }
 
 func (m *manager) add() {
-	name, ok := askName(m)
+	var e *roster.Employee
+	ok := askDetails(m, "", func(name, password string) (err error) {
+		e, err = m.roster.Add(time.Now(), name, password)
+		return err
+	})
 	if !ok {
 		return
 	}
-	e, err := m.roster.Add(time.Now(), name)
-	m.check(err)
 	m.link.Subscribe(e.Pairing().StatusTopic())
 	m.refresh()
-	m.showPairing(e)
+	m.showSetup(e)
 }
 
 func (m *manager) confirmExit(canceled *bool, _ walk.CloseReason) {

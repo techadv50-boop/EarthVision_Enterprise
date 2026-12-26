@@ -31,7 +31,7 @@ func newDesk(t *testing.T) *desk {
 		t.Fatal(err)
 	}
 	d.Roster = r
-	if d.e, err = r.Add(d.now, "Ali"); err != nil {
+	if d.e, err = r.Add(d.now, "Ali", "manager-pass"); err != nil {
 		t.Fatal(err)
 	}
 	d.now = d.now.Add(startupGrace)
@@ -157,5 +157,24 @@ func TestReload(t *testing.T) {
 	}
 	if row := r.Rows(d.now.Add(startupGrace), true)[0]; row.Level != Alarm {
 		t.Error("no alarm for an employee PC that is off")
+	}
+}
+
+func TestSetupCodeIsForThisEmployeeAndPassword(t *testing.T) {
+	d := newDesk(t)
+	if _, err := d.Add(d.now, "Sara", "short"); err == nil || len(d.Employees) != 1 {
+		t.Fatal("a short password was accepted")
+	}
+	d.e.Password = proto.Password{} // As saved by the first version.
+	if d.e.HasPassword() {
+		t.Fatal("no password expected")
+	}
+	if err := d.SetPassword(d.e, "another-pass"); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := Load(d.path, d.now, d.send)
+	enrollment, err := proto.ParseToken(r.Employees[0].Token())
+	if err != nil || enrollment.Code != d.e.Code || !enrollment.Password.Matches("another-pass") {
+		t.Fatal(enrollment, err)
 	}
 }

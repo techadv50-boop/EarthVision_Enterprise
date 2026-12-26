@@ -18,11 +18,27 @@ If the employee PC is switched off, loses its internet connection, or the progra
 
 ## Set up
 
-1. On your PC, open `RustDeskGuard-Manager.exe` and click **Add employee**. Copy the pairing code.
-2. On the employee PC, open `RustDeskGuard-Employee.exe` (you can do this through RustDesk). Paste the code, choose a manager password, and click **Install**. Windows asks for administrator permission.
-3. The timer appears on the employee's screen, and the employee shows as connected in your list.
+Everything is typed on your PC. Keep both programs in one folder there.
+
+1. Open `RustDeskGuard-Manager.exe` and click **Add employee**. Type the employee's name and a manager password.
+2. Click **Save setup file**. This makes one file for that employee, for example `RustDeskGuard-Setup-Ali.exe`. The code and the password are already inside.
+3. Send the file to the employee's PC, for example with RustDesk file transfer.
+4. Open it there through RustDesk, click **Install**, then click **Yes** when Windows asks for permission. The timer appears on the employee's screen, and the employee shows as connected in your list.
+5. Delete the setup file from both PCs. It contains the key for that PC. Use it on one PC only; add each employee separately.
+
+If `RustDeskGuard-Employee.exe` is already on the employee's PC, you can click **Copy code instead** and paste the code there.
 
 The programs are not code-signed, so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+### If you cannot click Yes through RustDesk
+
+Windows blocks RustDesk from its permission prompt when RustDesk is only *running* on the employee's PC and not *installed*. Do one of these:
+
+- Install RustDesk on the employee's PC (RustDesk shows an **Install** button in its window).
+- In your RustDesk session, open the actions menu, choose **Request Elevation**, and send the user name and password of an administrator account on the employee's PC. If you do not have one, choose to ask the remote user, who then clicks Yes once.
+- Ask the employee to open the file, click Install and click Yes. They need no code or manager password.
+
+If the employee has a standard Windows account, the prompt asks for an administrator's user name and password instead of Yes. You can type these through RustDesk when it is installed there.
 
 Keep the manager program open: your PC sounds the alarm only while it is running. **Settings** can open it when you sign in.
 

@@ -54,6 +54,7 @@ function Save-Shot($name) {
   $bmp.Save("$PSScriptRoot\shots\$name.png")
 }
 function Get-Status {
+  if (-not (Test-Path $log)) { return }
   $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader $fs
   $lines = $r.ReadToEnd() -split "`n" | Where-Object { $_.EndsWith('}') }; $r.Close()
   if ($lines) { @($lines)[-1] | ConvertFrom-Json }
@@ -95,10 +96,30 @@ Write-Host '--- install'
 go build -o "$env:TEMP\watch.exe" ./tools/watch
 $watch = "$env:TEMP\watch.exe"
 $code = & $watch -new
-Assert 'short password is refused' ((Guard-Exit @('install', $code) 'abc') -ne 0)
-Assert 'damaged code is refused' ((Guard-Exit @('install', $code.Substring(0, 30)) $password) -ne 0)
+$setup = "$PSScriptRoot\dist\setup-ali.exe"
+function Make-Setup($pw) {
+  $env:RDG_PASSWORD = $pw
+  (Start-Process $watch "-code $code -setup `"$setup`" -program `"$guard`"" -Wait -PassThru -WindowStyle Hidden).ExitCode
+  Remove-Item env:RDG_PASSWORD
+}
+function Has-Code($file) { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file)).Contains('RDGI1-ey') }
+Assert 'short password is refused' ((Make-Setup 'abc') -ne 0)
+Assert 'damaged code is refused' ((Guard-Exit @('install', 'RDGI1-eyJj') $null) -ne 0)
+Assert 'program without a code does not install' ((Guard-Exit @('install') $null) -ne 0)
+Assert 'setup file is made' ((Make-Setup $password) -eq 0 -and (Has-Code $setup))
 $watcher = Start-Process $watch "-code $code" -RedirectStandardOutput $log -PassThru -WindowStyle Hidden
-Assert 'installs' ((Guard-Exit @('install', $code) $password) -eq 0)
+$installer = Start-Process $setup -PassThru
+Wait-For 'setup window opens' { [U]::Top('Install RustDesk Guard') -ne 0 } 15
+$h = [U]::Top('Install RustDesk Guard')
+Assert 'setup window asks for nothing' ([U]::Child($h, 'Edit', $null) -eq 0)
+Save-Shot '0-setup'
+[U]::PostMessage([U]::Child($h, 'Button', 'Install'), 0xF5, 0, 0) | Out-Null
+Wait-For 'installs with one click' { [U]::Top('RustDesk Guard') -ne 0 } 60
+Save-Shot '0-installed'
+[U]::PostMessage([U]::Top('RustDesk Guard'), 0x10, 0, 0) | Out-Null
+Wait-For 'setup window closes' { $installer.HasExited } 15
+Assert 'service is running' ((Get-Service RustDeskGuard).Status -eq 'Running')
+Assert 'installed program does not contain the code' (-not (Has-Code "$env:ProgramFiles\RustDesk Guard\RustDeskGuard.exe"))
 
 Write-Host '--- alarms'
 Wait-For 'alarm: RustDesk on, but nobody connected' { $s.reason -eq 'disconnected' -and $s.rustdesk -and -not $s.session } 30 -Active

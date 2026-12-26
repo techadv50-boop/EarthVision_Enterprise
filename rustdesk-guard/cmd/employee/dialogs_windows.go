@@ -1,7 +1,10 @@
 package main
 
 import (
+	"strings"
+
 	"rustdeskguard/internal/agent"
+	"rustdeskguard/internal/proto"
 
 	"github.com/tailscale/walk"
 	. "github.com/tailscale/walk/declarative"
@@ -76,92 +79,157 @@ func (o *optionsDialog) replied(r agent.Reply) {
 	o.password.SetFocus()
 }
 
+// inBackground keeps the window responsive while an administrator step runs.
+func inBackground(dlg *walk.Dialog, done func(error), args ...string) {
+	dlg.SetEnabled(false)
+	owner := dlg.Handle()
+	go func() {
+		err := elevate(owner, args...)
+		dlg.Synchronize(func() {
+			dlg.SetEnabled(true)
+			done(err)
+		})
+	}()
+}
+
 func showInstall() {
 	var dlg *walk.Dialog
 	var code *walk.TextEdit
-	var password, again *walk.LineEdit
 	var ok, cancel *walk.PushButton
+	carried, _ := installationCode()
 	submit := func() {
-		if password.Text() != again.Text() {
-			walk.MsgBox(dlg, appName, "The two passwords are not the same.", walk.MsgBoxIconWarning)
-			return
+		args := []string{"elevated-install"}
+		if carried == "" {
+			if _, err := proto.ParseToken(code.Text()); err != nil {
+				walk.MsgBox(dlg, appName, "Not installed: "+err.Error()+".", walk.MsgBoxIconWarning)
+				return
+			}
+			args = append(args, strings.Join(strings.Fields(code.Text()), ""))
 		}
-		dlg.SetEnabled(false)
-		err := install(code.Text(), password.Text())
-		dlg.SetEnabled(true)
-		if err != nil {
-			walk.MsgBox(dlg, appName, "Not installed: "+err.Error()+".", walk.MsgBoxIconError)
-			return
-		}
-		walk.MsgBox(dlg, appName, "Installed. The timer is now on this screen, and this PC will appear in the manager program within a few seconds.", walk.MsgBoxIconInformation)
-		dlg.Accept()
+		inBackground(dlg, func(err error) {
+			if err == errStep {
+				return // The reason was shown by that step.
+			}
+			if err != nil {
+				walk.MsgBox(dlg, appName, "Not installed: "+err.Error()+".", walk.MsgBoxIconError)
+				return
+			}
+			walk.MsgBox(dlg, appName, "Installed. The timer is now on this screen.\n\nYou can delete the setup file.", walk.MsgBoxIconInformation)
+			dlg.Accept()
+		}, args...)
 	}
+	children := []Widget{
+		TextLabel{Text: "This PC will show a work timer. An alarm sounds here and on your manager's PC when RustDesk is disconnected or the keyboard and mouse are not used."},
+		TextLabel{Text: "It reports the RustDesk connection and activity time only. It does not record keys, screens or files."},
+	}
+	if carried == "" {
+		children = append(children,
+			Label{Text: "Installation code from the manager program:"},
+			TextEdit{AssignTo: &code, MinSize: Size{Height: 90}, VScroll: true},
+		)
+	}
+	children = append(children,
+		TextLabel{Text: "Click Install, then click Yes when Windows asks for permission."},
+		VSpacer{},
+		Composite{
+			Layout: HBox{MarginsZero: true},
+			Children: []Widget{
+				HSpacer{},
+				PushButton{AssignTo: &ok, Text: "Install", OnClicked: submit},
+				PushButton{AssignTo: &cancel, Text: "Cancel", OnClicked: func() { dlg.Cancel() }},
+			},
+		},
+	)
 	runDialog(nil, &dlg, Dialog{
 		AssignTo:      &dlg,
-		Title:         "Install " + appName + " on this employee PC",
+		Title:         "Install " + appName,
 		Font:          Font{Family: "Segoe UI", PointSize: 9},
-		MinSize:       Size{Width: 500, Height: 400},
+		MinSize:       Size{Width: 500, Height: 190},
 		DefaultButton: &ok,
 		CancelButton:  &cancel,
 		Layout:        VBox{},
-		Children: []Widget{
-			TextLabel{Text: "This PC will show a work timer. An alarm sounds here and on the manager PC when RustDesk is disconnected or the keyboard and mouse are not used."},
-			TextLabel{Text: "It reports the RustDesk connection and activity time only. It does not record keys, screens or files."},
-			Label{Text: "Pairing code (from \"Add employee\" in the manager program):"},
-			TextEdit{AssignTo: &code, MinSize: Size{Height: 48}},
-			Label{Text: "Choose a manager password. Keep it secret from the employee:"},
-			LineEdit{AssignTo: &password, PasswordMode: true},
-			Label{Text: "Type the password again:"},
-			LineEdit{AssignTo: &again, PasswordMode: true},
-			VSpacer{},
-			Composite{
-				Layout: HBox{MarginsZero: true},
-				Children: []Widget{
-					HSpacer{},
-					PushButton{AssignTo: &ok, Text: "Install", OnClicked: submit},
-					PushButton{AssignTo: &cancel, Text: "Cancel", OnClicked: func() { dlg.Cancel() }},
-				},
-			},
-		},
+		Children:      children,
 	})
 }
 
 func showInstalled() {
 	var dlg *walk.Dialog
-	var password *walk.LineEdit
 	var cancel *walk.PushButton
-	state := "It is running."
-	if !running() {
-		state = "It is turned off."
+	_, running := state()
+	text := "It is running."
+	if !running {
+		text = "It is turned off."
 	}
-	report := func(err error, done string) {
-		if err != nil {
-			walk.MsgBox(dlg, appName, "That did not work: "+err.Error()+".", walk.MsgBoxIconError)
-			return
+	step := func(verb, done string) func() {
+		return func() {
+			inBackground(dlg, func(err error) {
+				if err == errDeclined {
+					walk.MsgBox(dlg, appName, "Nothing changed: "+err.Error()+".", walk.MsgBoxIconWarning)
+				} else if err == nil {
+					if done != "" {
+						walk.MsgBox(dlg, appName, done, walk.MsgBoxIconInformation)
+					}
+					dlg.Accept()
+				}
+			}, verb)
 		}
-		walk.MsgBox(dlg, appName, done, walk.MsgBoxIconInformation)
-		dlg.Accept()
 	}
 	runDialog(nil, &dlg, Dialog{
 		AssignTo:     &dlg,
 		Title:        appName,
 		Font:         Font{Family: "Segoe UI", PointSize: 9},
 		FixedSize:    true,
-		MinSize:      Size{Width: 420, Height: 190},
+		MinSize:      Size{Width: 420, Height: 130},
 		CancelButton: &cancel,
 		Layout:       VBox{},
 		Children: []Widget{
-			Label{Text: appName + " is installed on this PC. " + state},
-			Label{Text: "Manager password (needed to uninstall):"},
+			Label{Text: appName + " is installed on this PC. " + text},
+			VSpacer{},
+			Composite{
+				Layout: HBox{MarginsZero: true},
+				Children: []Widget{
+					PushButton{Text: "Start", Enabled: !running, OnClicked: step("elevated-start", "Monitoring is on.")},
+					PushButton{Text: "Uninstall", OnClicked: step("elevated-uninstall", "")},
+					HSpacer{},
+					PushButton{AssignTo: &cancel, Text: "Close", OnClicked: func() { dlg.Cancel() }},
+				},
+			},
+		},
+	})
+}
+
+// showUninstall runs as administrator, so that the password goes straight to
+// the program that checks it.
+func showUninstall() {
+	var dlg *walk.Dialog
+	var password *walk.LineEdit
+	var ok, cancel *walk.PushButton
+	runDialog(nil, &dlg, Dialog{
+		AssignTo:      &dlg,
+		Title:         "Uninstall " + appName,
+		Font:          Font{Family: "Segoe UI", PointSize: 9},
+		FixedSize:     true,
+		MinSize:       Size{Width: 380, Height: 140},
+		DefaultButton: &ok,
+		CancelButton:  &cancel,
+		Layout:        VBox{},
+		Children: []Widget{
+			Label{Text: "Manager password:"},
 			LineEdit{AssignTo: &password, PasswordMode: true},
 			VSpacer{},
 			Composite{
 				Layout: HBox{MarginsZero: true},
 				Children: []Widget{
-					PushButton{Text: "Start", Enabled: !running(), OnClicked: func() { report(startService(), "Monitoring is on.") }},
-					PushButton{Text: "Uninstall", OnClicked: func() { report(uninstall(password.Text()), "Uninstalled.") }},
 					HSpacer{},
-					PushButton{AssignTo: &cancel, Text: "Close", OnClicked: func() { dlg.Cancel() }},
+					PushButton{AssignTo: &ok, Text: "Uninstall", OnClicked: func() {
+						if err := uninstall(password.Text()); err != nil {
+							walk.MsgBox(dlg, appName, "Not uninstalled: "+err.Error()+".", walk.MsgBoxIconError)
+							return
+						}
+						walk.MsgBox(dlg, appName, "Uninstalled.", walk.MsgBoxIconInformation)
+						dlg.Accept()
+					}},
+					PushButton{AssignTo: &cancel, Text: "Cancel", OnClicked: func() { dlg.Cancel() }},
 				},
 			},
 		},

@@ -3,10 +3,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"unsafe"
+
+	"rustdeskguard/internal/setupfile"
 
 	"github.com/tailscale/walk"
+	"github.com/tailscale/win"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -32,20 +38,46 @@ func main() {
 	case "timer":
 		runTimer()
 	case "install":
-		// Unattended: RustDeskGuard install <pairing code>, with the password
-		// in RDG_PASSWORD so that it does not show up in the process list.
-		if len(os.Args) != 3 {
-			exit(fmt.Errorf("usage: %s install <pairing code>", os.Args[0]))
+		// Unattended, for scripts that already run as administrator.
+		token, err := installationCode()
+		if err == nil {
+			err = install(token)
 		}
-		exit(install(os.Args[2], os.Getenv("RDG_PASSWORD")))
+		exit(err)
+	case "elevated-install":
+		token, err := installationCode()
+		if err == nil {
+			err = install(token)
+		}
+		finish(err)
+	case "elevated-start":
+		finish(startService())
 	case "uninstall":
 		if pw, ok := os.LookupEnv("RDG_PASSWORD"); ok {
 			exit(uninstall(pw))
 		}
 		runSetup()
+	case "elevated-uninstall":
+		if _, err := walk.InitApp(); err != nil {
+			exit(err)
+		}
+		showUninstall()
 	default:
 		runSetup()
 	}
+}
+
+// installationCode is the one given on the command line, or else the one this
+// file carries.
+func installationCode() (string, error) {
+	if len(os.Args) > 2 {
+		return os.Args[2], nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return setupfile.Token(exe)
 }
 
 func exit(err error) {
@@ -56,25 +88,40 @@ func exit(err error) {
 	os.Exit(0)
 }
 
-func runSetup() {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		if err := elevate(); err != nil {
-			walk.InitApp()
-			walk.MsgBox(nil, appName, "Administrator permission is needed to continue.", walk.MsgBoxIconError)
-		}
-		return
+// finish ends an administrator step started from the setup window. That window
+// only learns whether it worked, so the reason for a failure is shown here.
+func finish(err error) {
+	if err != nil {
+		walk.InitApp()
+		walk.MsgBox(nil, appName, "That did not work: "+strings.TrimRight(err.Error(), ".")+".", walk.MsgBoxIconError)
 	}
+	exit(err)
+}
+
+// runSetup shows its windows without administrator rights on purpose: RustDesk
+// often cannot click or type in administrator windows. Only the short step
+// that needs those rights asks for them.
+func runSetup() {
 	if _, err := walk.InitApp(); err != nil {
 		exit(err)
 	}
-	if installed() {
+	if there, _ := state(); there {
 		showInstalled()
 	} else {
 		showInstall()
 	}
 }
 
-func elevate() error {
+var (
+	procShellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
+
+	errDeclined = errors.New("administrator permission was not given")
+	errStep     = errors.New("the administrator step failed")
+)
+
+// elevate runs this program again as administrator and waits for it. Windows
+// shows its permission prompt in front of owner.
+func elevate(owner win.HWND, args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -84,5 +131,39 @@ func elevate() error {
 	if err != nil {
 		return err
 	}
-	return windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL)
+	params, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(args))
+	if err != nil {
+		return err
+	}
+	const noCloseProcess = 0x40
+	info := struct {
+		size                          uint32
+		mask                          uint32
+		hwnd                          win.HWND
+		verb, file, params, directory *uint16
+		show                          int32
+		instance                      windows.Handle
+		idList                        uintptr
+		class                         *uint16
+		classKey                      windows.Handle
+		hotKey                        uint32
+		icon                          windows.Handle
+		process                       windows.Handle
+	}{mask: noCloseProcess, hwnd: owner, verb: verb, file: file, params: params, show: windows.SW_SHOWNORMAL}
+	info.size = uint32(unsafe.Sizeof(info))
+	if ok, _, err := procShellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); ok == 0 {
+		if err == windows.ERROR_CANCELLED {
+			return errDeclined
+		}
+		return err
+	}
+	defer windows.CloseHandle(info.process)
+	if _, err := windows.WaitForSingleObject(info.process, windows.INFINITE); err != nil {
+		return err
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(info.process, &code); err != nil || code != 0 {
+		return errStep
+	}
+	return nil
 }
