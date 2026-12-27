@@ -196,6 +196,9 @@ export function Written() {
           {proposal ? (
             <div className="mt-5 space-y-4">
               <Notice>{proposal.materialNote}</Notice>
+              <p className="text-sm text-muted">
+                If this chapter is tested again, the next paper uses different questions from the earlier papers when the notes still have unused questions. Leave some questions unused if you want every later paper to be entirely new.
+              </p>
               {proposal.difficultyNote ? <p className="text-sm text-muted">{proposal.difficultyNote}</p> : null}
               <p className="text-sm text-muted">
                 These notes can support {proposal.fibAvailable} blanks, {proposal.mcqAvailable} multiple choice, {proposal.shortAvailable} short, {proposal.longAvailable} long, and {oralAvailable} oral topics.
