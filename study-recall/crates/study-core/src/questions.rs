@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
@@ -109,7 +111,7 @@ struct Shape {
 }
 
 pub fn propose(topics: &[TopicMaterial], difficulty: &str) -> Proposal {
-    let pool = build_pool(topics, difficulty);
+    let pool = build_pool(topics, difficulty, 1);
     let shapes = shapes();
     let mut offers = Vec::new();
     for shape in &shapes {
@@ -127,7 +129,7 @@ pub fn propose(topics: &[TopicMaterial], difficulty: &str) -> Proposal {
     {
         "No questions could be supported by the saved notes. Add reference text, definitions, facts, or keywords to the selected topics, then try again.".into()
     } else {
-        "Questions are prepared only from the chapters you selected. Nothing is added that is not supported by those notes.".into()
+        "Questions are prepared only from the chapters you selected. Nothing is added that is not supported by those notes. A later paper on the same chapters uses questions that were not on the earlier papers, when the notes have enough unused questions.".into()
     };
     Proposal {
         offers,
@@ -148,12 +150,85 @@ pub struct ChosenCounts {
     pub long_q: usize,
 }
 
+/// Questions already used on earlier papers for this student.
+/// A later paper prefers questions that have not been used, then questions
+/// whose last use was longest ago.
+#[derive(Debug, Default, Clone)]
+pub struct QuestionHistory {
+    last_seen: HashMap<String, u32>,
+}
+
+impl QuestionHistory {
+    pub fn record(&mut self, key: String, exam_order: u32) {
+        self.last_seen
+            .entry(key)
+            .and_modify(|seen| *seen = (*seen).max(exam_order))
+            .or_insert(exam_order);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.last_seen.is_empty()
+    }
+
+    fn rank(&self, key: &str) -> u32 {
+        self.last_seen.get(key).copied().unwrap_or(0)
+    }
+
+    fn seen(&self, key: &str) -> bool {
+        self.last_seen.contains_key(key)
+    }
+}
+
+pub fn question_key(
+    question_type: &str,
+    prompt: &str,
+    correct_answer: &str,
+    options: &[McqOption],
+) -> String {
+    let answer = if question_type == "mcq" {
+        options
+            .iter()
+            .find(|option| option.id.eq_ignore_ascii_case(correct_answer))
+            .map(|option| option.text.as_str())
+            .unwrap_or(correct_answer)
+    } else {
+        correct_answer
+    };
+    format!(
+        "{}|{}|{}",
+        question_type,
+        norm_key(prompt),
+        norm_key(answer)
+    )
+}
+
+pub fn paper_repeats_earlier_questions(questions: &[ExamQuestion], history: &QuestionHistory) -> bool {
+    questions.iter().any(|question| {
+        history.seen(&question_key(
+            &question.question_type,
+            &question.prompt,
+            &question.correct_answer,
+            &question.options,
+        ))
+    })
+}
+
+fn draft_key(draft: &Draft) -> String {
+    question_key(
+        &draft.question_type,
+        &draft.prompt,
+        &draft.correct_answer,
+        &draft.options,
+    )
+}
+
 /// Builds the exact number of each question type the student asked for.
 pub fn build_chosen_paper(
     topics: &[TopicMaterial],
     difficulty: &str,
     counts: ChosenCounts,
     seed: u64,
+    history: &QuestionHistory,
 ) -> AppResult<(PaperOffer, Vec<ExamQuestion>)> {
     if counts.fib + counts.mcq + counts.short_q + counts.long_q == 0 {
         return Err(AppError::Invalid(
@@ -166,9 +241,9 @@ pub fn build_chosen_paper(
             && shape.short_q == counts.short_q
             && shape.long_q == counts.long_q
     }) {
-        return build_paper(topics, difficulty, shape.id, seed);
+        return build_paper(topics, difficulty, shape.id, seed, history);
     }
-    let pool = build_pool(topics, difficulty);
+    let pool = build_pool(topics, difficulty, seed);
     if counts.fib > pool.fib.len()
         || counts.mcq > pool.mcq.len()
         || counts.short_q > pool.short_q.len()
@@ -209,6 +284,7 @@ pub fn build_chosen_paper(
         topics,
         difficulty,
         seed,
+        history,
         offer,
         vec![3; counts.fib],
         vec![2; counts.mcq],
@@ -222,6 +298,7 @@ pub fn build_paper(
     difficulty: &str,
     size_id: &str,
     seed: u64,
+    history: &QuestionHistory,
 ) -> AppResult<(PaperOffer, Vec<ExamQuestion>)> {
     let proposal = propose(topics, difficulty);
     let offer = proposal
@@ -239,6 +316,7 @@ pub fn build_paper(
         topics,
         difficulty,
         seed,
+        history,
         offer,
         shape_marks.0,
         shape_marks.1,
@@ -251,23 +329,24 @@ fn assemble(
     topics: &[TopicMaterial],
     difficulty: &str,
     seed: u64,
+    history: &QuestionHistory,
     offer: PaperOffer,
     fib_marks: Vec<i64>,
     mcq_marks: Vec<i64>,
     short_marks: Vec<i64>,
     long_marks: Vec<i64>,
 ) -> AppResult<(PaperOffer, Vec<ExamQuestion>)> {
-    let mut pool = build_pool(topics, difficulty);
+    let pool = build_pool(topics, difficulty, seed);
     let mut rng = StdRng::seed_from_u64(seed);
-    shuffle(&mut pool.fib, &mut rng);
-    shuffle(&mut pool.mcq, &mut rng);
-    shuffle(&mut pool.short_q, &mut rng);
-    shuffle(&mut pool.long_q, &mut rng);
+    let fib = ordered_drafts(&pool.fib, history, &mut rng);
+    let mcq = ordered_drafts(&pool.mcq, history, &mut rng);
+    let short_q = ordered_drafts(&pool.short_q, history, &mut rng);
+    let long_q = ordered_drafts(&pool.long_q, history, &mut rng);
     let mut questions = Vec::new();
-    push_section(&mut questions, &pool.fib, offer.fib_count, &fib_marks, &mut rng);
-    push_section(&mut questions, &pool.mcq, offer.mcq_count, &mcq_marks, &mut rng);
-    push_section(&mut questions, &pool.short_q, offer.short_count, &short_marks, &mut rng);
-    push_section(&mut questions, &pool.long_q, offer.long_count, &long_marks, &mut rng);
+    push_section(&mut questions, &fib, offer.fib_count, &fib_marks, &mut rng);
+    push_section(&mut questions, &mcq, offer.mcq_count, &mcq_marks, &mut rng);
+    push_section(&mut questions, &short_q, offer.short_count, &short_marks, &mut rng);
+    push_section(&mut questions, &long_q, offer.long_count, &long_marks, &mut rng);
     if questions.len() != offer.fib_count + offer.mcq_count + offer.short_count + offer.long_count {
         return Err(AppError::Invalid(
             "The paper could not be filled without repeating unsupported questions.".into(),
@@ -286,15 +365,26 @@ fn assemble(
     Ok((offer, questions))
 }
 
+fn ordered_drafts<'a>(
+    drafts: &'a [Draft],
+    history: &QuestionHistory,
+    rng: &mut StdRng,
+) -> Vec<&'a Draft> {
+    let mut order: Vec<&Draft> = drafts.iter().collect();
+    shuffle(&mut order, rng);
+    order.sort_by_key(|draft| history.rank(&draft_key(draft)));
+    order
+}
+
 fn push_section(
     out: &mut Vec<ExamQuestion>,
-    drafts: &[Draft],
+    drafts: &[&Draft],
     count: usize,
     marks: &[i64],
     rng: &mut StdRng,
 ) {
     for (draft, &max_marks) in drafts.iter().take(count).zip(marks.iter()) {
-        let mut question = draft.clone();
+        let mut question = (*draft).clone();
         if question.question_type == "mcq" {
             assign_mcq_letters(&mut question, rng);
         }
@@ -552,7 +642,7 @@ fn shapes() -> Vec<Shape> {
     ]
 }
 
-fn build_pool(topics: &[TopicMaterial], difficulty: &str) -> Pool {
+fn build_pool(topics: &[TopicMaterial], difficulty: &str, seed: u64) -> Pool {
     let mut fib = Vec::new();
     let mut downgraded = false;
     for topic in topics {
@@ -562,15 +652,15 @@ fn build_pool(topics: &[TopicMaterial], difficulty: &str) -> Pool {
                 fib.push(draft);
                 made += 1;
             }
-            if made == 3 {
+            if made == 8 {
                 break;
             }
         }
     }
-    let mcq = mcq_for_topics(topics, difficulty);
+    let mcq = mcq_for_topics(topics, difficulty, seed);
     let mut short_q = Vec::new();
     for topic in topics {
-        if let Some(draft) = short_for_topic(topic, difficulty) {
+        for draft in short_for_topic(topic, difficulty) {
             if validate_draft(&draft) {
                 short_q.push(draft);
             }
@@ -623,13 +713,19 @@ fn fib_for_topic(topic: &TopicMaterial, difficulty: &str, downgraded: &mut bool)
             if word_count(&sentence) < 6 {
                 continue;
             }
-            let tokens = content_words(&tokenize(&sentence));
-            let Some(term) = tokens.into_iter().find(|t| t.chars().count() >= 5 && !is_stopword(t)) else {
-                continue;
-            };
-            if let Some(draft) = blank_sentence(topic, &sentence, &term, "standard") {
-                drafts.push(draft);
-                break;
+            for term in content_words(&tokenize(&sentence)) {
+                if term.chars().count() < 5 || is_stopword(&term) {
+                    continue;
+                }
+                if let Some(draft) = blank_sentence(topic, &sentence, &term, "standard") {
+                    if !used_answers.iter().any(|answer: &String| answer.eq_ignore_ascii_case(&draft.correct_answer)) {
+                        used_answers.push(draft.correct_answer.clone());
+                        drafts.push(draft);
+                    }
+                }
+                if drafts.len() == 8 {
+                    return drafts;
+                }
             }
         }
     }
@@ -712,7 +808,7 @@ struct Statement {
     passage: String,
 }
 
-fn mcq_for_topics(topics: &[TopicMaterial], difficulty: &str) -> Vec<Draft> {
+fn mcq_for_topics(topics: &[TopicMaterial], difficulty: &str, seed: u64) -> Vec<Draft> {
     let mut statements = Vec::new();
     for topic in topics {
         for concept in &topic.concepts {
@@ -747,7 +843,7 @@ fn mcq_for_topics(topics: &[TopicMaterial], difficulty: &str) -> Vec<Draft> {
     }
     for topic in topics {
         let mut added = 0;
-        for sentence in note_sentences(topic) {
+        for sentence in note_sentences_limited(topic, 8) {
             if sentence.chars().count() < 12 || sentence.chars().count() > 220 {
                 continue;
             }
@@ -761,20 +857,23 @@ fn mcq_for_topics(topics: &[TopicMaterial], difficulty: &str) -> Vec<Draft> {
                 passage: topic.reference_text.clone(),
             });
             added += 1;
-            if added == 4 {
+            if added == 8 {
                 break;
             }
         }
     }
     let mut drafts = Vec::new();
+    let mut rng = StdRng::seed_from_u64(seed);
     for statement in &statements {
         let mut distractors = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         seen.insert(norm_key(&statement.text));
-        for other in &statements {
-            if other.topic_id == statement.topic_id {
-                continue;
-            }
+        let mut others: Vec<&Statement> = statements
+            .iter()
+            .filter(|other| other.topic_id != statement.topic_id)
+            .collect();
+        shuffle(&mut others, &mut rng);
+        for other in others {
             let key = norm_key(&other.text);
             if !seen.insert(key) {
                 continue;
@@ -810,10 +909,10 @@ fn mcq_for_topics(topics: &[TopicMaterial], difficulty: &str) -> Vec<Draft> {
     drafts
 }
 
-fn short_for_topic(topic: &TopicMaterial, difficulty: &str) -> Option<Draft> {
+fn short_for_topic(topic: &TopicMaterial, difficulty: &str) -> Vec<Draft> {
     let points = scoring_points(topic);
     if points.is_empty() || topic.reference_text.trim().is_empty() {
-        return None;
+        return Vec::new();
     }
     let label = topic
         .concepts
@@ -832,18 +931,49 @@ fn short_for_topic(topic: &TopicMaterial, difficulty: &str) -> Option<Draft> {
         (format!("Explain the topic: {}.", topic.title), "standard")
     };
     let passage = passage_with_points(topic, &points);
-    Some(Draft {
+    let mut drafts = vec![Draft {
         question_type: "short".into(),
         prompt,
         options: vec![],
         correct_answer: points.join(" "),
         alternatives: vec![],
-        rubric_points: points,
+        rubric_points: points.clone(),
         topic_ids: vec![topic.id.clone()],
         source_topic_id: topic.id.clone(),
         source_passage: passage,
         difficulty: used_difficulty.into(),
-    })
+    }];
+    let mut seen_prompts = std::collections::BTreeSet::new();
+    seen_prompts.insert(norm_key(&drafts[0].prompt));
+    for point in points.iter().take(6) {
+        let Some(cue) = cue_for(point) else {
+            continue;
+        };
+        let prompt = format!("Explain what your notes on {} say about {}.", topic.title, cue);
+        if !seen_prompts.insert(norm_key(&prompt)) {
+            continue;
+        }
+        let focused = vec![point.clone()];
+        drafts.push(Draft {
+            question_type: "short".into(),
+            prompt,
+            options: vec![],
+            correct_answer: point.clone(),
+            alternatives: vec![],
+            rubric_points: focused.clone(),
+            topic_ids: vec![topic.id.clone()],
+            source_topic_id: topic.id.clone(),
+            source_passage: passage_with_points(topic, &focused),
+            difficulty: "standard".into(),
+        });
+    }
+    drafts
+}
+
+fn cue_for(point: &str) -> Option<String> {
+    content_words(&tokenize(point))
+        .into_iter()
+        .find(|word| word.chars().count() >= 5 && !is_stopword(word) && !point.eq_ignore_ascii_case(word))
 }
 
 fn long_for_topics(topics: &[TopicMaterial]) -> Vec<Draft> {
@@ -852,6 +982,7 @@ fn long_for_topics(topics: &[TopicMaterial]) -> Vec<Draft> {
         if let Some(draft) = long_for_one_topic(topic) {
             drafts.push(draft);
         }
+        drafts.extend(long_parts_for_topic(topic));
     }
     let usable: Vec<&TopicMaterial> = topics
         .iter()
@@ -943,6 +1074,41 @@ fn long_for_one_topic(topic: &TopicMaterial) -> Option<Draft> {
     })
 }
 
+fn long_parts_for_topic(topic: &TopicMaterial) -> Vec<Draft> {
+    let points = scoring_points(topic);
+    if points.len() < 4 || topic.reference_text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mid = points.len() / 2;
+    let parts = [
+        ("first", &points[..mid]),
+        ("later", &points[mid..]),
+    ];
+    let mut drafts = Vec::new();
+    for (part, slice) in parts {
+        if slice.len() < 2 {
+            continue;
+        }
+        let chosen = slice.to_vec();
+        drafts.push(Draft {
+            question_type: "long".into(),
+            prompt: format!(
+                "Explain the {part} part of {} in detail. Base your answer on the ideas in your notes. Include the important definitions, facts, and terms.",
+                topic.title
+            ),
+            options: vec![],
+            correct_answer: chosen.join(" "),
+            alternatives: vec![],
+            rubric_points: chosen.clone(),
+            topic_ids: vec![topic.id.clone()],
+            source_topic_id: topic.id.clone(),
+            source_passage: passage_with_points(topic, &chosen),
+            difficulty: "standard".into(),
+        });
+    }
+    drafts
+}
+
 fn scoring_points(topic: &TopicMaterial) -> Vec<String> {
     let marked = rubric_points(topic);
     if !marked.is_empty() {
@@ -952,6 +1118,10 @@ fn scoring_points(topic: &TopicMaterial) -> Vec<String> {
 }
 
 fn note_sentences(topic: &TopicMaterial) -> Vec<String> {
+    note_sentences_limited(topic, 8)
+}
+
+fn note_sentences_limited(topic: &TopicMaterial, limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     for sentence in sentences(&topic.reference_text) {
         let sentence = sentence.trim();
@@ -962,7 +1132,7 @@ fn note_sentences(topic: &TopicMaterial) -> Vec<String> {
             continue;
         }
         out.push(sentence.to_string());
-        if out.len() == 4 {
+        if out.len() == limit {
             break;
         }
     }
@@ -1114,7 +1284,7 @@ mod tests {
         assert_eq!(full.percent_a, 30.0);
         assert_eq!(full.percent_b, 40.0);
         assert_eq!(full.percent_c, 30.0);
-        let (offer, questions) = build_paper(&topics, "standard", "full", 42).unwrap();
+        let (offer, questions) = build_paper(&topics, "standard", "full", 42, &QuestionHistory::default()).unwrap();
         assert_eq!(questions.len(), 34);
         assert_eq!(questions.iter().map(|q| q.max_marks).sum::<i64>(), 100);
         assert_eq!(offer.rounding_note.contains("30%"), true);
@@ -1159,6 +1329,7 @@ mod tests {
             "standard",
             ChosenCounts { fib: 1, mcq: 1, short_q: 1, long_q: 1 },
             7,
+            &QuestionHistory::default(),
         )
         .unwrap();
         assert_eq!(questions.len(), 4);
@@ -1176,8 +1347,11 @@ mod tests {
             language: "en".into(),
             concepts: vec![concept("keyword", "", "axon")],
         };
-        let (_offer, questions) = build_paper(&[topic], "standard", "custom", 7).unwrap();
-        let fib = questions.iter().find(|q| q.question_type == "fib").unwrap();
+        let (_offer, questions) = build_paper(&[topic], "standard", "custom", 7, &QuestionHistory::default()).unwrap();
+        let fib = questions
+            .iter()
+            .find(|q| q.question_type == "fib" && q.correct_answer.eq_ignore_ascii_case("axon"))
+            .unwrap();
         assert!(fib.prompt.contains("______"));
         assert_eq!(fib.correct_answer.to_ascii_lowercase(), "axon");
         assert!(fib.source_passage.to_ascii_lowercase().contains("axon"));
@@ -1192,6 +1366,7 @@ mod tests {
             "standard",
             ChosenCounts { fib: 2, mcq: 1, short_q: 1, long_q: 0 },
             11,
+            &QuestionHistory::default(),
         )
         .unwrap();
         assert_eq!(questions.len(), 4);
@@ -1202,6 +1377,7 @@ mod tests {
             "standard",
             ChosenCounts { fib: 99, mcq: 0, short_q: 0, long_q: 0 },
             1,
+            &QuestionHistory::default(),
         );
         assert!(too_many.is_err());
     }
@@ -1218,8 +1394,8 @@ mod tests {
     #[test]
     fn same_seed_builds_the_same_paper() {
         let topics: Vec<_> = (0..12).map(rich).collect();
-        let a = build_paper(&topics, "standard", "full", 99).unwrap();
-        let b = build_paper(&topics, "standard", "full", 99).unwrap();
+        let a = build_paper(&topics, "standard", "full", 99, &QuestionHistory::default()).unwrap();
+        let b = build_paper(&topics, "standard", "full", 99, &QuestionHistory::default()).unwrap();
         let prompts = |qs: &[ExamQuestion]| qs.iter().map(|q| q.prompt.clone()).collect::<Vec<_>>();
         assert_eq!(prompts(&a.1), prompts(&b.1));
     }
@@ -1231,6 +1407,64 @@ mod tests {
         assert_eq!(section_marks(10, [30, 40, 30]), [3, 4, 3]);
         assert_eq!(section_marks(1, [30, 40, 30]).iter().sum::<i64>(), 1);
         assert_eq!(split_marks(10, 3).iter().sum::<i64>(), 10);
+    }
+
+    #[test]
+    fn retake_uses_questions_that_were_not_on_the_previous_paper() {
+        let topics: Vec<_> = (0..8).map(rich).collect();
+        let counts = ChosenCounts { fib: 4, mcq: 4, short_q: 3, long_q: 1 };
+        let (_, first) = build_chosen_paper(&topics, "standard", counts, 21, &QuestionHistory::default()).unwrap();
+        let mut history = QuestionHistory::default();
+        for question in &first {
+            history.record(
+                question_key(
+                    &question.question_type,
+                    &question.prompt,
+                    &question.correct_answer,
+                    &question.options,
+                ),
+                1,
+            );
+        }
+        let (_, second) = build_chosen_paper(&topics, "standard", counts, 84, &history).unwrap();
+        assert!(!paper_repeats_earlier_questions(&second, &history));
+        let first_keys: Vec<_> = first
+            .iter()
+            .map(|question| {
+                question_key(
+                    &question.question_type,
+                    &question.prompt,
+                    &question.correct_answer,
+                    &question.options,
+                )
+            })
+            .collect();
+        for question in &second {
+            let key = question_key(
+                &question.question_type,
+                &question.prompt,
+                &question.correct_answer,
+                &question.options,
+            );
+            assert!(!first_keys.contains(&key), "{key}");
+        }
+    }
+
+    #[test]
+    fn plain_notes_can_supply_more_than_one_short_question_per_topic() {
+        let topics: Vec<_> = (0..4)
+            .map(|i| TopicMaterial {
+                id: format!("p{i}"),
+                title: format!("Capillaries {i}"),
+                reference_text: format!(
+                    "Capillaries {i} have thin walls that allow exchange. They connect arterioles to venules in the body. Blood cells move through these vessels in a single file."
+                ),
+                language: "en".into(),
+                concepts: vec![],
+            })
+            .collect();
+        let proposal = propose(&topics, "standard");
+        assert!(proposal.short_available > 4, "short {}", proposal.short_available);
     }
 
     #[test]

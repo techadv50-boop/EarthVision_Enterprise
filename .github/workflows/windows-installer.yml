@@ -68,5 +68,5 @@ jobs:
           if (-not $exe) { throw "The installer was not produced." }
           $version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
           $tag = "study-recall-v$version"
-          $notes = "Windows setup for Study Recall $version. Run the downloaded setup file. Uninstall the older Study Recall first if it is still installed, and leave the notes database in place to keep existing chapters."
+          $notes = "Windows setup for Study Recall $version. A later paper on the same chapters uses different questions from the earlier papers when the notes still have unused questions. Run the downloaded setup file. Uninstall the older Study Recall first if it is still installed, and leave the notes database in place to keep existing chapters."
           gh release create $tag $exe.FullName --title "Study Recall $version" --notes $notes --target $env:GITHUB_SHA --latest

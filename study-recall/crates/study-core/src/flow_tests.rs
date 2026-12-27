@@ -496,3 +496,76 @@ fn objective_wrong_answer_scores_zero() {
     assert_eq!(fib.awarded, Some(0.0));
 }
 
+#[test]
+fn retake_paper_does_not_repeat_the_previous_questions() {
+    let mut db = Database::open_in_memory().unwrap();
+    let student = db.create_profile("Ayesha", "en").unwrap();
+    let class_id = db.create_class(&student.id, "Class 10", "").unwrap().id;
+    let book_id = db.create_book(&class_id, "Biology", "en").unwrap().id;
+    let chapter_id = db.create_chapter(&book_id, "Chapter 1").unwrap().id;
+    for i in 0..8 {
+        let title = format!("Topic {i}");
+        let id = db.create_topic(&chapter_id, &title, "en").unwrap().id;
+        let term = format!("Concept{i}");
+        let fact = format!("The value of {term} is exactly {i} units in this note.");
+        save(
+            &mut db,
+            &id,
+            &title,
+            &format!("{title} covers {term} in a complete sentence for study. {fact} A student should remember {term} when explaining {title} today."),
+            vec![
+                concept("definition", &term, &format!("{term} is the central idea of {title}.")),
+                concept("fact", "", &fact),
+                concept("keyword", "", &term),
+                concept("expected_point", "", &format!("Remember {term} for {title}.")),
+            ],
+        );
+    }
+    let request = |seed| CreateExamRequest {
+        student_id: student.id.clone(),
+        book_id: book_id.clone(),
+        chapter_ids: vec![chapter_id.clone()],
+        difficulty: "standard".into(),
+        fib_count: 4,
+        mcq_count: 4,
+        short_count: 3,
+        long_count: 1,
+        seed: Some(seed),
+    };
+    let first = db.create_exam(request(21)).unwrap();
+    let second = db.create_exam(request(84)).unwrap();
+    let keys = |exam_id: &str| {
+        let mut stmt = db
+            .conn
+            .prepare("SELECT question_type, prompt, correct_answer, options_json FROM written_exam_questions WHERE exam_id = ?1")
+            .unwrap();
+        let rows = stmt
+            .query_map(params![exam_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .unwrap();
+        rows.map(|row| {
+            let (question_type, prompt, correct, options_json) = row.unwrap();
+            let options: Vec<crate::questions::McqOption> = options_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                .unwrap_or_default();
+            crate::questions::question_key(&question_type, &prompt, &correct, &options)
+        })
+        .collect::<Vec<_>>()
+    };
+    let first_keys = keys(&first.exam_id);
+    let second_keys = keys(&second.exam_id);
+    assert_eq!(first_keys.len(), 12);
+    assert_eq!(second_keys.len(), 12);
+    for key in &second_keys {
+        assert!(!first_keys.contains(key), "repeated {key}");
+    }
+    assert!(second.instructions.contains("were not on the earlier papers"));
+}
+

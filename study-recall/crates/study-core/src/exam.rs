@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::db::{new_id, not_found, now_ts, Database, RECOVERY_POLICY};
 use crate::error::{AppError, AppResult};
 use crate::grading::{grade_descriptive, grade_fib, grade_mcq, ConceptRef};
-use crate::questions::{build_chosen_paper, propose, ChosenCounts, McqOption, PaperOffer, Proposal, TopicMaterial};
+use crate::questions::{
+    build_chosen_paper, paper_repeats_earlier_questions, propose, question_key, ChosenCounts,
+    McqOption, PaperOffer, Proposal, QuestionHistory, TopicMaterial,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +192,7 @@ impl Database {
         let difficulty = normalize_difficulty(&request.difficulty)?;
         let topics = self.materials_for(&request.student_id, &request.book_id, &request.chapter_ids)?;
         let seed = request.seed.unwrap_or_else(rand::random) & (i64::MAX as u64);
+        let history = self.question_history(&request.student_id)?;
         let (offer, questions) = build_chosen_paper(
             &topics,
             difficulty,
@@ -199,6 +203,7 @@ impl Database {
                 long_q: request.long_count,
             },
             seed,
+            &history,
         )?;
         let (class_id, class_name, book_title) = self.book_context(&request.book_id)?;
         let chapter_titles = self.chapter_titles(&request.chapter_ids)?;
@@ -216,6 +221,13 @@ impl Database {
         );
         let grading_line = "Short and long answers are estimated. If a local language model is configured, its score is labeled as a model estimate. Otherwise the approximate concept rubric is labeled on the result.";
         let instructions = format!("{instructions} {grading_line}");
+        let instructions = if history.is_empty() {
+            instructions
+        } else if paper_repeats_earlier_questions(&questions, &history) {
+            format!("{instructions} Some questions were used on an earlier paper because these notes had no unused questions of that type left.")
+        } else {
+            format!("{instructions} This paper uses questions that were not on the earlier papers.")
+        };
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO written_exams
@@ -979,6 +991,44 @@ impl Database {
             ));
         }
         Ok(topics)
+    }
+
+    fn question_history(&self, student_id: &str) -> AppResult<QuestionHistory> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, q.question_type, q.prompt, q.correct_answer, q.options_json
+             FROM written_exams e
+             JOIN written_exam_questions q ON q.exam_id = e.id
+             WHERE e.student_id = ?1
+             ORDER BY e.created_at ASC, e.id ASC, q.position ASC",
+        )?;
+        let rows = stmt.query_map(params![student_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut history = QuestionHistory::default();
+        let mut exam_order = 0u32;
+        let mut current_exam = String::new();
+        for row in rows {
+            let (exam_id, question_type, prompt, correct_answer, options_json) = row?;
+            if exam_id != current_exam {
+                exam_order += 1;
+                current_exam = exam_id;
+            }
+            let options: Vec<McqOption> = options_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                .unwrap_or_default();
+            history.record(
+                question_key(&question_type, &prompt, &correct_answer, &options),
+                exam_order,
+            );
+        }
+        Ok(history)
     }
 
     fn book_context(&self, book_id: &str) -> AppResult<(String, String, String)> {
