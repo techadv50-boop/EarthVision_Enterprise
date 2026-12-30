@@ -38,6 +38,9 @@ fetch frontend/src/satpass/WatchView.tsx
 fetch frontend/src/satpass/HistoryView.tsx
 fetch frontend/src/satpass/HistoryMap.tsx
 fetch frontend/src/satpass/ImageryView.tsx
+fetch frontend/src/satpass/imagery/footprints.ts
+fetch frontend/src/satpass/imagery/schedule.ts
+fetch frontend/src/satpass/predict/tleAge.ts
 fetch frontend/src/satpass/watch/catalog.ts
 
 grep -q "blocked_features" "$dir/backend/app/models/user.py"
@@ -45,6 +48,7 @@ grep -q "Press Upgrade TLEs to download the active catalog" "$dir/frontend/src/s
 grep -q "Save function limits" "$dir/frontend/src/satpass/SatPassUsersModal.tsx"
 grep -q "estimationEnabled" "$dir/frontend/src/satpass/PredictView.tsx"
 grep -q "viewer.isDestroyed()" "$dir/frontend/src/satpass/HistoryMap.tsx"
+grep -q "imaging?: boolean" "$dir/frontend/src/satpass/imagery/footprints.ts"
 
 echo "Building backend image"
 sudo docker build -t prod-satpass-backend:new -f "$dir/docker/Dockerfile.backend" "$dir"
