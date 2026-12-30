@@ -1693,7 +1693,9 @@ function WorkspacePageInner() {
             label:
               result.mode === 'template_shape_match'
                 ? `Shape matches (${result.count})`
-                : `Objects except water (${result.count})`,
+                : result.mode === 'generic_nir_high_reflectance'
+                  ? `High-NIR objects (${result.count})`
+                  : `Objects except water (${result.count})`,
             url: '',
             bounds: result.bounds as [number, number, number, number],
             footprint: sceneOverlay?.footprint ?? null,

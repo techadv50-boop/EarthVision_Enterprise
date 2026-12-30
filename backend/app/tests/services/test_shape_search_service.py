@@ -73,3 +73,61 @@ def test_water_and_object_masks():
     assert water[:, : w // 2].mean() > 0.5
     objects = _object_mask(bands, water)
     assert objects[20:28, 10:30].mean() > 0.3
+
+
+def test_generic_nir_high_reflectance_red_dots():
+    """Generic NIR path excludes water floor and emits contact_id red-dot points."""
+    from app.services.shape_search_service import _run_nir_high_reflectance_detect
+
+    h = w = 96
+    nir = np.full((h, w), 0.025, dtype=np.float64)  # water floor
+    # Compact high-NIR object (not a cloud sheet)
+    nir[42:50, 40:55] = 0.38
+    bands = {"nir": nir}
+    bounds = [52.8, 26.5, 53.0, 26.7]
+    aoi = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [52.81, 26.51],
+                [52.99, 26.51],
+                [52.99, 26.69],
+                [52.81, 26.69],
+                [52.81, 26.51],
+            ]
+        ],
+    }
+
+    out = _run_nir_high_reflectance_detect(
+        bands=bands,
+        used_bounds=bounds,
+        aoi=aoi,
+        collection=None,
+        confidence_min=0.2,
+        max_results=20,
+    )
+    assert out["mode"] == "generic_nir_high_reflectance"
+    assert out["count"] >= 1
+    cents = [
+        f
+        for f in out["geojson"]["features"]
+        if f["properties"].get("geom_role") == "centroid"
+    ]
+    assert cents
+    assert cents[0]["properties"].get("contact_id") == 1
+    assert cents[0]["properties"].get("band") == "NIR"
+    assert "NIR" in out["formula"]
+
+
+def test_generic_nir_requires_band():
+    from app.services.shape_search_service import _run_nir_high_reflectance_detect
+
+    with pytest.raises(ShapeSearchError, match="NIR band"):
+        _run_nir_high_reflectance_detect(
+            bands={"red": np.zeros((8, 8), dtype=np.float64)},
+            used_bounds=[0.0, 0.0, 1.0, 1.0],
+            aoi={"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]},
+            collection=None,
+            confidence_min=0.2,
+            max_results=10,
+        )

@@ -15,7 +15,7 @@ export function ShapeSearchHostPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState(
-    'Step 1: choose how to add an area (dropdown), then draw it on the map.',
+    'Eye-On NIR ready · Step 1: choose how to add an area, then Apply for red-dot high-NIR objects.',
   );
   const [aoiReady, setAoiReady] = useState(false);
   const [aoiLabel, setAoiLabel] = useState('Area: not set — Apply is inactive');
@@ -272,7 +272,7 @@ export function ShapeSearchHostPanel() {
     >
       <h3 className="text-sm font-semibold text-[var(--ink)]">Object / Shape Search</h3>
       <p className="mt-0.5 text-[11px] text-[var(--muted)]">
-        Draw an area first · optional KML/KMZ · then Apply / Execute
+        Eye-On → NIR band · exclude water/cloud reflectance · red dots on high-NIR objects
       </p>
 
       <div
@@ -286,6 +286,12 @@ export function ShapeSearchHostPanel() {
           ? `Active · ${host.sceneContext?.family || host.sceneContext?.collection || 'scene'} · ${String(host.sceneContext?.scene_id || '').slice(0, 28)}`
           : 'Turn Eye On for a scene on the map first.'}
       </div>
+
+      <p className="mt-2 text-[11px] text-[var(--muted)]">
+        Without a KML template, Apply uses the scene <strong>NIR</strong> band: water stays in a
+        low reflectance range, cloud sheets are excluded, and other high-NIR objects get{' '}
+        <strong>red dots</strong> on the map.
+      </p>
 
       <label className="mt-3 block text-[11px] font-semibold uppercase tracking-wide text-[var(--ink)]">
         1 · Add / draw area
