@@ -3,8 +3,10 @@
 Modes:
 1. **template** — user supplies KML/KMZ (or GeoJSON) of a reference outline;
    Host finds similar shapes inside the AOI using contour Hu-moments + aspect.
-2. **generic** — no template; Host finds non-water objects (ships, decks, land
-   clutter, bright structures) and demarcates them.
+2. **generic (NIR-first)** — no template; Host immediately uses the scene **NIR**
+   band. Water and cloud sit in characteristic low / sheet-bright NIR ranges;
+   compact high-NIR objects (ships, decks, other non-water targets) are marked
+   with **red-dot** centroids (``contact_id``) for Host Leaflet presentation.
 
 Plugins never touch Leaflet — they call ``host.runShapeSearch``; the Host
 presents ``vector_geojson``.
@@ -455,6 +457,114 @@ def _hu_distance(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.linalg.norm(a - b))
 
 
+def _run_nir_high_reflectance_detect(
+    *,
+    bands: dict[str, np.ndarray],
+    used_bounds: list[float],
+    aoi: dict[str, Any],
+    collection: str | None,
+    confidence_min: float,
+    max_results: int,
+) -> dict[str, Any]:
+    """NIR-first generic detect: water/cloud ranges excluded → red-dot contacts."""
+    from app.services.optical_ship_detection import (
+        collection_is_optical_landsat_or_s2,
+        detect_ships_optical_nir,
+    )
+
+    if "nir" not in bands:
+        raise ShapeSearchError(
+            "NIR band is required — turn Eye On for a Sentinel-2 or Landsat scene."
+        )
+
+    # Only pass recognized optical collections into the detector gate; otherwise
+    # run NIR math without the Landsat/S2 hard fail (scaled reflectance path).
+    coll_arg = (
+        collection
+        if collection and collection_is_optical_landsat_or_s2(collection)
+        else None
+    )
+
+    # Ship detector confidence floor is ~0.08–0.28; map UI slider (0.15–0.80)
+    # into that band so "high confidence" stays stricter.
+    ship_conf = float(np.clip(0.08 + (confidence_min - 0.15) * 0.55, 0.08, 0.55))
+
+    try:
+        raw = detect_ships_optical_nir(
+            bands,
+            used_bounds,
+            confidence_min=ship_conf,
+            collection=coll_arg,
+            aoi_polygon=aoi,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise ShapeSearchError(str(exc) or "NIR object detection failed") from exc
+
+    features_in = (raw.get("geojson") or {}).get("features") or []
+    # Keep centroid points (red dots) + footprints; relabel as Object contacts
+    features: list[dict[str, Any]] = []
+    n_keep = 0
+    for feat in features_in:
+        props = dict(feat.get("properties") or {})
+        role = props.get("geom_role")
+        if role not in ("centroid", "footprint"):
+            continue
+        cid = int(props.get("contact_id") or 0)
+        if cid <= 0:
+            continue
+        if cid > max_results:
+            continue
+        n_keep = max(n_keep, cid)
+        label = f"Object {cid}"
+        props.update(
+            {
+                "class": "high_nir_object",
+                "label": label,
+                "match_id": cid,
+                "contact_id": cid,  # LightMap numbered red dots
+                "mode": "generic_nir_high_reflectance",
+                "cue": "nir_above_water_cloud_range",
+                "band": "NIR",
+            }
+        )
+        features.append(
+            {
+                "type": "Feature",
+                "properties": props,
+                "geometry": feat.get("geometry"),
+            }
+        )
+
+    thr = None
+    for f in features:
+        if f["properties"].get("nir_threshold") is not None:
+            thr = f["properties"]["nir_threshold"]
+            break
+    thr_s = f"{thr:.3f}" if isinstance(thr, (int, float)) else "~adaptive"
+    formula = (
+        f"Eye-On NIR · water NIR floor (~0.02–0.04) → adaptive thr {thr_s} · "
+        f"exclude cloud sheets · high-NIR compact objects → red-dot contacts"
+    )
+    message = (
+        f"{n_keep} high-NIR object(s) · red dots · water/cloud ranges excluded"
+        if n_keep
+        else "No high-NIR objects above water/cloud ranges — enlarge AOI or lower confidence"
+    )
+    return {
+        "ok": True,
+        "mode": "generic_nir_high_reflectance",
+        "bounds": list(raw.get("bounds") or used_bounds),
+        "geojson": {"type": "FeatureCollection", "features": features},
+        "count": n_keep,
+        "message": message,
+        "formula": formula,
+        "overlay": raw.get("overlay"),
+        "collection": collection or "scene",
+        "confidence_min": confidence_min,
+        "map_presentation": "vector_geojson",
+    }
+
+
 def run_shape_search(
     *,
     scene_id: str,
@@ -464,7 +574,7 @@ def run_shape_search(
     confidence_min: float = 0.35,
     max_results: int = 40,
 ) -> dict[str, Any]:
-    """Search AOI for template-similar shapes or generic non-water objects."""
+    """Search AOI for template-similar shapes or NIR high-reflectance objects."""
     if not scene_id:
         raise ShapeSearchError("scene_id required — turn Eye On for a scene first")
     if not aoi or aoi.get("type") != "Polygon":
@@ -479,7 +589,13 @@ def run_shape_search(
 
     from app.services.scene_imagery_service import SceneImageryService
 
-    band_names = ("red", "green", "blue", "nir", "swir")
+    # Prefer NIR (+ SCL) immediately for Eye-On optical scenes; keep RGB for template mode.
+    has_template = bool(template_geojson and (template_geojson.get("features") or []))
+    band_names = (
+        ("red", "green", "blue", "nir", "swir", "scl")
+        if has_template
+        else ("nir", "scl", "green", "red", "blue")
+    )
     try:
         bands, used_bounds, _fp, layer = SceneImageryService().load_analysis_bands(
             scene_id,
@@ -493,23 +609,44 @@ def run_shape_search(
         bands, used_bounds, layer = {}, bounds, None
 
     if not bands:
-        # Soft fallback: try RGB only at lower res
-        try:
-            bands, used_bounds, _fp, layer = SceneImageryService().load_analysis_bands(
-                scene_id,
-                size=768,
-                bounds=bounds,
-                band_names=("red", "green", "blue"),
-                max_edge=1024,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise ShapeSearchError(
-                f"Could not load imagery bands for this scene: {exc}"
-            ) from exc
+        # Soft fallback: try NIR-only then RGB
+        for names in (("nir", "scl"), ("nir",), ("red", "green", "blue")):
+            try:
+                bands, used_bounds, _fp, layer = SceneImageryService().load_analysis_bands(
+                    scene_id,
+                    size=768,
+                    bounds=bounds,
+                    band_names=names,
+                    max_edge=1024,
+                )
+                if bands:
+                    break
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("shape search fallback bands {} failed: {}", names, exc)
     if not bands:
         raise ShapeSearchError("No analysis bands available for this scene")
 
     used_bounds = [float(x) for x in used_bounds]
+    collection = str(
+        (layer or {}).get("collection")
+        or (layer or {}).get("source")
+        or "scene"
+    )
+
+    # ---------- Generic: NIR-first high-reflectance red dots ----------
+    if not has_template:
+        if "nir" in bands:
+            return _run_nir_high_reflectance_detect(
+                bands=bands,
+                used_bounds=used_bounds,
+                aoi=aoi,
+                collection=collection,
+                confidence_min=confidence_min,
+                max_results=max_results,
+            )
+        # Last resort without NIR: legacy contrast blobs (should be rare)
+        logger.warning("shape search generic: NIR missing — falling back to RGB contrast")
+
     water = _water_mask(bands)
     objects = _object_mask(bands, water)
 
@@ -536,7 +673,7 @@ def run_shape_search(
     )
     scored: list[tuple[float, dict[str, Any]]] = []
 
-    if template_geojson and (template_geojson.get("features") or []):
+    if has_template:
         mode = "template_shape_match"
         formula = (
             "KML/KMZ template → Hu-moment + aspect contour match inside AOI "
@@ -581,10 +718,9 @@ def run_shape_search(
             if conf >= confidence_min:
                 scored.append((conf, cand))
     else:
-        # Generic: score by contrast area (larger / elongated over water preferred)
+        # Generic RGB fallback only when NIR unavailable
         water_frac = float(water.mean()) if water.size else 0.0
         for cand in candidates:
-            # Prefer objects when AOI is mostly water (maritime search)
             maritime_boost = 0.1 if water_frac > 0.45 else 0.0
             elong = min(cand["aspect"] / 8.0, 1.0) * 0.15
             size_term = min(cand["area_px"] / 2500.0, 1.0) * 0.55
@@ -605,6 +741,7 @@ def run_shape_search(
                 "type": "Feature",
                 "properties": {
                     "match_id": idx,
+                    "contact_id": idx,
                     "label": label,
                     "confidence": round(conf, 3),
                     "mode": mode,
@@ -620,6 +757,7 @@ def run_shape_search(
                 "type": "Feature",
                 "properties": {
                     "match_id": idx,
+                    "contact_id": idx,
                     "label": label,
                     "confidence": round(conf, 3),
                     "mode": mode,
@@ -634,11 +772,6 @@ def run_shape_search(
             }
         )
 
-    collection = str(
-        (layer or {}).get("collection")
-        or (layer or {}).get("source")
-        or "scene"
-    )
     n = len(scored)
     if mode == "template_shape_match":
         message = (

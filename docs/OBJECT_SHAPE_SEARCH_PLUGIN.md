@@ -11,7 +11,9 @@
 3. Optional: **Upload KML/KMZ** of the target outline.
 4. **Search in AOI**
    - Template present → contour Hu-moment / aspect similarity match.
-   - No template → NDWI/dark-water mask, then non-water contrast blobs.
+   - No template → **NIR-first** high-reflectance detect (`detect_ships_optical_nir`):
+     water stays in a low NIR range, cloud sheets are excluded, other high-NIR
+     objects get **red-dot** centroids (`contact_id`) on the Host map.
 
 ## Host SDK 1.6 methods
 
