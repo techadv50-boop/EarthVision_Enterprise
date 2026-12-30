@@ -25,6 +25,11 @@ router = APIRouter(prefix="/satellites", tags=["SatPass"])
 
 CELESTRAK_GP_URL = "https://celestrak.org/NORAD/elements/gp.php"
 TLE_FRESH = timedelta(hours=12)
+CELESTRAK_TIMEOUT = 8.0
+TLE_CACHE_S = 6 * 60 * 60
+
+# NORAD id -> (stored at unix seconds, TLE). A Compute click must not wait on Celestrak again.
+_tle_cache: dict[int, tuple[float, TleResult]] = {}
 
 _PLACEHOLDER_NAMES = {
     "custom satellite",
@@ -56,7 +61,7 @@ def _is_placeholder_name(name: str) -> bool:
 async def _celestrak_name_for_norad(norad: int) -> Optional[str]:
     """Return the catalog object name for a NORAD id, or None if lookup fails."""
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=CELESTRAK_TIMEOUT, follow_redirects=True) as client:
             resp = await client.get(
                 CELESTRAK_GP_URL,
                 params={"FORMAT": "TLE", "CATNR": str(norad)},
@@ -94,6 +99,27 @@ def _tle_is_fresh(line1: str, now: datetime) -> bool:
     return abs(now - epoch) < TLE_FRESH
 
 
+def _cached_tle(norad: int) -> Optional[TleResult]:
+    hit = _tle_cache.get(norad)
+    if hit is None:
+        return None
+    stored_at, result = hit
+    if datetime.now(timezone.utc).timestamp() - stored_at > TLE_CACHE_S:
+        _tle_cache.pop(norad, None)
+        return None
+    return result
+
+
+def _store_tle(result: TleResult) -> None:
+    if result.norad_id is None:
+        return
+    _tle_cache[result.norad_id] = (datetime.now(timezone.utc).timestamp(), result)
+
+
+def clear_tle_cache() -> None:
+    _tle_cache.clear()
+
+
 def _parse_tle_text(text: str) -> list[TleResult]:
     lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
     results: list[TleResult] = []
@@ -128,12 +154,15 @@ async def fetch_tle(
     query = q.strip()
     params = {"FORMAT": "TLE"}
     if query.isdigit():
+        cached = _cached_tle(int(query))
+        if cached is not None:
+            return [cached]
         params["CATNR"] = query
     else:
         params["NAME"] = query
 
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=CELESTRAK_TIMEOUT, follow_redirects=True) as client:
             resp = await client.get(CELESTRAK_GP_URL, params=params)
             resp.raise_for_status()
             text = resp.text
@@ -146,10 +175,15 @@ async def fetch_tle(
     results = _parse_tle_text(text)
     if not results:
         raise HTTPException(status_code=404, detail=f"No usable TLE found for '{query}'.")
+    for item in results:
+        _store_tle(item)
     return results
 
 
 async def _fetch_current_tle(client: httpx.AsyncClient, norad: int) -> Optional[TleResult]:
+    cached = _cached_tle(norad)
+    if cached is not None:
+        return cached
     try:
         resp = await client.get(CELESTRAK_GP_URL, params={"FORMAT": "TLE", "CATNR": str(norad)})
         resp.raise_for_status()
@@ -165,8 +199,12 @@ async def _fetch_current_tle(client: httpx.AsyncClient, norad: int) -> Optional[
     results = _parse_tle_text(text)
     for item in results:
         if item.norad_id == norad:
+            _store_tle(item)
             return item
-    return results[0] if results else None
+    if results:
+        _store_tle(results[0])
+        return results[0]
+    return None
 
 
 async def _claim_unowned_satellites(db: AsyncSession, user: User) -> None:
@@ -219,7 +257,7 @@ async def refresh_satellites(
             if _is_placeholder_name(row.name) and not _is_placeholder_name(fresh.name):
                 row.name = fresh.name
 
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=CELESTRAK_TIMEOUT, follow_redirects=True) as client:
         await asyncio.gather(*(update(norad, group, client) for norad, group in groups.items()))
     await db.flush()
     return rows

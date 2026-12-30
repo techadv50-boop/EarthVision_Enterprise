@@ -64,10 +64,31 @@ function aoiSlug(name: string) {
 function tagResult(out: PredictResult, name: string): PredictResult {
   const slug = aoiSlug(name);
   return {
-    warnings: out.warnings.map((warning) => `${name}: ${warning}`),
+    warnings: out.warnings.map((warning) => (warning.startsWith(`${name}:`) ? warning : `${name}: ${warning}`)),
     passes: out.passes.map((pass) => ({ ...pass, passId: `${slug}-${pass.passId}`, targetName: name })),
     tracks: out.tracks.map((track) => ({ ...track, passId: `${slug}-${track.passId}` })),
   };
+}
+
+function tagAreas(out: PredictResult, areas: { name: string }[]): PredictResult {
+  const merged: PredictResult = { warnings: [], passes: [], tracks: [] };
+  const used = new Set<string>();
+  for (const area of areas) {
+    const slice: PredictResult = {
+      warnings: out.warnings.filter((warning) => warning.startsWith(`${area.name}:`)),
+      passes: out.passes.filter((pass) => pass.targetName === area.name),
+      tracks: out.tracks.filter((track) => track.targetName === area.name),
+    };
+    for (const warning of slice.warnings) used.add(warning);
+    const tagged = tagResult(slice, area.name);
+    merged.warnings.push(...tagged.warnings);
+    merged.passes.push(...tagged.passes);
+    merged.tracks.push(...tagged.tracks);
+  }
+  for (const warning of out.warnings) {
+    if (!used.has(warning)) merged.warnings.push(warning);
+  }
+  return merged;
 }
 
 function parseTleBlock(text: string): { name: string | null; line1: string; line2: string } | null {
@@ -1029,7 +1050,7 @@ export default function PredictView({
   };
 
   const freshLines = <T extends { line1: string; line2: string; noradId?: number | null }>(rows: T[]) =>
-    replaceStaleTles(rows, fetchOrbit);
+    replaceStaleTles(rows, fetchOrbit, false, 3500);
 
   const addAllTracked = async () => {
     setBusy('sat');
@@ -1186,29 +1207,40 @@ export default function PredictView({
       working = sats;
     }
     if (computeToken.current !== token) return;
-    const jobs = areas.flatMap((area) => working.map((sat) => ({ area, sat })));
     const warnings: string[] = [];
     const passes: PredictResult['passes'] = [];
     const tracks: PredictResult['tracks'] = [];
+    let finished = 0;
     try {
-      for (let i = 0; i < jobs.length; i += 1) {
-        if (computeToken.current !== token) return;
-        const job = jobs[i];
-        setComputeLabel(`Computing ${job.sat.name} (${i + 1} of ${jobs.length})`);
-        try {
-          const part = tagResult(
-            await runner.run({ satellites: [job.sat], target: job.area, options }),
-            job.area.name,
-          );
-          warnings.push(...part.warnings);
-          passes.push(...part.passes);
-          tracks.push(...part.tracks);
-        } catch (err) {
-          if (computeToken.current !== token || (err instanceof Error && err.message === 'cancelled')) return;
-          warnings.push(`${job.area.name}: ${job.sat.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`);
-        }
-        setResult({ warnings: [...warnings], passes: [...passes], tracks: [...tracks] });
+      const parts = await Promise.all(
+        working.map(async (sat) => {
+          try {
+            const raw = await runner.run({ satellites: [sat], targets: areas, options });
+            return tagAreas(raw, areas);
+          } catch (err) {
+            if (computeToken.current !== token || (err instanceof Error && err.message === 'cancelled')) {
+              throw err instanceof Error ? err : new Error('cancelled');
+            }
+            return {
+              warnings: [`${sat.name}: ${err instanceof Error ? err.message : 'Compute failed.'}`],
+              passes: [],
+              tracks: [],
+            };
+          } finally {
+            finished += 1;
+            if (computeToken.current === token) {
+              setComputeLabel(`Computing ${sat.name} (${finished} of ${working.length})`);
+            }
+          }
+        }),
+      );
+      if (computeToken.current !== token) return;
+      for (const part of parts) {
+        warnings.push(...part.warnings);
+        passes.push(...part.passes);
+        tracks.push(...part.tracks);
       }
+      setResult({ warnings: [...warnings], passes: [...passes], tracks: [...tracks] });
       if (computeToken.current !== token) return;
       if (!passes.length) {
         warnings.push(

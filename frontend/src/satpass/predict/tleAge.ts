@@ -46,23 +46,73 @@ export function tleDateSummary(lines: string[], timeZone: string): string | null
 
 type TleLines = { line1: string; line2: string; noradId?: number | null };
 
+const CHECKED_KEY = 'satpass.tle.checked';
+const FAILED_MS = 10 * 60 * 1000;
+
+type CheckMap = Record<string, { at: number; ok: boolean }>;
+
+function readChecks(): CheckMap {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const parsed = JSON.parse(localStorage.getItem(CHECKED_KEY) || '{}') as CheckMap;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeChecks(checks: CheckMap) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(CHECKED_KEY, JSON.stringify(checks));
+  } catch {
+    /* The next Compute can look the orbit up again. */
+  }
+}
+
+function checkedRecently(norad: number, now: number): boolean {
+  const row = readChecks()[String(norad)];
+  if (!row || !Number.isFinite(row.at)) return false;
+  const limit = row.ok ? TLE_FRESH_MS : FAILED_MS;
+  return now - row.at < limit;
+}
+
+function markChecked(norad: number, ok: boolean, now = Date.now()) {
+  const checks = readChecks();
+  checks[String(norad)] = { at: now, ok };
+  writeChecks(checks);
+}
+
 /** Replace lines whose epoch is older than 12 hours. Pass force to replace every satellite. A failed lookup keeps the saved lines. */
 export async function replaceStaleTles<T extends TleLines>(
   sats: T[],
   fetchOne: (norad: number) => Promise<{ line1: string; line2: string } | null>,
   force = false,
+  budgetMs?: number,
 ): Promise<T[]> {
+  const started = Date.now();
   const out: T[] = [];
   for (let i = 0; i < sats.length; i += 4) {
+    if (budgetMs != null && Date.now() - started >= budgetMs) {
+      out.push(...sats.slice(i));
+      break;
+    }
     const chunk = await Promise.all(
       sats.slice(i, i + 4).map(async (sat) => {
         const norad = sat.noradId ?? noradFromLine1(sat.line1);
-        if (norad == null || (!force && tleIsFresh(sat.line1))) return sat;
+        if (norad == null) return sat;
+        if (!force && (tleIsFresh(sat.line1) || checkedRecently(norad, Date.now()))) return sat;
+        if (budgetMs != null && Date.now() - started >= budgetMs) return sat;
         try {
           const hit = await fetchOne(norad);
-          if (!hit?.line1 || !hit.line2) return sat;
+          if (!hit?.line1 || !hit.line2) {
+            markChecked(norad, false);
+            return sat;
+          }
+          markChecked(norad, true);
           return { ...sat, line1: hit.line1, line2: hit.line2, noradId: sat.noradId ?? norad };
         } catch {
+          markChecked(norad, false);
           return sat;
         }
       }),

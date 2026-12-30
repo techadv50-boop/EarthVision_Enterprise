@@ -141,7 +141,7 @@ export const aoiLayerApi = {
 };
 
 export const satelliteApi = {
-  fetch: (q: string) => api.get<TleResult[]>('/satellites/fetch', { params: { q } }),
+  fetch: (q: string) => api.get<TleResult[]>('/satellites/fetch', { params: { q }, timeout: 10000 }),
   list: () => api.get<SavedSatellite[]>('/satellites'),
   refresh: () => api.post<SavedSatellite[]>('/satellites/refresh'),
   add: (data: {
