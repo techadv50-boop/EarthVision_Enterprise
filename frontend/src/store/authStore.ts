@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { authApi } from '@/services/api';
 import { clearAccountSession } from '@/satpass/sharedDrawings';
 
-interface User {
+export interface User {
   id: number;
   email: string;
   username: string;
@@ -11,6 +11,7 @@ interface User {
   is_active: boolean;
   is_superuser: boolean;
   roles: string[];
+  blocked_features?: string[];
 }
 
 export function isCitationAdmin(user: User | null | undefined): boolean {
@@ -58,7 +59,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       set({ user: null, isAuthenticated: false, isLoading: false });
       return;
     }
-    set({ isLoading: true });
+    const quiet = Boolean(useAuthStore.getState().user);
+    if (!quiet) set({ isLoading: true });
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
         const { data } = await authApi.me();

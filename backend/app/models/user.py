@@ -1,5 +1,6 @@
 """User, Role, and Permission models with RBAC."""
 
+import json
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -7,6 +8,8 @@ from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, T
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
+
+SATPASS_FEATURES = ("track", "predict", "watch", "history", "imagery")
 
 user_roles = Table(
     "user_roles",
@@ -67,6 +70,7 @@ class User(Base):
     is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
     organization: Mapped[Optional[str]] = mapped_column(String(255))
     access_status: Mapped[str] = mapped_column(String(32), default="approved")
+    blocked_features: Mapped[Optional[str]] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -110,3 +114,29 @@ class User(Base):
 
     def can_access_portal(self) -> bool:
         return bool(self.is_active) and self.portal_status() == "approved"
+
+    def blocked_feature_list(self) -> list[str]:
+        """SatPass tabs this account may open, but whose estimation is turned off."""
+        if self.is_citation_admin():
+            return []
+        raw = self.blocked_features or "[]"
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        seen: list[str] = []
+        for item in parsed:
+            name = str(item).strip().lower()
+            if name in SATPASS_FEATURES and name not in seen:
+                seen.append(name)
+        return seen
+
+    def set_blocked_features(self, names: list[str] | None) -> None:
+        cleaned: list[str] = []
+        for item in names or []:
+            name = str(item).strip().lower()
+            if name in SATPASS_FEATURES and name not in cleaned:
+                cleaned.append(name)
+        self.blocked_features = json.dumps(cleaned)

@@ -3,6 +3,7 @@ import { X, Check, Ban, Loader2, RotateCcw, Plus } from 'lucide-react';
 import { adminApi } from '@/services/api';
 import { useAuthStore } from '@/store/authStore';
 import { QuietSecretInput, QuietTextInput } from '@/components/QuietField';
+import { SATPASS_FEATURES, type SatPassFeature } from './features';
 
 interface AdminUser {
   id: number;
@@ -14,6 +15,7 @@ interface AdminUser {
   is_superuser: boolean;
   roles: string[];
   access_status?: string;
+  blocked_features?: string[];
   created_at?: string;
 }
 
@@ -59,6 +61,14 @@ function InfoList({ users, currentId }: { users: AdminUser[]; currentId?: number
           ['Organization', u.organization || '—'],
           ['Role', roleOf(u) === 'admin' ? 'Admin' : 'User'],
           ['Access', status],
+          [
+            'Restricted',
+            roleOf(u) === 'admin'
+              ? '—'
+              : (u.blocked_features || [])
+                  .map((name) => SATPASS_FEATURES.find((feature) => feature.id === name)?.label || name)
+                  .join(', ') || '—',
+          ],
           ['Joined', joinedOn(u.created_at)],
         ];
         return (
@@ -88,6 +98,7 @@ export default function SatPassUsersModal({ onClose }: { onClose: () => void }) 
   const current = useAuthStore((s) => s.user);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [draftRole, setDraftRole] = useState<Record<number, Role>>({});
+  const [draftBlocked, setDraftBlocked] = useState<Record<number, SatPassFeature[]>>({});
   const [busy, setBusy] = useState<number | 'create' | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -108,6 +119,16 @@ export default function SatPassUsersModal({ onClose }: { onClose: () => void }) 
       const rows = data as AdminUser[];
       setUsers(rows);
       setDraftRole(Object.fromEntries(rows.map((r) => [r.id, roleOf(r)])));
+      setDraftBlocked(
+        Object.fromEntries(
+          rows.map((r) => [
+            r.id,
+            (r.blocked_features || []).filter((name): name is SatPassFeature =>
+              SATPASS_FEATURES.some((feature) => feature.id === name),
+            ),
+          ]),
+        ),
+      );
     } catch {
       setError('Could not load users.');
     } finally {
@@ -135,6 +156,14 @@ export default function SatPassUsersModal({ onClose }: { onClose: () => void }) 
   const approve = (u: AdminUser) => update(u, { access_status: 'approved', role: draftRole[u.id] || 'user' });
   const restrict = (u: AdminUser) => update(u, { access_status: 'restricted' });
   const saveRole = (u: AdminUser) => update(u, { role: draftRole[u.id] || roleOf(u) });
+  const saveFeatures = (u: AdminUser) => update(u, { blocked_features: draftBlocked[u.id] || [] });
+  const toggleFeature = (u: AdminUser, feature: SatPassFeature) => {
+    setDraftBlocked((prev) => {
+      const current = prev[u.id] || [];
+      const next = current.includes(feature) ? current.filter((name) => name !== feature) : [...current, feature];
+      return { ...prev, [u.id]: next };
+    });
+  };
 
   const savePassword = async (u: AdminUser) => {
     const password = (draftPassword[u.id] || '').trim();
@@ -273,7 +302,7 @@ export default function SatPassUsersModal({ onClose }: { onClose: () => void }) 
           <div>
             <h2 className="text-sm font-bold">Users &amp; access</h2>
             <p className="text-[11px] text-gray-500">
-              Add accounts, set any password, and approve, restrict, or delete access.
+              Add accounts, set any password, approve or restrict access, and turn off Track, Predict, Who is overhead, History, or Imagery orbits for a user.
             </p>
           </div>
           <button onClick={onClose} className="rounded p-1 text-gray-400 hover:bg-white/10 hover:text-white">
@@ -467,6 +496,34 @@ export default function SatPassUsersModal({ onClose }: { onClose: () => void }) 
                       )}
                       </div>
                       {passwordRow(u)}
+                      {!self && roleOf(u) !== 'admin' && (
+                        <div className="mt-2 rounded bg-gray-950/70 p-2 ring-1 ring-white/10">
+                          <p className="mb-1 text-[11px] text-gray-400">
+                            Restricted functions still open, but estimation does not run.
+                          </p>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            {SATPASS_FEATURES.map((feature) => (
+                              <label key={feature.id} className="flex items-center gap-1 text-[11px] text-gray-200">
+                                <input
+                                  type="checkbox"
+                                  checked={(draftBlocked[u.id] || []).includes(feature.id)}
+                                  onChange={() => toggleFeature(u, feature.id)}
+                                  className="h-3.5 w-3.5 accent-amber-500"
+                                />
+                                {feature.label}
+                              </label>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy === u.id}
+                            onClick={() => saveFeatures(u)}
+                            className="mt-2 rounded bg-amber-500 px-2 py-1 text-[11px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+                          >
+                            Save function limits
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -133,7 +133,7 @@ function remember(sats: ActiveSat[], source: CatalogSource) {
   memory = { at: Date.now(), sats, source };
   sourceNote =
     source === 'saved'
-      ? 'Using the saved active catalog. Celestrak is limiting a fresh download from this server.'
+      ? 'Using the saved catalog. Press Upgrade TLEs to download current orbits.'
       : '';
   for (const listener of listeners) listener(sats);
 }
@@ -224,8 +224,6 @@ async function readSaved(): Promise<ActiveSat[] | null> {
   return best?.sats ?? null;
 }
 
-const LIVE_WAIT_MS = 12_000;
-
 async function fetchLive(signal?: AbortSignal, refresh = false): Promise<ActiveSat[]> {
   try {
     const resp = await fetch('/celestrak/NORAD/elements/gp.php?GROUP=active&FORMAT=TLE', {
@@ -255,22 +253,9 @@ async function fetchCatalog(): Promise<ActiveSat[]> {
   const saved = await readSaved();
   if (saved) {
     remember(saved, 'saved');
-    void fetchLive()
-      .then((sats) => remember(sats, 'live'))
-      .catch(() => undefined);
     return saved;
   }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LIVE_WAIT_MS);
-  try {
-    const sats = await fetchLive(ctrl.signal);
-    remember(sats, 'live');
-    return sats;
-  } catch (err) {
-    throw err instanceof Error ? err : new Error('Could not load the active catalog');
-  } finally {
-    clearTimeout(timer);
-  }
+  throw new Error('Press Upgrade TLEs to download the active catalog.');
 }
 
 /**
@@ -295,8 +280,7 @@ export function loadActiveCatalog(force = false): Promise<ActiveSat[]> {
   const ttl = memory?.source === 'live' ? LIVE_TTL_MS : SAVED_TTL_MS;
   if (!force && memory && Date.now() - memory.at < ttl) return Promise.resolve(memory.sats);
   if (!force && inflight) return inflight;
-  let run: Promise<ActiveSat[]>;
-  run = fetchCatalog().finally(() => {
+  const run: Promise<ActiveSat[]> = fetchCatalog().finally(() => {
     if (inflight === run) inflight = null;
   });
   inflight = run;

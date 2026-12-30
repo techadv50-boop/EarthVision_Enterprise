@@ -518,9 +518,11 @@ export default function HistoryMap({
       window.clearTimeout(t2);
       observer.disconnect();
       handler.destroy();
-      viewer.camera.moveEnd.removeEventListener(spreadLabels);
+      if (!viewer.isDestroyed()) {
+        viewer.camera.moveEnd.removeEventListener(spreadLabels);
+      }
       finishDrawRef.current = null;
-      viewer.destroy();
+      if (!viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
       setReady(false);
     };
@@ -674,6 +676,7 @@ export default function HistoryMap({
     const viewer = viewerRef.current;
     if (!viewer || !ready) return;
     const paint = () => {
+      if (viewer.isDestroyed()) return;
       removeByPrefix(viewer, 'grid:');
       if (!gridOn) return;
       const canvas = viewer.scene.canvas;
@@ -747,6 +750,7 @@ export default function HistoryMap({
     paint();
     viewer.camera.moveEnd.addEventListener(paint);
     return () => {
+      if (viewer.isDestroyed()) return;
       viewer.camera.moveEnd.removeEventListener(paint);
       removeByPrefix(viewer, 'grid:');
     };

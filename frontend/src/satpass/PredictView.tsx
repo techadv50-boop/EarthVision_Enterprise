@@ -159,6 +159,7 @@ export default function PredictView({
   notes = [],
   onNotes,
   active = true,
+  estimationEnabled = true,
 }: {
   trackedSats: TrackedSat[];
   /** Save upgraded lines onto a tracked satellite that uses the same NORAD id. */
@@ -168,6 +169,8 @@ export default function PredictView({
   onNotes?: (notes: MapNote[]) => void;
   /** False while another SatPass tab is showing. The predict page stays mounted. */
   active?: boolean;
+  /** False when an admin has restricted Predict for this account. */
+  estimationEnabled?: boolean;
 }) {
   const tzDefault = DEFAULT_PREDICT_TZ;
 
@@ -1049,20 +1052,10 @@ export default function PredictView({
     }
   };
 
-  const freshLines = <T extends { line1: string; line2: string; noradId?: number | null }>(rows: T[]) =>
-    replaceStaleTles(rows, fetchOrbit, false, 3500);
-
   const addAllTracked = async () => {
     setBusy('sat');
     setError('');
-    let source = trackedSats;
-    try {
-      source = await freshLines(trackedSats);
-    } catch {
-      source = trackedSats;
-    } finally {
-      setBusy('');
-    }
+    const source = trackedSats;
     const used = new Set(sats.map((sat) => sat.color));
     const next = [...sats];
     let added = 0;
@@ -1093,29 +1086,12 @@ export default function PredictView({
     setSats(next);
     if (!added) setError('Every listed satellite is already in the prediction, or its TLE could not be read.');
     else setError('');
+    setBusy('');
   };
 
-  const addTrackedFresh = async (sat: { name: string; line1: string; line2: string; noradId?: number | null }) => {
+  const addTrackedFresh = (sat: { name: string; line1: string; line2: string; noradId?: number | null }) => {
     const norad = sat.noradId ?? noradFromLine1(sat.line1);
-    if (!norad) {
-      addSat(sat.name, sat.line1, sat.line2);
-      return;
-    }
-    setBusy('sat');
-    setError('');
-    try {
-      const { data } = await satelliteApi.fetch(String(norad));
-      const hit = data.find((row) => row.norad_id === norad) ?? data[0];
-      if (!hit?.line1 || !hit.line2) {
-        setError(`No current orbit for ${sat.name}.`);
-        return;
-      }
-      addSat(preferredSatName(norad, sat.name), hit.line1, hit.line2);
-    } catch {
-      setError(`No current orbit for ${sat.name}.`);
-    } finally {
-      setBusy('');
-    }
+    addSat(norad ? preferredSatName(norad, sat.name) : sat.name, sat.line1, sat.line2);
   };
 
   const addFromSearch = async (q: string) => {
@@ -1135,6 +1111,10 @@ export default function PredictView({
 
   const compute = async () => {
     setError('');
+    if (!estimationEnabled) {
+      setError('This function is restricted on your account. The dashboard stays open, but the estimation does not run.');
+      return;
+    }
     let list = targets.map((item) => (isBufferedPointTarget(item) ? rebufferPointTarget(item, bufferKm) : item));
     if (!list.length) {
       const q = placeQuery.trim();
@@ -1199,14 +1179,7 @@ export default function PredictView({
     setComputeLabel('Preparing orbits');
     await new Promise((resolve) => window.setTimeout(resolve, 0));
     if (computeToken.current !== token) return;
-    let working = sats;
-    try {
-      working = await freshLines(sats);
-      setSats(working);
-    } catch {
-      working = sats;
-    }
-    if (computeToken.current !== token) return;
+    const working = sats;
     const warnings: string[] = [];
     const passes: PredictResult['passes'] = [];
     const tracks: PredictResult['tracks'] = [];
@@ -1680,7 +1653,7 @@ export default function PredictView({
                     <button
                       key={s.id}
                       disabled={busy === 'sat'}
-                      onClick={() => void addTrackedFresh(s)}
+                      onClick={() => addTrackedFresh(s)}
                       className="rounded-full bg-white/5 px-2 py-0.5 text-[11px] ring-1 ring-white/10 hover:bg-white/10 disabled:opacity-50"
                     >
                       + {s.name}
@@ -2033,9 +2006,14 @@ export default function PredictView({
             </p>
           ))}
           {tleNote && <p className="text-[11px] text-cyan-200">{tleNote}</p>}
+          {!estimationEnabled && (
+            <p className="text-[11px] text-amber-200">
+              This function is restricted on your account. The dashboard stays open, but the estimation does not run.
+            </p>
+          )}
           <button
             onClick={compute}
-            disabled={computing}
+            disabled={computing || !estimationEnabled}
             className="flex w-full items-center justify-center gap-2 rounded bg-cyan-600 py-2.5 text-sm font-semibold shadow-lg shadow-cyan-900/40 hover:bg-cyan-500 disabled:opacity-50"
           >
             {computing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Calculator className="h-4 w-4" />}

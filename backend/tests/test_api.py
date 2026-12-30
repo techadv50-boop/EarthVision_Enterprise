@@ -354,3 +354,57 @@ async def test_admin_can_delete_another_account_but_not_self(client):
     self_delete = await client.delete(f"/api/v1/admin/users/{me.json()['id']}", headers=admin_headers)
     assert self_delete.status_code == 400
 
+
+@pytest.mark.asyncio
+async def test_admin_can_block_satpass_functions(client):
+    operator = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "operator@satpass.xdgen.com", "password": "pak123"},
+    )
+    admin_headers = _bearer(operator)
+    created = await client.post(
+        "/api/v1/admin/users",
+        headers=admin_headers,
+        json={
+            "email": "blocked@example.com",
+            "username": "blockeduser",
+            "password": "Blocked@123456",
+            "full_name": "Blocked User",
+            "role": "user",
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["blocked_features"] == []
+    uid = created.json()["id"]
+
+    blocked = await client.patch(
+        f"/api/v1/admin/users/{uid}",
+        headers=admin_headers,
+        json={"blocked_features": ["predict", "watch", "predict"]},
+    )
+    assert blocked.status_code == 200, blocked.text
+    assert blocked.json()["blocked_features"] == ["predict", "watch"]
+
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "blockeduser", "password": "Blocked@123456"},
+    )
+    me = await client.get("/api/v1/auth/me", headers=_bearer(login))
+    assert me.status_code == 200
+    assert me.json()["blocked_features"] == ["predict", "watch"]
+
+    unknown = await client.patch(
+        f"/api/v1/admin/users/{uid}",
+        headers=admin_headers,
+        json={"blocked_features": ["radar"]},
+    )
+    assert unknown.status_code == 400
+
+    self_id = (await client.get("/api/v1/auth/me", headers=admin_headers)).json()["id"]
+    own = await client.patch(
+        f"/api/v1/admin/users/{self_id}",
+        headers=admin_headers,
+        json={"blocked_features": ["track"]},
+    )
+    assert own.status_code == 400
+

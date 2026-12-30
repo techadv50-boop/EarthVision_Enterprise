@@ -103,11 +103,13 @@ export default function WatchView({
   notes = [],
   onNotes,
   onCatalogUpgraded,
+  estimationEnabled = true,
 }: {
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
   /** Copy the new catalog orbits onto tracked satellites that share a NORAD id. */
   onCatalogUpgraded?: (catalog: ActiveSat[]) => Promise<void> | void;
+  estimationEnabled?: boolean;
 }) {
   const [level, setLevel] = useState<BoundaryLevel>(1);
   const [countries, setCountries] = useState<GeoJSON.FeatureCollection | null>(null);
@@ -159,8 +161,10 @@ export default function WatchView({
           setCatalogError('');
         }
       })
-      .catch(() => {
-        if (!cancelled) setCatalogError('Could not load the live catalog of active satellites.');
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setCatalogError(err instanceof Error ? err.message : 'Could not load the active catalog.');
+        }
       })
       .finally(() => {
         if (!cancelled) setCatalogLoading(false);
@@ -348,6 +352,7 @@ export default function WatchView({
   };
 
   const trackLines = useMemo((): WatchTrackLine[] => {
+    if (!estimationEnabled) return [];
     return tracks.flatMap((track, index) => {
       try {
         const satrec = parseTle(track.line1, track.line2);
@@ -373,10 +378,10 @@ export default function WatchView({
         return [];
       }
     });
-  }, [tracks]);
+  }, [tracks, estimationEnabled]);
 
   useEffect(() => {
-    if (!tracks.length) {
+    if (!estimationEnabled || !tracks.length) {
       setTrackMotion({});
       return;
     }
@@ -408,7 +413,7 @@ export default function WatchView({
     tick();
     const timer = window.setInterval(tick, 2000);
     return () => window.clearInterval(timer);
-  }, [tracks]);
+  }, [tracks, estimationEnabled]);
 
   const pickCountry = (name: string) => {
     if (!name) {
@@ -464,12 +469,23 @@ export default function WatchView({
     setHits([]);
     setCheckedAt(null);
     setCatalogError('');
+    if (!estimationEnabled) {
+      setScanning(false);
+      setScanFeature(null);
+      return;
+    }
     setScanning(true);
     setProgress({ done: 0, total: catalog?.length ?? 0 });
     setScanFeature(feature);
   };
 
   useEffect(() => {
+    if (!estimationEnabled) {
+      setScanning(false);
+      setHits([]);
+      setCheckedAt(null);
+      return;
+    }
     if (!scanFeature?.geometry || !catalog) return;
     const feature = scanFeature;
     const sats = catalog;
@@ -507,7 +523,7 @@ export default function WatchView({
     return () => {
       scanId.current += 1;
     };
-  }, [scanFeature, catalog]);
+  }, [scanFeature, catalog, estimationEnabled]);
 
   const matched = hits.filter((hit) => hit.relation === 'overhead');
   const countryRank = (hit: WatchHit) => {
@@ -595,6 +611,11 @@ export default function WatchView({
               {upgrading ? 'Upgrading…' : (upgradeDate || catalogDate) ? `Upgrade TLEs · ${upgradeDate || catalogDate}` : 'Upgrade TLEs'}
             </button>
             {upgradeNote && <p className="mt-1 text-[11px] text-cyan-200">{upgradeNote}</p>}
+            {!estimationEnabled && (
+              <p className="mt-2 text-[11px] text-amber-200">
+                This function is restricted on your account. The dashboard stays open, but the estimation does not run.
+              </p>
+            )}
           </div>
 
           <div>

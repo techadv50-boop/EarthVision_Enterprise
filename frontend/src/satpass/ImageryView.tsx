@@ -16,6 +16,7 @@ import {
   utcDayStamp,
   type CoveragePoly,
   type Footprint,
+  type ImagerySat,
 } from './imagery/footprints';
 import { closestPassMs, footprintsImagedBetween, passesOverDays } from './imagery/schedule';
 import { clockInZone } from './predict/time';
@@ -73,6 +74,11 @@ function plusDays(day: string, days: number): string {
   return utcDayStamp(utcDayMs(day) + days * 86_400_000);
 }
 
+/** Older server copies of the imagery list may not declare this field yet. */
+function stillImaging(sat: ImagerySat): boolean {
+  return (sat as ImagerySat & { imaging?: boolean }).imaging !== false;
+}
+
 function whenLabel(ms: number): string {
   const day = new Intl.DateTimeFormat('en-GB', {
     timeZone: ZONE,
@@ -83,7 +89,28 @@ function whenLabel(ms: number): string {
   return `${day} ${clockInZone(ms, ZONE, false, true)} PKT`;
 }
 
-export default function ImageryView() {
+const IMAGERY_TLE_KEY = 'satpass-imagery-tles';
+
+function readStoredImageryTles(): Record<string, TlePair> {
+  try {
+    const raw = localStorage.getItem(IMAGERY_TLE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, TlePair>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function storeImageryTles(rows: Record<string, TlePair>) {
+  try {
+    localStorage.setItem(IMAGERY_TLE_KEY, JSON.stringify({ ...readStoredImageryTles(), ...rows }));
+  } catch {
+    /* the page can still use the orbits it just downloaded */
+  }
+}
+
+export default function ImageryView({ estimationEnabled = true }: { estimationEnabled?: boolean }) {
   const [groupId, setGroupId] = useState(IMAGERY_GROUPS[0].id);
   const group = IMAGERY_GROUPS.find((item) => item.id === groupId) ?? IMAGERY_GROUPS[0];
   const [start, setStart] = useState('');
@@ -101,6 +128,8 @@ export default function ImageryView() {
   const [events, setEvents] = useState<ImagingEvent[]>([]);
   const [eventNote, setEventNote] = useState('');
   const [gridOn, setGridOn] = useState(true);
+  const [upgrading, setUpgrading] = useState(false);
+  const [upgradeNote, setUpgradeNote] = useState('');
 
   const selected = useMemo(
     () => footprints.find((item) => item.id === selectedId) ?? null,
@@ -138,37 +167,74 @@ export default function ImageryView() {
   }, [group.family]);
 
   useEffect(() => {
-    let cancelled = false;
-    setTles({});
     setOrbitNote('');
-    if (group.family === 'sentinel1') return;
-    const orbitSats = group.sats.filter((sat) => sat.imaging !== false);
-    Promise.all(
-      orbitSats.map((sat) =>
-        satelliteApi.fetch(String(sat.norad)).then(({ data }) => {
-          const hit = data.find((row) => row.line1 && row.line2) ?? data[0];
-          return hit?.line1 && hit?.line2 ? ([sat.id, { line1: hit.line1, line2: hit.line2 }] as const) : null;
-        }),
-      ),
-    )
-      .then((rows) => {
-        if (cancelled) return;
-        const next: Record<string, TlePair> = {};
-        for (const row of rows) {
-          if (row) next[row[0]] = row[1];
-        }
-        setTles(next);
-        if (Object.keys(next).length < orbitSats.length) setOrbitNote('No current orbit for one or more satellites in this series.');
-      })
-      .catch(() => {
-        if (!cancelled) setOrbitNote('Could not load the orbit for this satellite series.');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [group]);
+    if (!estimationEnabled) {
+      setTles({});
+      return;
+    }
+    if (group.family === 'sentinel1') {
+      setTles({});
+      return;
+    }
+    const stored = readStoredImageryTles();
+    const next: Record<string, TlePair> = {};
+    const orbitSats = group.sats.filter((sat) => stillImaging(sat));
+    for (const sat of orbitSats) {
+      const hit = stored[sat.id];
+      if (hit?.line1 && hit.line2) next[sat.id] = hit;
+    }
+    setTles(next);
+    if (Object.keys(next).length < orbitSats.length) {
+      setOrbitNote('Press Upgrade TLEs to load current orbits for this series.');
+    }
+  }, [group, estimationEnabled]);
+
+  const upgradeImageryTles = async () => {
+    if (group.family === 'sentinel1') {
+      setUpgradeNote('Sentinel-1 uses the planned acquisition list. No TLE download is needed.');
+      return;
+    }
+    const orbitSats = group.sats.filter((sat) => stillImaging(sat));
+    setUpgrading(true);
+    setUpgradeNote('');
+    setOrbitNote('');
+    try {
+      const rows = await Promise.all(
+        orbitSats.map((sat) =>
+          satelliteApi.fetch(String(sat.norad)).then(({ data }) => {
+            const hit = data.find((row) => row.line1 && row.line2) ?? data[0];
+            return hit?.line1 && hit.line2 ? ([sat.id, { line1: hit.line1, line2: hit.line2 }] as const) : null;
+          }),
+        ),
+      );
+      const next: Record<string, TlePair> = {};
+      for (const row of rows) {
+        if (row) next[row[0]] = row[1];
+      }
+      storeImageryTles(next);
+      setTles(next);
+      setUpgradeNote(
+        Object.keys(next).length
+          ? `Updated TLEs on ${Object.keys(next).length} satellite${Object.keys(next).length === 1 ? '' : 's'}.`
+          : 'No TLE could be updated.',
+      );
+      if (Object.keys(next).length < orbitSats.length) {
+        setOrbitNote('No current orbit for one or more satellites in this series.');
+      }
+    } catch {
+      setOrbitNote('Could not upgrade TLEs for this satellite series.');
+    } finally {
+      setUpgrading(false);
+    }
+  };
 
   useEffect(() => {
+    if (!estimationEnabled) {
+      setHighlighted(new Set());
+      setImagedDates(new Map());
+      setBusy(false);
+      return;
+    }
     if (!rangeActive) {
       setHighlighted(new Set());
       setImagedDates(new Map());
@@ -208,7 +274,7 @@ export default function ImageryView() {
           for (const item of footprints) {
             if (!item.imaged || item.day8 == null) continue;
             const flown = group.sats.some(
-              (sat) => sat.imaging !== false && cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)),
+              (sat) => stillImaging(sat) && cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)),
             );
             if (flown) addDate(dates, item.id, day);
           }
@@ -271,9 +337,14 @@ export default function ImageryView() {
     return () => {
       cancelled = true;
     };
-  }, [footprints, start, end, rangeActive, group, tles]);
+  }, [footprints, start, end, rangeActive, group, tles, estimationEnabled]);
 
   useEffect(() => {
+    if (!estimationEnabled) {
+      setEvents([]);
+      setEventNote('');
+      return;
+    }
     if (!selected) {
       setEvents([]);
       setEventNote('');
@@ -310,7 +381,7 @@ export default function ImageryView() {
       for (const day of eachUtcDay(plusDays(today, -10), plusDays(today, 20))) {
         const cycle = landsatCycleDay(utcDayMs(day));
         for (const sat of group.sats) {
-          if (sat.imaging === false) continue;
+          if (!stillImaging(sat)) continue;
           if (cycle !== landsatPathDay(selected.day8, Boolean(sat.landsat9))) continue;
           const tle = tles[sat.id];
           if (!tle) continue;
@@ -328,7 +399,7 @@ export default function ImageryView() {
         }
       }
       setEvents(found.sort((a, b) => a.ms - b.ms));
-      const orbitsReady = group.sats.filter((sat) => sat.imaging !== false).every((sat) => tles[sat.id]);
+      const orbitsReady = group.sats.filter((sat) => stillImaging(sat)).every((sat) => tles[sat.id]);
       setEventNote(
         found.length ? '' : orbitsReady ? 'No imaging pass over this box in this 30-day window.' : 'The orbit is still loading.',
       );
@@ -349,7 +420,7 @@ export default function ImageryView() {
     }
     setEvents(found.sort((a, b) => a.ms - b.ms));
     setEventNote(found.length ? '' : 'No imaging pass over this box in this 30-day window.');
-  }, [selected, group, tles, footprints]);
+  }, [selected, group, tles, footprints, estimationEnabled]);
 
   const rangeDays = useMemo(() => (rangeActive && utcDayMs(end) >= utcDayMs(start) ? eachUtcDay(start, end) : []), [
     rangeActive,
@@ -411,6 +482,20 @@ export default function ImageryView() {
             <input type="checkbox" checked={gridOn} onChange={(e) => setGridOn(e.target.checked)} />
             Coordinate grid
           </label>
+          <button
+            type="button"
+            disabled={upgrading}
+            onClick={() => void upgradeImageryTles()}
+            className="flex w-full items-center justify-center rounded bg-amber-500 py-2 text-[12px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            {upgrading ? 'Upgrading…' : 'Upgrade TLEs'}
+          </button>
+          {upgradeNote && <p className="text-[11px] text-cyan-200">{upgradeNote}</p>}
+          {!estimationEnabled && (
+            <p className="text-[11px] text-amber-200">
+              This function is restricted on your account. The dashboard stays open, but the estimation does not run.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <label className="text-[11px] text-gray-400">
               Start date (UTC)
