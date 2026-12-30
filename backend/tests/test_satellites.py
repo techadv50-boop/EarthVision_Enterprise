@@ -122,6 +122,43 @@ async def test_refresh_replaces_a_stale_tle(client, auth_headers):
     assert body[0]["tle_line1"][18:32] == "26349.00000000"
 
 
+@pytest.mark.asyncio
+async def test_fetch_reuses_a_recent_tle(client, auth_headers):
+    from app.routers.satellites import clear_tle_cache
+
+    clear_tle_cache()
+    calls = {"n": 0}
+
+    class FakeResponse:
+        text = f"ISS (ZARYA)\n{CARTOSAT_2A_L1}\n{CARTOSAT_2A_L2}\n"
+
+        def raise_for_status(self):
+            return None
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, *args, **kwargs):
+            calls["n"] += 1
+            return FakeResponse()
+
+    with patch("app.routers.satellites.httpx.AsyncClient", FakeClient):
+        first = await client.get("/api/v1/satellites/fetch", headers=auth_headers, params={"q": "32783"})
+        second = await client.get("/api/v1/satellites/fetch", headers=auth_headers, params={"q": "32783"})
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    assert first.json()[0]["line1"] == CARTOSAT_2A_L1
+    assert calls["n"] == 1
+    clear_tle_cache()
+
+
 def test_canonicalize_keeps_aligned_line():
     assert canonicalize_line1(CARTOSAT_2A_L1) == CARTOSAT_2A_L1
     assert canonicalize_line2(CARTOSAT_2A_L2) == CARTOSAT_2A_L2

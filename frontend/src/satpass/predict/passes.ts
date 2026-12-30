@@ -223,48 +223,52 @@ function imagingReachKm(
   return offNadirGroundKm(altKm, deg) + nadir;
 }
 
-function sampleAt(
-  satrec: SatRec,
-  date: Date,
+function lookElevationFromSample(
+  sample: { lat: number; lon: number; altKm: number; ecf: { x: number; y: number; z: number } },
   lat: number,
   lon: number,
-): { lat: number; lon: number; altKm: number; elevationDeg: number } | null {
+): number {
+  const look = ecfToLookAngles(
+    { longitude: degreesToRadians(lon), latitude: degreesToRadians(lat), height: 0 },
+    sample.ecf,
+  );
+  return (look.elevation * 180) / Math.PI;
+}
+
+function orbitSample(
+  satrec: SatRec,
+  date: Date,
+): { lat: number; lon: number; altKm: number; ecf: { x: number; y: number; z: number } } | null {
   const position = eciPosition(satrec, date);
   if (!position) return null;
   const gmst = gstime(date);
   const geo = eciToGeodetic(position, gmst);
   if (!Number.isFinite(geo.latitude) || !Number.isFinite(geo.longitude)) return null;
-  const ecf = eciToEcf(position, gmst);
-  const look = ecfToLookAngles(
-    { longitude: degreesToRadians(lon), latitude: degreesToRadians(lat), height: 0 },
-    ecf,
-  );
   return {
     lat: degreesLat(geo.latitude),
     lon: degreesLong(geo.longitude),
     altKm: geo.height,
-    elevationDeg: (look.elevation * 180) / Math.PI,
+    ecf: eciToEcf(position, gmst),
   };
 }
 
-function covers(
-  satrec: SatRec,
-  date: Date,
+function coversSample(
+  sample: { lat: number; lon: number; altKm: number; ecf: { x: number; y: number; z: number } } | null,
   target: PredictTarget,
   sensor: SensorParams,
-  agility?: { enabled: boolean; leftDeg: number; rightDeg: number },
+  agility: { enabled: boolean; leftDeg: number; rightDeg: number } | undefined,
+  ahead: { lat: number; lon: number } | null,
 ): { covered: boolean; elevationDeg: number | null; distKm: number } {
-  const here = sampleAt(satrec, date, target.lat, target.lon);
-  if (!here) return { covered: false, elevationDeg: null, distKm: Infinity };
-  const distKm = minDistanceToGeometryKm(here.lat, here.lon, target.geometry);
+  if (!sample) return { covered: false, elevationDeg: null, distKm: Infinity };
+  const elevationDeg = lookElevationFromSample(sample, target.lat, target.lon);
+  const distKm = minDistanceToGeometryKm(sample.lat, sample.lon, target.geometry);
   let side: 'left' | 'right' = 'right';
-  if (agility?.enabled) {
-    const ahead = subpoint(satrec, new Date(date.getTime() + 15_000));
-    if (ahead) side = lookSide(here.lat, here.lon, ahead.lat, ahead.lon, target.lat, target.lon);
+  if (agility?.enabled && ahead) {
+    side = lookSide(sample.lat, sample.lon, ahead.lat, ahead.lon, target.lat, target.lon);
   }
-  const inReach = distKm <= imagingReachKm(target, sensor, agility, here.altKm, side);
-  const highEnough = here.elevationDeg >= sensor.minElevationDeg;
-  return { covered: inReach && highEnough, elevationDeg: here.elevationDeg, distKm };
+  const inReach = distKm <= imagingReachKm(target, sensor, agility, sample.altKm, side);
+  const highEnough = elevationDeg >= sensor.minElevationDeg;
+  return { covered: inReach && highEnough, elevationDeg, distKm };
 }
 
 function iso(ms: number): string {
@@ -460,11 +464,23 @@ export async function computePasses(
   target: PredictTarget,
   options: ComputeOptions,
 ): Promise<PredictResult> {
+  return computePassesForTargets(satellites, [target], options);
+}
+
+/** Scan each satellite once and test every area against that same orbit. */
+export async function computePassesForTargets(
+  satellites: PredictSatellite[],
+  targets: PredictTarget[],
+  options: ComputeOptions,
+): Promise<PredictResult> {
   const warnings: string[] = [];
   const startMs = options.startUtc.getTime();
   const endMs = options.endUtc.getTime();
   if (!(endMs > startMs)) {
     return { warnings: ['End time must be after start time.'], passes: [], tracks: [] };
+  }
+  if (!targets.length) {
+    return { warnings: ['Add an area before computing passes.'], passes: [], tracks: [] };
   }
   if (endMs - startMs > 14 * 86400000) {
     warnings.push('Prediction window is longer than 14 days; results may be slow and TLE accuracy drops.');
@@ -527,31 +543,41 @@ export async function computePasses(
           : `${sat.name}: no published off-nadir angle, so this one stays looking straight down.`,
       );
     }
-    const flags: Flag[] = [];
+    const flagSets: Flag[][] = targets.map(() => []);
     let paced = ON_PAGE && typeof performance !== 'undefined' ? await breathe(0) : 0;
     for (let t = startMs; t <= endMs; ) {
       const date = new Date(t);
-      const { covered, elevationDeg, distKm } = covers(satrec, date, target, sensor, roll);
-      const sunEl = sunElevationDeg(date, target.lat, target.lon);
-      const visible = (elevationDeg ?? -90) >= 0;
-      flags.push({
-        ms: t,
-        visible,
-        covered,
-        el: elevationDeg,
-        sunEl,
-        imaging: covered && isImagingSample(kind, imaging, sunEl),
-      });
-      t = nextSampleMs(t, distKm);
+      const sample = orbitSample(satrec, date);
+      const ahead = roll?.enabled ? subpoint(satrec, new Date(date.getTime() + 15_000)) : null;
+      let nearestKm = Infinity;
+      for (let a = 0; a < targets.length; a += 1) {
+        const area = targets[a];
+        const { covered, elevationDeg, distKm } = coversSample(sample, area, sensor, roll, ahead);
+        if (distKm < nearestKm) nearestKm = distKm;
+        const sunEl = sunElevationDeg(date, area.lat, area.lon);
+        const visible = (elevationDeg ?? -90) >= 0;
+        flagSets[a].push({
+          ms: t,
+          visible,
+          covered,
+          el: elevationDeg,
+          sunEl,
+          imaging: covered && isImagingSample(kind, imaging, sunEl),
+        });
+      }
+      t = nextSampleMs(t, nearestKm);
       if (ON_PAGE) paced = await breathe(paced);
     }
-    if (flags.length && flags.every((f) => f.el == null)) {
+    if (flagSets[0]?.length && flagSets.every((flags) => flags.every((f) => f.el == null))) {
       warnings.push(
         `${sat.name}: could not propagate this TLE across the selected dates (SGP4 returned no position).`,
       );
       continue;
     }
 
+    for (let a = 0; a < targets.length; a += 1) {
+    const target = targets[a];
+    const flags = flagSets[a];
     // Report only imaging-eligible AOI intersections; draw each as a pole-to-pole pass.
     const imagingWindows = mergeSameOverflight(flags, contiguousRanges(flags, (f) => f.imaging));
     let satPass = 0;
@@ -640,6 +666,7 @@ export async function computePasses(
         satelliteKind: kind,
         color: sat.color,
         dash,
+        targetName: target.name,
         samples,
         labels: labelsKept,
         footprint: orbitSwathPolygon(samples, sensor.swathKm),
@@ -658,13 +685,14 @@ export async function computePasses(
 
     if (skippedNight) {
       warnings.push(
-        `${sat.name}: ${skippedNight} nighttime orbital pass(es) excluded (optical imaging requires daylight at the target).`,
+        `${target.name}: ${sat.name}: ${skippedNight} nighttime orbital pass(es) excluded (optical imaging requires daylight at the target).`,
       );
     }
     if (skippedGeometry && !satPass) {
       warnings.push(
-        `${sat.name}: ${skippedGeometry} horizon pass(es) did not intersect the target AOI with the ${sensor.swathKm} km swath and ${sensor.minElevationDeg}° min elevation.`,
+        `${target.name}: ${sat.name}: ${skippedGeometry} horizon pass(es) did not intersect the target AOI with the ${sensor.swathKm} km swath and ${sensor.minElevationDeg}° min elevation.`,
       );
+    }
     }
     } catch (err) {
       warnings.push(
@@ -674,7 +702,7 @@ export async function computePasses(
     await breathe(0);
   }
 
-  if (!passes.length && satellites.length > 1) {
+  if (!passes.length && (satellites.length > 1 || targets.length > 1)) {
     warnings.push(
       options.agility?.enabled
         ? 'No imaging-eligible passes intersect the target in this window. With agility on, a pass still needs the area inside the left or right roll plus the swath, above the minimum elevation (optical: daylight only).'

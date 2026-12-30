@@ -1,10 +1,11 @@
-import { computePasses } from './passes';
+import { computePassesForTargets } from './passes';
 import type { ComputeOptions, PredictResult, PredictSatellite, PredictTarget } from './types';
 
 interface Job {
   id: number;
   satellites: PredictSatellite[];
-  target: PredictTarget;
+  target?: PredictTarget;
+  targets?: PredictTarget[];
   options: Omit<ComputeOptions, 'startUtc' | 'endUtc'> & { startUtc: string; endUtc: string };
 }
 
@@ -22,7 +23,8 @@ const scope = self as unknown as {
 scope.onmessage = async (ev) => {
   const job = ev.data;
   try {
-    const result = await computePasses(job.satellites, job.target, {
+    const targets = job.targets?.length ? job.targets : job.target ? [job.target] : [];
+    const result = await computePassesForTargets(job.satellites, targets, {
       ...job.options,
       startUtc: new Date(job.options.startUtc),
       endUtc: new Date(job.options.endUtc),

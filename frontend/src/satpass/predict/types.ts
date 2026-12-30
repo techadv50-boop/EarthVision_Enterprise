@@ -119,6 +119,8 @@ export interface SatelliteTrack {
   satelliteKind: SatelliteKind;
   color: string;
   dash: PassDash;
+  /** Area this track was computed for, when more than the pass id is needed. */
+  targetName?: string;
   samples: TrackSample[];
   labels: TrackLabel[];
   footprint: GeoJSON.Polygon | GeoJSON.MultiPolygon | null;
