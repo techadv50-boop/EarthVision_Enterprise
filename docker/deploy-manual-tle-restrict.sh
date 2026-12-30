@@ -4,7 +4,15 @@
 set -euo pipefail
 
 dir="${SATPASS_SRC:-$HOME/satpass-src/EarthVision_Enterprise-baaef454a5a3f64b5a91911202142103b1ca50c0}"
-base="https://raw.githubusercontent.com/techadv50-boop/EarthVision_Enterprise/cursor/satpass-manual-tle-restrict-ef9e"
+repo="techadv50-boop/EarthVision_Enterprise"
+ref="cursor/satpass-manual-tle-restrict-ef9e"
+sha=$(curl -fsSL "https://api.github.com/repos/${repo}/commits/${ref}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])')
+if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Could not resolve the SatPass source revision." >&2
+  exit 1
+fi
+echo "Using source revision $sha"
+base="https://raw.githubusercontent.com/techadv50-boop/EarthVision_Enterprise/${sha}"
 
 if [[ ! -d "$dir/frontend" || ! -d "$dir/backend" || ! -d "$dir/docker" ]]; then
   echo "SatPass source folder is missing: $dir" >&2
@@ -15,7 +23,7 @@ fetch() {
   local rel="$1"
   local dest="$dir/$rel"
   mkdir -p "$(dirname "$dest")"
-  curl -fsSL -H 'Cache-Control: no-cache' "$base/$rel?v=$(date +%s)" -o "$dest"
+  curl -fsSL "$base/$rel" -o "$dest"
   if [[ ! -s "$dest" ]]; then
     echo "Download was empty: $rel" >&2
     exit 1
@@ -49,6 +57,7 @@ grep -q "Save function limits" "$dir/frontend/src/satpass/SatPassUsersModal.tsx"
 grep -q "estimationEnabled" "$dir/frontend/src/satpass/PredictView.tsx"
 grep -q "viewer.isDestroyed()" "$dir/frontend/src/satpass/HistoryMap.tsx"
 grep -q "imaging?: boolean" "$dir/frontend/src/satpass/imagery/footprints.ts"
+grep -q "stillImaging" "$dir/frontend/src/satpass/ImageryView.tsx"
 
 echo "Building backend image"
 sudo docker build -t prod-satpass-backend:new -f "$dir/docker/Dockerfile.backend" "$dir"
