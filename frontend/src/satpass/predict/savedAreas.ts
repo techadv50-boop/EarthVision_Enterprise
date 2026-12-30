@@ -40,26 +40,6 @@ function parseSaved(value: unknown): SavedArea[] {
 
 const savedLayers = sharedList<SavedArea>('/satpass/shared/saved-layers', KEY, parseSaved);
 
-/** Shapes saved before the store was global live in per-account browser keys. */
-function claimAccountCopies() {
-  try {
-    const bags: SavedArea[] = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const storageKey = localStorage.key(i);
-      if (!storageKey || !storageKey.startsWith(`${KEY}.u`) || storageKey.endsWith('.dirty')) continue;
-      bags.push(...parseSaved(JSON.parse(localStorage.getItem(storageKey) || '[]')));
-    }
-    if (!bags.length) return;
-    const current = parseSaved(JSON.parse(localStorage.getItem(KEY) || '[]'));
-    const byId = new Map(current.map((area) => [area.id, area]));
-    for (const area of bags) byId.set(area.id, area);
-    localStorage.setItem(KEY, JSON.stringify([...byId.values()]));
-    localStorage.setItem(`${KEY}.dirty`, '1');
-  } catch {
-    /* The server copy is loaded on the next visit. */
-  }
-}
-
 export function layerSaveError(kept: string, err: unknown): string {
   const response = (err as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
   const status = response?.status;
@@ -79,9 +59,8 @@ export function loadSavedAreas(): SavedArea[] {
   return savedLayers.readLocal();
 }
 
-/** Load the shapes stored for every system. */
+/** Load the shapes stored for this account. */
 export function hydrateSavedAreas(): Promise<SavedArea[]> {
-  claimAccountCopies();
   return savedLayers.hydrate();
 }
 
@@ -100,8 +79,8 @@ export function areasForRole(session: PredictTarget[], saved: SavedArea[], role:
 }
 
 /**
- * Write shapes into the shared store.
- * A shape already stored on another system stays, unless its id is in `removedIds`.
+ * Write shapes into this account's store.
+ * A shape already stored for this account stays, unless its id is in `removedIds`.
  */
 export async function storeSavedAreas(areas: SavedArea[], removedIds: string[] = []): Promise<SavedArea[]> {
   const removed = new Set(removedIds);

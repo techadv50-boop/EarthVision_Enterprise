@@ -1,4 +1,4 @@
-"""Shared Predict drawings. Saved layers are one row for every system."""
+"""SatPass drawings. Each account has its own event-area and saved-layer rows."""
 
 from datetime import datetime, timezone
 

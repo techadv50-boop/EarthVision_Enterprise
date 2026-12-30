@@ -42,7 +42,7 @@ export function loadFixedEventAreas(): MapNote[] {
   return eventAreas.readLocal();
 }
 
-/** Load the shared event areas. Every signed-in user sees this same list. */
+/** Load the event areas saved for this account. */
 export function hydrateFixedEventAreas(): Promise<MapNote[]> {
   return eventAreas.hydrate();
 }
@@ -104,7 +104,7 @@ export function EventToolbar({
       <div className="flex flex-wrap items-center gap-0.5">
         <span
           className="mr-0.5 font-semibold uppercase tracking-wide text-amber-200"
-          title="Save keeps an area for everyone who uses SatPass. It is drawn on the map and left out of the pass calculation."
+          title="Save keeps an area for this account. It is drawn on the map and left out of the pass calculation."
         >
           Event
         </span>
@@ -129,7 +129,7 @@ export function EventToolbar({
           <button
             type="button"
             onClick={onSave}
-            title="Save this area for everyone. It stays on the map and is not used in the pass calculation."
+            title="Save this area for this account. It stays on the map and is not used in the pass calculation."
             className="rounded bg-emerald-500 px-1 py-0 font-medium text-black"
           >
             Save
@@ -210,13 +210,13 @@ export function EventToolbar({
                 ) : null}
                 {note.geometry.type === 'Polygon' ? (
                   note.fixed ? (
-                    <span className="text-emerald-300" title="Saved for everyone. It is not used in the pass calculation.">
+                    <span className="text-emerald-300" title="Saved for this account. It is not used in the pass calculation.">
                       Saved
                     </span>
                   ) : (
                     <button
                       type="button"
-                      title="Save this area for everyone. It stays on the map and is not used in the pass calculation."
+                      title="Save this area for this account. It stays on the map and is not used in the pass calculation."
                       onClick={() => onUpdate(note.id, { fixed: true })}
                       className="text-amber-200 hover:text-amber-100"
                     >

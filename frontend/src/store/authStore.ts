@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { authApi } from '@/services/api';
+import { clearAccountSession } from '@/satpass/sharedDrawings';
 
 interface User {
   id: number;
@@ -48,6 +49,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   logout: () => {
     localStorage.removeItem('access_token');
     localStorage.removeItem('refresh_token');
+    clearAccountSession();
     set({ user: null, isAuthenticated: false });
   },
 

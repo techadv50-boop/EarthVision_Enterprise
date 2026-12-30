@@ -18,6 +18,7 @@ from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.satellite import Satellite
 from app.models.user import User
+from app.routers.shared_drawings import legacy_owner_id
 from app.schemas.satellite import SatelliteCreate, SatelliteResponse, TleResult
 
 router = APIRouter(prefix="/satellites", tags=["SatPass"])
@@ -168,13 +169,33 @@ async def _fetch_current_tle(client: httpx.AsyncClient, norad: int) -> Optional[
     return results[0] if results else None
 
 
+async def _claim_unowned_satellites(db: AsyncSession, user: User) -> None:
+    """Satellites saved before accounts were separate stay with the oldest admin."""
+    owner = await legacy_owner_id(db)
+    if owner != user.id:
+        return
+    rows = list((await db.scalars(select(Satellite).where(Satellite.user_id.is_(None)))).all())
+    for row in rows:
+        row.user_id = user.id
+    if rows:
+        await db.flush()
+
+
+async def _own_satellites(db: AsyncSession, user: User) -> list[Satellite]:
+    await _claim_unowned_satellites(db, user)
+    rows = await db.execute(
+        select(Satellite).where(Satellite.user_id == user.id).order_by(Satellite.created_at)
+    )
+    return list(rows.scalars().all())
+
+
 @router.post("/refresh", response_model=list[SatelliteResponse])
 async def refresh_satellites(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Replace stored TLEs older than 12 hours with the current Celestrak set."""
-    rows = list((await db.execute(select(Satellite).order_by(Satellite.created_at))).scalars().all())
+    """Replace this account's TLEs older than 12 hours with the current Celestrak set."""
+    rows = await _own_satellites(db, user)
     now = datetime.now(timezone.utc)
     groups: dict[int, list[Satellite]] = {}
     for row in rows:
@@ -206,17 +227,16 @@ async def refresh_satellites(
 
 @router.get("", response_model=list[SatelliteResponse])
 async def list_satellites(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    rows = await db.execute(select(Satellite).order_by(Satellite.created_at))
-    return list(rows.scalars().all())
+    return await _own_satellites(db, user)
 
 
 @router.post("", response_model=SatelliteResponse, status_code=201)
 async def add_satellite(
     payload: SatelliteCreate,
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     norad = payload.norad_id or _norad_from_line1(payload.line1)
@@ -228,6 +248,7 @@ async def add_satellite(
         else:
             name = f"NORAD {norad}"
     satellite = Satellite(
+        user_id=user.id,
         name=name,
         norad_id=norad,
         tle_line1=payload.line1,
@@ -243,11 +264,11 @@ async def add_satellite(
 @router.delete("/{satellite_id}", status_code=204)
 async def delete_satellite(
     satellite_id: int,
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     row = await db.get(Satellite, satellite_id)
-    if row is None:
+    if row is None or row.user_id != user.id:
         raise HTTPException(status_code=404, detail="Satellite not found")
     await db.delete(row)
     return None

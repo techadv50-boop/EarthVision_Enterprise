@@ -8,7 +8,8 @@ interface SharedList<T> {
   persist: (items: T[]) => Promise<void>;
 }
 
-function accountId(): string | null {
+/** Signed-in account id from the access token, or null when nobody is signed in. */
+export function accountId(): string | null {
   try {
     const token = localStorage.getItem('access_token') || '';
     const body = token.split('.')[1];
@@ -23,42 +24,39 @@ function accountId(): string | null {
   }
 }
 
-function createSharedList<T>(
-  path: string,
-  localKey: string,
-  parse: (value: unknown) => T[],
-  perAccount = false,
-): SharedList<T> {
-  const legacyDirty = `${localKey}.dirty`;
+/** Session key that stays with this account. Another account does not read it. */
+export function accountSessionKey(base: string): string {
+  const id = accountId();
+  return id ? `${base}.u${id}` : `${base}.anon`;
+}
+
+/** Drop SatPass session activity so the next sign-in starts clean. */
+export function clearAccountSession() {
+  try {
+    const drop: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (key && key.startsWith('satpass.')) drop.push(key);
+    }
+    for (const key of drop) sessionStorage.removeItem(key);
+  } catch {
+    /* The next page load still reads only this account's keys. */
+  }
+}
+
+function createSharedList<T>(path: string, localKey: string, parse: (value: unknown) => T[]): SharedList<T> {
   const activeKey = () => {
-    if (!perAccount) return localKey;
     const id = accountId();
-    return id ? `${localKey}.u${id}` : localKey;
+    return id ? `${localKey}.u${id}` : `${localKey}.anon`;
   };
   const dirtyKey = () => `${activeKey()}.dirty`;
 
-  const claimLegacy = () => {
-    if (!perAccount) return;
-    const id = accountId();
-    if (!id) return;
-    const scoped = `${localKey}.u${id}`;
-    try {
-      if (localStorage.getItem(scoped) != null) return;
-      const legacy = localStorage.getItem(localKey);
-      if (!legacy || legacy === '[]') return;
-      localStorage.setItem(scoped, legacy);
-      localStorage.setItem(`${scoped}.dirty`, '1');
-      localStorage.removeItem(localKey);
-      localStorage.removeItem(legacyDirty);
-    } catch {
-      /* ignore */
-    }
-  };
   let hydrated = false;
   let pending: T[] | null = null;
   let timer: number | null = null;
 
   const writeLocal = (items: T[]) => {
+    if (!accountId()) return;
     try {
       localStorage.setItem(activeKey(), JSON.stringify(items));
     } catch {
@@ -67,6 +65,7 @@ function createSharedList<T>(
   };
 
   const readLocal = () => {
+    if (!accountId()) return [];
     try {
       return parse(JSON.parse(localStorage.getItem(activeKey()) || '[]'));
     } catch {
@@ -124,7 +123,6 @@ function createSharedList<T>(
   return {
     readLocal,
     async hydrate() {
-      claimLegacy();
       const local = readLocal();
       let dirty = false;
       try {
@@ -194,11 +192,6 @@ function createSharedList<T>(
   };
 }
 
-export function sharedList<T>(
-  path: string,
-  localKey: string,
-  parse: (value: unknown) => T[],
-  perAccount = false,
-) {
-  return createSharedList(path, localKey, parse, perAccount);
+export function sharedList<T>(path: string, localKey: string, parse: (value: unknown) => T[]) {
+  return createSharedList(path, localKey, parse);
 }

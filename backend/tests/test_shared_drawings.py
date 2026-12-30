@@ -1,9 +1,14 @@
-"""Event areas and saved layers are one store for every signed-in system."""
+"""Event areas and saved layers belong to the signed-in account."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from httpx import AsyncClient
+
+from app.database.session import AsyncSessionLocal
+from app.models.shared_drawing import SharedDrawing
 
 
 POLYGON = {
@@ -52,7 +57,9 @@ async def admin_headers(client: AsyncClient) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_event_areas_and_saved_layers_are_shared(client: AsyncClient, auth_headers, admin_headers):
+async def test_event_areas_and_saved_layers_stay_on_the_account(
+    client: AsyncClient, auth_headers, admin_headers
+):
     empty = await client.get("/api/v1/satpass/shared/event-areas", headers=auth_headers)
     assert empty.status_code == 200
     assert empty.json() == []
@@ -63,24 +70,51 @@ async def test_event_areas_and_saved_layers_are_shared(client: AsyncClient, auth
 
     seen = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
     assert seen.status_code == 200
-    assert seen.json()[0]["id"] == "note-1"
-    assert seen.json()[0]["geometry"]["type"] == "Polygon"
+    assert "note-1" not in [row["id"] for row in seen.json()]
 
     layers = await client.put("/api/v1/satpass/shared/saved-layers", headers=admin_headers, json=[LAYER])
     assert layers.status_code == 200, layers.text
     other = await client.get("/api/v1/satpass/shared/saved-layers", headers=auth_headers)
-    assert other.json()[0]["name"] == "Karachi"
-    assert other.json()[0]["compute"] is False
+    assert "saved-Karachi" not in [row["id"] for row in other.json()]
 
     wiped = await client.put("/api/v1/satpass/shared/saved-layers", headers=auth_headers, json=[])
     assert wiped.json() == []
     still = await client.get("/api/v1/satpass/shared/saved-layers", headers=admin_headers)
-    assert still.json() == []
+    assert "Karachi" in [row["name"] for row in still.json()]
 
-    cleared = await client.put("/api/v1/satpass/shared/event-areas", headers=auth_headers, json=[])
-    assert cleared.json() == []
-    gone = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
-    assert gone.json() == []
+    own = await client.get("/api/v1/satpass/shared/event-areas", headers=auth_headers)
+    assert own.json()[0]["id"] == "note-1"
+
+
+@pytest.mark.asyncio
+async def test_legacy_shared_drawings_move_to_the_admin_and_not_to_a_new_account(
+    client: AsyncClient, auth_headers, admin_headers
+):
+    legacy_event = {**EVENT, "id": "legacy-note", "name": "Legacy box"}
+    legacy_layer = {**LAYER, "id": "saved-Legacy", "name": "Legacy"}
+    async with AsyncSessionLocal() as session:
+        for key in ("e:1", "l:1", "event-areas", "saved-layers"):
+            row = await session.get(SharedDrawing, key)
+            if row is not None:
+                await session.delete(row)
+        await session.flush()
+        session.add(SharedDrawing(key="event-areas", payload=json.dumps([legacy_event])))
+        session.add(SharedDrawing(key="saved-layers", payload=json.dumps([legacy_layer])))
+        await session.commit()
+
+    fresh = await client.get("/api/v1/satpass/shared/event-areas", headers=auth_headers)
+    assert fresh.status_code == 200
+    assert "legacy-note" not in [row["id"] for row in fresh.json()]
+    fresh_layers = await client.get("/api/v1/satpass/shared/saved-layers", headers=auth_headers)
+    assert "saved-Legacy" not in [row["id"] for row in fresh_layers.json()]
+
+    admin_events = await client.get("/api/v1/satpass/shared/event-areas", headers=admin_headers)
+    assert "legacy-note" in [row["id"] for row in admin_events.json()]
+    admin_layers = await client.get("/api/v1/satpass/shared/saved-layers", headers=admin_headers)
+    assert "Legacy" in [row["name"] for row in admin_layers.json()]
+
+    still_fresh = await client.get("/api/v1/satpass/shared/event-areas", headers=auth_headers)
+    assert "legacy-note" not in [row["id"] for row in still_fresh.json()]
 
 
 def test_saved_layers_from_separate_accounts_combine_by_id():

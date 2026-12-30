@@ -69,6 +69,7 @@ def _ensure_sqlite_columns(sync_conn) -> None:
     _add_if_missing("crawl_jobs", "inventory", "JSON")
     _add_if_missing("articles", "citing_works", "JSON")
     _add_if_missing("users", "access_status", "VARCHAR(32) DEFAULT 'approved'")
+    _add_if_missing("satellites", "user_id", "INTEGER")
 
 
 def _ensure_postgres_columns(sync_conn) -> None:
@@ -81,4 +82,6 @@ def _ensure_postgres_columns(sync_conn) -> None:
     sync_conn.exec_driver_sql(
         "UPDATE users SET access_status = 'approved' WHERE access_status IS NULL"
     )
+    sync_conn.exec_driver_sql("ALTER TABLE satellites ADD COLUMN IF NOT EXISTS user_id INTEGER")
+    sync_conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_satellites_user_id ON satellites (user_id)")
 
