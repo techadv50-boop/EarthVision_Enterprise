@@ -16,6 +16,7 @@ import {
   utcDayStamp,
   type CoveragePoly,
   type Footprint,
+  type ImagerySat,
 } from './imagery/footprints';
 import { closestPassMs, footprintsImagedBetween, passesOverDays } from './imagery/schedule';
 import { clockInZone } from './predict/time';
@@ -71,6 +72,11 @@ function todayUtc(): string {
 
 function plusDays(day: string, days: number): string {
   return utcDayStamp(utcDayMs(day) + days * 86_400_000);
+}
+
+/** Older server copies of the imagery list may not declare this field yet. */
+function stillImaging(sat: ImagerySat): boolean {
+  return (sat as ImagerySat & { imaging?: boolean }).imaging !== false;
 }
 
 function whenLabel(ms: number): string {
@@ -172,7 +178,7 @@ export default function ImageryView({ estimationEnabled = true }: { estimationEn
     }
     const stored = readStoredImageryTles();
     const next: Record<string, TlePair> = {};
-    const orbitSats = group.sats.filter((sat) => sat.imaging !== false);
+    const orbitSats = group.sats.filter((sat) => stillImaging(sat));
     for (const sat of orbitSats) {
       const hit = stored[sat.id];
       if (hit?.line1 && hit.line2) next[sat.id] = hit;
@@ -188,7 +194,7 @@ export default function ImageryView({ estimationEnabled = true }: { estimationEn
       setUpgradeNote('Sentinel-1 uses the planned acquisition list. No TLE download is needed.');
       return;
     }
-    const orbitSats = group.sats.filter((sat) => sat.imaging !== false);
+    const orbitSats = group.sats.filter((sat) => stillImaging(sat));
     setUpgrading(true);
     setUpgradeNote('');
     setOrbitNote('');
@@ -268,7 +274,7 @@ export default function ImageryView({ estimationEnabled = true }: { estimationEn
           for (const item of footprints) {
             if (!item.imaged || item.day8 == null) continue;
             const flown = group.sats.some(
-              (sat) => sat.imaging !== false && cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)),
+              (sat) => stillImaging(sat) && cycle === landsatPathDay(item.day8 as number, Boolean(sat.landsat9)),
             );
             if (flown) addDate(dates, item.id, day);
           }
@@ -375,7 +381,7 @@ export default function ImageryView({ estimationEnabled = true }: { estimationEn
       for (const day of eachUtcDay(plusDays(today, -10), plusDays(today, 20))) {
         const cycle = landsatCycleDay(utcDayMs(day));
         for (const sat of group.sats) {
-          if (sat.imaging === false) continue;
+          if (!stillImaging(sat)) continue;
           if (cycle !== landsatPathDay(selected.day8, Boolean(sat.landsat9))) continue;
           const tle = tles[sat.id];
           if (!tle) continue;
@@ -393,7 +399,7 @@ export default function ImageryView({ estimationEnabled = true }: { estimationEn
         }
       }
       setEvents(found.sort((a, b) => a.ms - b.ms));
-      const orbitsReady = group.sats.filter((sat) => sat.imaging !== false).every((sat) => tles[sat.id]);
+      const orbitsReady = group.sats.filter((sat) => stillImaging(sat)).every((sat) => tles[sat.id]);
       setEventNote(
         found.length ? '' : orbitsReady ? 'No imaging pass over this box in this 30-day window.' : 'The orbit is still loading.',
       );

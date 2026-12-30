@@ -15,7 +15,7 @@ fetch() {
   local rel="$1"
   local dest="$dir/$rel"
   mkdir -p "$(dirname "$dest")"
-  curl -fsSL "$base/$rel" -o "$dest"
+  curl -fsSL -H 'Cache-Control: no-cache' "$base/$rel?v=$(date +%s)" -o "$dest"
   if [[ ! -s "$dest" ]]; then
     echo "Download was empty: $rel" >&2
     exit 1
