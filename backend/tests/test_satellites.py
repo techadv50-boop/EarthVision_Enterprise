@@ -125,3 +125,64 @@ async def test_refresh_replaces_a_stale_tle(client, auth_headers):
 def test_canonicalize_keeps_aligned_line():
     assert canonicalize_line1(CARTOSAT_2A_L1) == CARTOSAT_2A_L1
     assert canonicalize_line2(CARTOSAT_2A_L2) == CARTOSAT_2A_L2
+
+
+@pytest.mark.asyncio
+async def test_tracked_satellites_stay_on_the_account(client, auth_headers):
+    added = await client.post(
+        "/api/v1/satellites",
+        headers=auth_headers,
+        json={"name": "CARTOSAT-2A", "line1": CARTOSAT_2A_L1, "line2": CARTOSAT_2A_L2},
+    )
+    assert added.status_code == 201, added.text
+    sat_id = added.json()["id"]
+
+    admin = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "Admin@123456"},
+    )
+    assert admin.status_code == 200, admin.text
+    admin_headers = {"Authorization": f"Bearer {admin.json()['access_token']}"}
+
+    other = await client.get("/api/v1/satellites", headers=admin_headers)
+    assert other.status_code == 200
+    assert sat_id not in [row["id"] for row in other.json()]
+
+    blocked = await client.delete(f"/api/v1/satellites/{sat_id}", headers=admin_headers)
+    assert blocked.status_code == 404
+
+    own = await client.get("/api/v1/satellites", headers=auth_headers)
+    assert sat_id in [row["id"] for row in own.json()]
+
+
+@pytest.mark.asyncio
+async def test_unowned_satellites_move_to_the_admin_and_not_to_a_new_account(client, auth_headers):
+    from app.database.session import AsyncSessionLocal
+    from app.models.satellite import Satellite
+
+    async with AsyncSessionLocal() as session:
+        session.add(
+            Satellite(
+                name="LEGACY-SAT",
+                norad_id=32783,
+                tle_line1=CARTOSAT_2A_L1,
+                tle_line2=CARTOSAT_2A_L2,
+            )
+        )
+        await session.commit()
+
+    fresh = await client.get("/api/v1/satellites", headers=auth_headers)
+    assert fresh.status_code == 200
+    assert "LEGACY-SAT" not in [row["name"] for row in fresh.json()]
+
+    admin = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "Admin@123456"},
+    )
+    admin_headers = {"Authorization": f"Bearer {admin.json()['access_token']}"}
+    kept = await client.get("/api/v1/satellites", headers=admin_headers)
+    assert kept.status_code == 200
+    assert "LEGACY-SAT" in [row["name"] for row in kept.json()]
+
+    still_fresh = await client.get("/api/v1/satellites", headers=auth_headers)
+    assert "LEGACY-SAT" not in [row["name"] for row in still_fresh.json()]

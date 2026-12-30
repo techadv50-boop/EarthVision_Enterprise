@@ -1,8 +1,8 @@
-"""Shared Predict drawings.
+"""Account drawings for SatPass.
 
-Event areas and saved layers are each one list for the whole deployment.
-An uploaded KML or a drawn shape stored here is available on every system.
-Predict does not read event areas when it computes passes.
+Event areas and saved layers belong to the signed-in account.
+A new account starts with an empty dashboard.
+The earlier shared lists are copied once onto the oldest admin account.
 """
 
 from __future__ import annotations
@@ -63,6 +63,14 @@ class SavedLayer(BaseModel):
         return value
 
 
+def event_key(user_id: int) -> str:
+    return f"e:{user_id}"
+
+
+def layer_key(user_id: int) -> str:
+    return f"l:{user_id}"
+
+
 async def _read(db: AsyncSession, key: str) -> list[Any]:
     row = await db.get(SharedDrawing, key)
     if not row or not row.payload:
@@ -102,23 +110,6 @@ async def _write(db: AsyncSession, key: str, items: list[BaseModel]) -> list[dic
     return payload
 
 
-@router.get("/event-areas", response_model=list[EventArea])
-async def list_event_areas(
-    _user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-):
-    return _kept(await _read(db, EVENT_AREAS), EventArea)
-
-
-@router.put("/event-areas", response_model=list[EventArea])
-async def replace_event_areas(
-    items: list[EventArea],
-    _user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-):
-    return await _write(db, EVENT_AREAS, items)
-
-
 def _merge_layers(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One row per id. A later copy of the same id replaces the earlier one."""
     order: list[str] = []
@@ -134,8 +125,12 @@ def _merge_layers(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [by_id[item_id] for item_id in order]
 
 
-async def _load_global_layers(db: AsyncSession) -> list[dict[str, Any]]:
-    """The shared store. The first read also gathers shapes saved under one account."""
+async def legacy_owner_id(db: AsyncSession) -> int | None:
+    """The oldest admin keeps the drawings and satellites saved before accounts were separate."""
+    return await db.scalar(select(User.id).where(User.is_superuser.is_(True)).order_by(User.id).limit(1))
+
+
+async def _legacy_layers(db: AsyncSession) -> list[dict[str, Any]]:
     if await db.get(SharedDrawing, GLOBAL_LAYERS) is not None:
         return _kept(await _read(db, GLOBAL_LAYERS), SavedLayer)
     legacy: list[dict[str, Any]] = []
@@ -147,23 +142,65 @@ async def _load_global_layers(db: AsyncSession) -> list[dict[str, Any]]:
             continue
         if isinstance(parsed, list):
             legacy.extend(_kept(parsed, SavedLayer))
-    merged = _merge_layers(legacy)
-    await _write(db, GLOBAL_LAYERS, [SavedLayer.model_validate(item) for item in merged])
-    return merged
+    return _merge_layers(legacy)
+
+
+async def _account_list(
+    db: AsyncSession,
+    user: User,
+    personal_key: str,
+    legacy_loader,
+    model: type[BaseModel],
+) -> list[dict[str, Any]]:
+    if await db.get(SharedDrawing, personal_key) is not None:
+        return _kept(await _read(db, personal_key), model)
+    owner = await legacy_owner_id(db)
+    if owner != user.id:
+        return []
+    legacy = await legacy_loader(db)
+    if not legacy:
+        return []
+    await _write(db, personal_key, [model.model_validate(item) for item in legacy])
+    return legacy
+
+
+@router.get("/event-areas", response_model=list[EventArea])
+async def list_event_areas(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    async def load_legacy(session: AsyncSession) -> list[dict[str, Any]]:
+        return _kept(await _read(session, EVENT_AREAS), EventArea)
+
+    return await _account_list(db, user, event_key(user.id), load_legacy, EventArea)
+
+
+@router.put("/event-areas", response_model=list[EventArea])
+async def replace_event_areas(
+    items: list[EventArea],
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    async def load_legacy(session: AsyncSession) -> list[dict[str, Any]]:
+        return _kept(await _read(session, EVENT_AREAS), EventArea)
+
+    await _account_list(db, user, event_key(user.id), load_legacy, EventArea)
+    return await _write(db, event_key(user.id), items)
 
 
 @router.get("/saved-layers", response_model=list[SavedLayer])
 async def list_saved_layers(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _load_global_layers(db)
+    return await _account_list(db, user, layer_key(user.id), _legacy_layers, SavedLayer)
 
 
 @router.put("/saved-layers", response_model=list[SavedLayer])
 async def replace_saved_layers(
     items: list[SavedLayer],
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    return await _write(db, GLOBAL_LAYERS, items)
+    await _account_list(db, user, layer_key(user.id), _legacy_layers, SavedLayer)
+    return await _write(db, layer_key(user.id), items)

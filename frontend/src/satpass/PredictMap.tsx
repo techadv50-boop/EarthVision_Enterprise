@@ -19,6 +19,7 @@ import { clockInZone, durationLabel, formatInZone, formatUtc } from './predict/t
 import { libraryFeatureId, targetFromLatLon } from './predict/places';
 import { targetFromGeometry, trackAsDisplayed } from './predict/passes';
 import { headingAlongTrack, pointAlongTrack, projectOntoTrack } from './passLabels';
+import { accountSessionKey } from './sharedDrawings';
 
 export type AoiDrawMode = 'off' | 'point' | 'polygon' | 'rectangle' | 'circle';
 
@@ -190,7 +191,7 @@ function clampLabelSize(value: number | undefined, fallback: number) {
 
 function readLabelEdits(): Map<string, LabelSpot> {
   try {
-    const raw = sessionStorage.getItem(LABEL_EDITS_KEY);
+    const raw = sessionStorage.getItem(accountSessionKey(LABEL_EDITS_KEY));
     if (!raw) return new Map();
     const parsed = JSON.parse(raw) as Record<string, LabelSpot>;
     const spots = new Map<string, LabelSpot>();
@@ -210,7 +211,7 @@ function writeLabelEdits(spots: Map<string, LabelSpot>) {
     stored[key] = value;
   });
   try {
-    sessionStorage.setItem(LABEL_EDITS_KEY, JSON.stringify(stored));
+    sessionStorage.setItem(accountSessionKey(LABEL_EDITS_KEY), JSON.stringify(stored));
   } catch {
     /* The browser refused the write. The labels still stay for this visit. */
   }

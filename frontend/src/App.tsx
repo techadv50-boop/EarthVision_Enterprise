@@ -49,6 +49,11 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function SatPassRoute() {
+  const userId = useAuthStore((s) => s.user?.id);
+  return <SatPassPage key={userId ?? 'satpass'} />;
+}
+
 function HomeRoute() {
   const user = useAuthStore((s) => s.user);
   if (!isCitationAdmin(user)) {
@@ -71,7 +76,7 @@ export default function App() {
           path="/"
           element={
             <ProtectedRoute>
-              <SatPassPage />
+              <SatPassRoute />
             </ProtectedRoute>
           }
         />

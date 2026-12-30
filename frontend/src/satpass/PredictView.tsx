@@ -19,6 +19,7 @@ import PredictLayerLibrary from './PredictLayerLibrary';
 import PredictReport from './PredictReport';
 import { colorForSatellite, describeSensor, inferSatelliteKind, noradFromLine1, knownSensor, passPaintColor } from './predict/catalog';
 import { areasForRole, hydrateSavedAreas, layerSaveError, loadSavedAreas, storeSavedAreas, type SavedArea } from './predict/savedAreas';
+import { accountSessionKey } from './sharedDrawings';
 import { preferredSatName } from './predict/permanentSats';
 import { replaceStaleTles, tleDateSummary } from './predict/tleAge';
 import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
@@ -91,7 +92,7 @@ const PREDICT_WINDOW_KEY = 'satpass.predict.window';
 
 function readPredictWindow(fallbackZone: string) {
   try {
-    const raw = sessionStorage.getItem(PREDICT_WINDOW_KEY);
+    const raw = sessionStorage.getItem(accountSessionKey(PREDICT_WINDOW_KEY));
     if (!raw) return { start: '', end: '', zone: fallbackZone };
     const parsed = JSON.parse(raw) as { start?: unknown; end?: unknown; zone?: unknown };
     return {
@@ -109,7 +110,7 @@ const WINDOWS_KEY = 'satpass.predict.windows';
 function readClosedWindows() {
   const open = { sidebar: false, layers: false, event: false };
   try {
-    const raw = sessionStorage.getItem(WINDOWS_KEY);
+    const raw = sessionStorage.getItem(accountSessionKey(WINDOWS_KEY));
     if (!raw) return open;
     const parsed = JSON.parse(raw) as { sidebar?: unknown; layers?: unknown; event?: unknown };
     return {
@@ -124,7 +125,7 @@ function readClosedWindows() {
 
 function writeClosedWindows(value: { sidebar: boolean; layers: boolean; event: boolean }) {
   try {
-    sessionStorage.setItem(WINDOWS_KEY, JSON.stringify(value));
+    sessionStorage.setItem(accountSessionKey(WINDOWS_KEY), JSON.stringify(value));
   } catch {
     /* this browser session can still hide the windows */
   }
@@ -233,7 +234,7 @@ export default function PredictView({
   };
   const [passColors, setPassColors] = useState<Record<string, string>>(() => {
     try {
-      const raw = sessionStorage.getItem('satpass.predict.pass-colors');
+      const raw = sessionStorage.getItem(accountSessionKey('satpass.predict.pass-colors'));
       if (!raw) return {};
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const colors: Record<string, string> = {};
@@ -249,7 +250,7 @@ export default function PredictView({
     setPassColors((prev) => {
       const next = { ...prev, [passId]: color };
       try {
-        sessionStorage.setItem('satpass.predict.pass-colors', JSON.stringify(next));
+        sessionStorage.setItem(accountSessionKey('satpass.predict.pass-colors'), JSON.stringify(next));
       } catch {
         /* The color still applies until this page is closed. */
       }
@@ -259,7 +260,10 @@ export default function PredictView({
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(PREDICT_WINDOW_KEY, JSON.stringify({ start: startLocal, end: endLocal, zone: timeZone }));
+      sessionStorage.setItem(
+        accountSessionKey(PREDICT_WINDOW_KEY),
+        JSON.stringify({ start: startLocal, end: endLocal, zone: timeZone }),
+      );
     } catch {
       /* The browser refused the write. The window still stays while this page is open. */
     }
@@ -738,8 +742,8 @@ export default function PredictView({
     setPlaceQuery('');
     setFileNote(
       t.kind === 'area' && t.bufferKm == null
-        ? 'Polygon drawn on the map and saved for every system'
-        : `Point drawn on the map · ${bufferKm} km AOI, saved for every system`,
+        ? 'Polygon drawn on the map and saved for this account'
+        : `Point drawn on the map · ${bufferKm} km AOI, saved for this account`,
     );
     setAoiDraw('off');
     setResult(null);
@@ -840,7 +844,7 @@ export default function PredictView({
     publishShapes(stored);
     setPlaceQuery('');
     setFileNote(
-      `${stored.length} area${stored.length === 1 ? '' : 's'} saved for every system`,
+      `${stored.length} area${stored.length === 1 ? '' : 's'} saved for this account`,
     );
   };
 
@@ -1546,10 +1550,10 @@ export default function PredictView({
             <div className="mt-3">
               <p className="text-[11px] font-medium text-gray-300">Permanent layers</p>
               <p className="mt-0.5 text-[10px] text-gray-500">
-                An uploaded KML or a shape drawn on the map is stored for every system. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer everywhere.
+                An uploaded KML or a shape drawn on the map is stored for this account. Show draws the area. Passes includes it in the satellite calculation. Annotation shows or hides the name on the area. Hollow draws the outline only. Delete removes the layer from this account.
               </p>
               {savedAreas.length === 0 ? (
-                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Upload a KML or draw a shape and it is kept here for every system.</p>
+                <p className="mt-1 text-[10px] text-gray-500">None saved yet. Upload a KML or draw a shape and it is kept here for this account.</p>
               ) : (
                 <ul className="mt-1 space-y-1">
                   {savedAreas.map((area) => (
