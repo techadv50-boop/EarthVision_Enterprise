@@ -92,6 +92,10 @@ class UserAdminUpdate(BaseModel):
         max_length=128,
         description="New password set by an admin for this account.",
     )
+    blocked_features: Optional[list[str]] = Field(
+        default=None,
+        description="SatPass tabs whose estimation is turned off for this account.",
+    )
 
 
 class AdminStats(BaseModel):

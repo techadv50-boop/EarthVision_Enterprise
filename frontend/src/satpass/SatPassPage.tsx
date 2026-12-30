@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { satelliteApi, type SavedSatellite, type TleResult } from '@/services/api';
 import { isCitationAdmin, useAuthStore } from '@/store/authStore';
+import { FEATURE_BLOCKED_NOTE, featureBlocked } from './features';
 import SatPassMap, { type TrackedSat } from './SatPassMap';
 import SatPassUsersModal from './SatPassUsersModal';
 import SatPassLayersModal from './SatPassLayersModal';
@@ -144,10 +145,25 @@ export default function SatPassPage() {
   const [layersEpoch, setLayersEpoch] = useState(0);
 
   const navigate = useNavigate();
-  // ProtectedRoute already loads the current user; here we only read it.
+  // Reload the signed-in user so a newly saved function limit takes effect.
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const fetchUser = useAuthStore((s) => s.fetchUser);
   const admin = isCitationAdmin(user);
+  const trackBlocked = featureBlocked(user, 'track');
+  const predictBlocked = featureBlocked(user, 'predict');
+  const watchBlocked = featureBlocked(user, 'watch');
+  const historyBlocked = featureBlocked(user, 'history');
+  const imageryBlocked = featureBlocked(user, 'imagery');
+
+  useEffect(() => {
+    void fetchUser();
+    const onFocus = () => {
+      void fetchUser();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [fetchUser]);
 
   const handleStates = useCallback((s: Record<number, SatState>) => setStates(s), []);
 
@@ -163,13 +179,7 @@ export default function SatPassPage() {
     };
     satelliteApi
       .list()
-      .then(({ data }) => {
-        show(data);
-        return satelliteApi.refresh();
-      })
-      .then((refreshed) => {
-        if (refreshed) show(refreshed.data);
-      })
+      .then(({ data }) => show(data))
       .catch(() => undefined);
     return () => {
       cancelled = true;
@@ -455,14 +465,25 @@ export default function SatPassPage() {
           layersEpoch={layersEpoch}
           notes={notes}
           onNotes={setNotes}
+          estimationEnabled={!predictBlocked}
         />
       </div>
       {mode === 'predict' ? null : mode === 'watch' ? (
-        <WatchView notes={notes} onNotes={setNotes} onCatalogUpgraded={syncTrackedFromCatalog} />
+        <WatchView
+          notes={notes}
+          onNotes={setNotes}
+          onCatalogUpgraded={syncTrackedFromCatalog}
+          estimationEnabled={!watchBlocked}
+        />
       ) : mode === 'history' ? (
-        <HistoryView trackedSats={sats} notes={notes} onNotes={setNotes} />
+        <HistoryView
+          trackedSats={sats}
+          notes={notes}
+          onNotes={setNotes}
+          estimationEnabled={!historyBlocked}
+        />
       ) : mode === 'imagery' ? (
-        <ImageryView />
+        <ImageryView estimationEnabled={!imageryBlocked} />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* Control panel (sidebar) */}
@@ -472,6 +493,11 @@ export default function SatPassPage() {
             Signed in as <span className="text-gray-300">{user.full_name || user.username}</span>
             {admin ? ' · admin' : ' · user'}
           </div>
+        )}
+        {trackBlocked && (
+          <p className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-[11px] text-amber-200">
+            {FEATURE_BLOCKED_NOTE}
+          </p>
         )}
 
         <div className="space-y-4 overflow-y-auto px-4 py-4">
@@ -701,7 +727,7 @@ export default function SatPassPage() {
       {/* Map play area. z-0 keeps Leaflet panes under page dialogs. */}
       <div className="relative z-0 flex-1">
         <SatPassMap
-          sats={sats}
+          sats={trackBlocked ? [] : sats}
           onStates={handleStates}
           focusId={focusId}
           showVisibility={showVisibility}

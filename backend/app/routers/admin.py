@@ -95,6 +95,7 @@ def _user_payload(user: User) -> AuthUserResponse:
         is_superuser=user.is_superuser,
         roles=[r.name for r in user.roles],
         access_status=user.portal_status(),
+        blocked_features=user.blocked_feature_list(),
         created_at=user.created_at,
     )
 
@@ -187,6 +188,19 @@ async def update_user(
         from app.core.security import get_password_hash
 
         user.hashed_password = get_password_hash(data.password)
+    if data.blocked_features is not None:
+        if user.id == admin.id:
+            raise HTTPException(status_code=400, detail="You cannot restrict your own functions")
+        if user.is_citation_admin():
+            raise HTTPException(status_code=400, detail="Admin accounts keep every SatPass function")
+        unknown = [
+            name
+            for name in data.blocked_features
+            if str(name).strip().lower() not in ("track", "predict", "watch", "history", "imagery")
+        ]
+        if unknown:
+            raise HTTPException(status_code=400, detail="Unknown SatPass function")
+        user.set_blocked_features(data.blocked_features)
 
     await db.flush()
     result = await db.execute(
@@ -200,6 +214,7 @@ async def update_user(
         "is_superuser": updated.is_superuser,
         "is_active": updated.is_active,
         "access_status": updated.portal_status(),
+        "blocked_features": updated.blocked_feature_list(),
     }
 
 

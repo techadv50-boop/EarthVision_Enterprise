@@ -45,6 +45,7 @@ async def register(
         is_superuser=user.is_superuser,
         roles=[r.name for r in user.roles],
         access_status=user.portal_status(),
+        blocked_features=user.blocked_feature_list(),
         created_at=user.created_at,
     )
 
@@ -125,6 +126,7 @@ async def get_me(current_user: Annotated[User, Depends(get_current_user)]):
         is_superuser=current_user.is_superuser,
         roles=[r.name for r in current_user.roles],
         access_status=current_user.portal_status(),
+        blocked_features=current_user.blocked_feature_list(),
         created_at=current_user.created_at,
     )
 

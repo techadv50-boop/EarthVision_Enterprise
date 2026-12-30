@@ -23,7 +23,8 @@ import { KML_PARSE_ERROR, kmlBytesToGeoJSON } from './predict/kml';
 import { targetFromGeometry } from './predict/passes';
 import { hydrateSavedAreas, layerSaveError, storeSavedAreas } from './predict/savedAreas';
 import { uploadGeometryFiles } from './predict/export';
-import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, type ActiveSat } from './watch/catalog';
+import { catalogSourceNote, loadActiveCatalog, subscribeCatalog, upgradeActiveCatalog, type ActiveSat } from './watch/catalog';
+import { tleDateSummary } from './predict/tleAge';
 import { COUNTRY_MARKER, countryMarkerColor, isNationalImaging } from './watch/details';
 import type { TrackedSat } from './SatPassMap';
 
@@ -76,10 +77,12 @@ export default function HistoryView({
   trackedSats = [],
   notes = [],
   onNotes,
+  estimationEnabled = true,
 }: {
   trackedSats?: TrackedSat[];
   notes?: MapNote[];
   onNotes?: (notes: MapNote[]) => void;
+  estimationEnabled?: boolean;
 }) {
   const [catalog, setCatalog] = useState<ActiveSat[] | null>(null);
   const [catalogNote, setCatalogNote] = useState('');
@@ -110,6 +113,8 @@ export default function HistoryView({
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [upgradeNote, setUpgradeNote] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -173,8 +178,10 @@ export default function HistoryView({
         setCatalogNote(catalogSourceNote());
         setCatalogError('');
       })
-      .catch(() => {
-        if (!cancelled) setCatalogError('Could not load the live catalog of active satellites.');
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setCatalogError(err instanceof Error ? err.message : 'Could not load the active catalog.');
+        }
       })
       .finally(() => {
         if (!cancelled) setCatalogLoading(false);
@@ -284,6 +291,11 @@ export default function HistoryView({
   );
 
   useEffect(() => {
+    if (!estimationEnabled) {
+      setCrossings([]);
+      setScanning(false);
+      return;
+    }
     const currentAreas = areasRef.current;
     const sats = fleet.filter((sat) => sat.line1 && sat.line2);
     if (!sats.length || !currentAreas.length) {
@@ -310,10 +322,11 @@ export default function HistoryView({
     return () => {
       cancelled = true;
     };
-  }, [fleet, geometryKey, day]);
+  }, [fleet, geometryKey, day, estimationEnabled]);
 
   // One minute behind and ahead of the satellite, so the line stays with the dot instead of drawing the whole orbit.
   const paths = useMemo((): HistoryPath[] => {
+    if (!estimationEnabled) return [];
     const center = dateAtSecond(day, second);
     return fleet.map((sat) => ({
       id: sat.id,
@@ -321,9 +334,10 @@ export default function HistoryView({
       color: sat.color,
       segments: trackWindow(sat.satrec, center, 1, 5),
     }));
-  }, [fleet, day, second]);
+  }, [fleet, day, second, estimationEnabled]);
 
   const motions = useMemo((): HistoryMotion[] => {
+    if (!estimationEnabled) return [];
     const when = dateAtSecond(day, second);
     const instant = when.getTime();
     const rows: HistoryMotion[] = [];
@@ -342,7 +356,7 @@ export default function HistoryView({
       });
     }
     return rows;
-  }, [fleet, day, second, crossings]);
+  }, [fleet, day, second, crossings, estimationEnabled]);
 
   const pakistan = fleet.filter((sat) => sat.color === COUNTRY_MARKER.pakistan).length;
   const india = fleet.filter((sat) => sat.color === COUNTRY_MARKER.india).length;
@@ -635,6 +649,40 @@ export default function HistoryView({
             </p>
             {catalogNote && <p className="mt-1 text-[11px] text-gray-500">{catalogNote}</p>}
             {catalogError && <p className="mt-1 text-[11px] text-red-400">{catalogError}</p>}
+            <button
+              type="button"
+              disabled={upgrading || catalogLoading}
+              onClick={() => {
+                setUpgrading(true);
+                setUpgradeNote('Downloading the active catalog…');
+                setCatalogError('');
+                void upgradeActiveCatalog()
+                  .then((sats) => {
+                    setCatalog(sats);
+                    setCatalogNote(catalogSourceNote());
+                    const date = tleDateSummary(
+                      sats.map((sat) => sat.line1),
+                      'Asia/Karachi',
+                    );
+                    setUpgradeNote(
+                      `Updated TLEs on ${sats.length.toLocaleString()} satellites${date ? `. TLE date ${date}` : ''}.`,
+                    );
+                  })
+                  .catch((err: unknown) => {
+                    setUpgradeNote(err instanceof Error ? err.message : 'Could not upgrade TLEs.');
+                  })
+                  .finally(() => setUpgrading(false));
+              }}
+              className="mt-2 flex w-full items-center justify-center rounded bg-amber-500 py-2 text-[12px] font-semibold text-gray-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              {upgrading ? 'Upgrading…' : 'Upgrade TLEs'}
+            </button>
+            {upgradeNote && <p className="mt-1 text-[11px] text-cyan-200">{upgradeNote}</p>}
+            {!estimationEnabled && (
+              <p className="mt-2 text-[11px] text-amber-200">
+                This function is restricted on your account. The dashboard stays open, but the estimation does not run.
+              </p>
+            )}
           </div>
 
           <label className="block text-[11px] text-gray-400">
